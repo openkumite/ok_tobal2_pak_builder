@@ -664,10 +664,8 @@ name = "ok_tobal2_pak_builder"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "kumite_pak",
  "ok_pak_common",
  "ok_tobal2_converter",
- "serde_json",
 ]
 
 [[package]]
