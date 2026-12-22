@@ -2,7 +2,7 @@
 //! `ok_tobal2_converter` reads it, become one pak.
 
 use anyhow::{ensure, Result};
-use ok_pak_common::builder::{Game, Input, Job, Kind, Out, Pak, PakBuilder, Sources, Vfs};
+use ok_pak_common::builder::{Game, Input, InputKind, Job, OldSave, Out, Pak, PakBuilder, Saves, Sources, Vfs};
 use ok_tobal2_converter::play;
 
 const LOGIC: &[u8] = include_bytes!("../logic/tobal2.wasm");
@@ -18,7 +18,8 @@ pub const GAME: Game = Game {
         about: "PlayStation, Japan (SLPM-86033). Tournament, VS, Quest and multiplayer. Choose the disc CUE with its BIN beside it.",
         choose: "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
         required: true,
-        kind: Kind::Image,
+        kind: InputKind::Image,
+        types: &[],
         bytes: 20_000_000,
         optional: &[],
     }],
@@ -37,5 +38,44 @@ impl PakBuilder for Tobal2 {
         (job.log)("[1/1] Reading Tobal 2 fighters and arena");
         play::from_disc(&disc, |name, data| pak.write(name, data))?;
         pak.finish()
+    }
+    fn old_saves(&self, _: &str, kept: &dyn Saves) -> Vec<OldSave> {
+        const PARTY: &str = "openkumite_tobal2_";
+        // (the game's part of a file that also had the engine's settings)
+        let progress = OldSave {
+            read: |kept, file| {
+                let all: serde_json::Value = serde_json::from_slice(&(OldSave::json("", file).read)(kept, file)?).ok()?;
+                serde_json::to_vec(all.get("tobal2")?).ok()
+            },
+            ..OldSave::new("progress", "openkumite_save_tobal2.json")
+        };
+        let party = kept.list(PARTY).into_iter().filter_map(|f| Some(OldSave::new(&format!("party_{}", f.strip_prefix(PARTY)?.strip_suffix(".json")?), &f)));
+        std::iter::once(progress).chain(party).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Kept;
+    impl Saves for Kept {
+        fn read(&self, file: &str) -> Option<Vec<u8>> {
+            Some(match file {
+                "openkumite_save_tobal2.json.bak" => br#"{"difficulty":2,"tobal2":{"mono":true}}"#.to_vec(),
+                "openkumite_tobal2_local_3.json" => b"[1]".to_vec(),
+                _ => return None,
+            })
+        }
+        fn list(&self, _: &str) -> Vec<String> {
+            vec!["openkumite_tobal2_local_3.json".into(), "openkumite_tobal2_local_3.json.bak".into()]
+        }
+    }
+
+    #[test]
+    fn the_progress_and_the_parties_from_before_the_pak_are_found() {
+        let old = Tobal2.old_saves("tobal2", &Kept);
+        let read: Vec<_> = old.iter().map(|s| (s.name.as_str(), (s.read)(&Kept, &s.file).unwrap())).collect();
+        assert_eq!(read, [("progress", br#"{"mono":true}"#.to_vec()), ("party_local_3", b"[1]".to_vec())]);
     }
 }
