@@ -39,7 +39,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 ok_pak_common = { workspace = true, features = ["builder"] }
-ok_tobal2_converter = { workspace = true, features = ["pak"] }
+ok_tobal2_converter = { workspace = true, features = ["disc"] }
+serde_json = "1"
 
 [lints]
 workspace = true

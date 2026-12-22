@@ -8,6 +8,7 @@ cargo run --release -- tobal2 tobal2.pak --tobal2 "/path/to/Tobal 2.cue"
 
 Open the pak with `openkumite tobal2.pak`, or add it in the launcher. It holds data from your disc: keep it for your own use.
 
+- `docs/`: [how to play](docs/playing.md) and how the logic is built
 - `game/`: the game's logic (rules, menus, modes, picture)
 - `logic/`: the logic built as WASM, which goes into the pak; `sh build_logic.sh` builds it again
 - `src/`: the pak builder. [ok_tobal2_converter](https://github.com/openkumite/ok_tobal2_converter) reads the disc
