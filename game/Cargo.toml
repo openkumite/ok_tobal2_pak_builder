@@ -1,0 +1,32 @@
+[package]
+name = "tobal2_pak"
+description = "Tobal 2: its rules, menus, modes and picture, the logic of its game pak"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[features]
+default = ["game"]
+# the pak itself: without it, a part of another pak
+game = []
+
+[dependencies]
+anyhow.workspace = true
+glam = { version = "=0.34.3", features = ["bytemuck", "libm", "scalar-math", "serde"] }
+kumite_fs = { path = "../../openkumite/crates/kumite_fs" }
+kumite_sdk = { path = "../../openkumite/crates/kumite_sdk" }
+ok_pak_common.workspace = true
+ok_tobal2_converter.workspace = true
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+
+[dev-dependencies]
+sha2 = "0.11"
+
+[lints]
+workspace = true
