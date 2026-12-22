@@ -6,11 +6,11 @@ use ok_pak_common::builder::{Game, Input, Job, Kind, Out, Pak, PakBuilder, Sourc
 use ok_tobal2_converter::play;
 
 const LOGIC: &[u8] = include_bytes!("../logic/tobal2.wasm");
-const MANIFEST: &str = include_str!("../logic/manifest.json");
 
-const GAME: Game = Game {
+pub const GAME: Game = Game {
     id: "tobal2",
     name: "Tobal 2",
+    version: "1.0",
     stage: Some("ALPHA"),
     inputs: &[Input {
         id: "tobal2",
@@ -19,6 +19,7 @@ const GAME: Game = Game {
         choose: "Choose its disc image: the .cue (its .bin file beside it), .iso, .chd, or a .zip of it.",
         required: true,
         kind: Kind::Image,
+        bytes: 20_000_000,
         optional: &[],
     }],
 };
@@ -32,25 +33,9 @@ impl PakBuilder for Tobal2 {
     fn build(&self, game: &str, from: &Sources, job: &Job, out: &mut dyn Out) -> Result<()> {
         ensure!(game == GAME.id, "no game {game}");
         let disc = job.disc(from, "tobal2")?;
-        let pak = Pak::new(MANIFEST, LOGIC, job, out)?;
+        let pak = Pak::new(&GAME, LOGIC, job, out)?;
         (job.log)("[1/1] Reading Tobal 2 fighters and arena");
         play::from_disc(&disc, |name, data| pak.write(name, data))?;
         pak.finish()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_logic_and_its_manifest_make_a_pak_of_the_game() {
-        let file = std::env::temp_dir().join(format!("ok_tobal2_{}.pak", std::process::id()));
-        let manifest: kumite_pak::Manifest = serde_json::from_str(MANIFEST).unwrap();
-        let pak = kumite_pak::Writer::new(std::fs::File::create(&file).unwrap(), &manifest, LOGIC).unwrap();
-        pak.finish().unwrap();
-        let made = kumite_pak::Pak::open(std::fs::File::open(&file).unwrap()).unwrap();
-        std::fs::remove_file(&file).unwrap();
-        assert_eq!((made.manifest().id.as_str(), made.manifest().name.as_str()), (GAME.id, GAME.name));
     }
 }
