@@ -49,6 +49,9 @@ impl Walker {
     pub fn new(gait: Gait, speed: u8, at: Point) -> Self {
         Self { gait, speed: speed.into(), way: 0, back: 0, turned: [-1; 2], trail: [at; TICKS] }
     }
+    pub fn speed(&self) -> u8 {
+        self.speed as u8
+    }
     pub fn walks(&self) -> bool {
         self.gait != Gait::Stands
     }

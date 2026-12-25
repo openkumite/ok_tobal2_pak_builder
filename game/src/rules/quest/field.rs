@@ -154,10 +154,12 @@ pub struct Site {
     pub height: i32,
     /// A way over the open edge of the map.
     wide: bool,
+    /// It was there already.
+    came: bool,
 }
 impl Site {
     fn new(at: Point, event: Event) -> Self {
-        Self { at, event, after: 0, walker: None, height: 0, wide: false }
+        Self { at, event, after: 0, walker: None, height: 0, wide: false, came: false }
     }
 }
 #[derive(Debug, Default)]
@@ -404,6 +406,9 @@ impl Field {
             site.walker = Some(Walker::new(Gait::Stands, 0, site.at));
         }
         field.sites = sites;
+        for i in 0..field.sites.len() {
+            field.sites[i].came = field.open(q, i);
+        }
         field.spawn = field.settle(spawn, 0).with_context(|| format!("No room for the hero in {room} at {spawn:?}"))?.0;
         ensure!(field.sites.iter().all(|s| matches!(s.event, Event::Stairs | Event::Travel(_)) || field.valid(s.at)), "Invalid Quest placement {room}");
         Ok(field)
@@ -568,24 +573,68 @@ impl Field {
         let seen = |tile: &Tile| tile.area != 0 && self.seen[tile.y] >> tile.x & 1 != 0;
         self.charted.then(|| floor.tiles().filter(seen).map(plot).collect())
     }
-    /// The same floor after a fight: those who walk about are where they were.
-    pub fn go_on(&mut self, old: &Self) {
+    /// The same floor after a fight: those who walk about are where they were, and others may come.
+    pub fn go_on(&mut self, old: &Self, q: &Quest) {
         if self.of == old.of && self.sites.len() == old.sites.len() {
             self.sites.clone_from(&old.sites);
             self.dice = old.dice;
             self.ground.gates.clone_from(&old.ground.gates);
             self.seen.clone_from(&old.seen);
+            self.arrive(q);
+        }
+    }
+    /// How many opponents are near a tile. Each keeps the others two tiles away, or one on the side of -x and -z
+    /// (0x8008be7c).
+    fn near_to(tiles: &[Point], p: Point) -> usize {
+        tiles.iter().filter(|t| (0..2).all(|i| (-1..=2).contains(&(p[i] - t[i])))).count()
+    }
+    /// The tiles of the opponents that are there.
+    fn prowlers(&self, q: &Quest) -> Vec<Point> {
+        self.sites.iter().enumerate().filter(|(i, s)| s.walker.is_some() && s.came && self.open(q, *i)).map(|(_, s)| walker::tile(s.at)).collect()
+    }
+    /// The middles of the rooms where someone still stands: nobody else turns to go there (0x8008bfb4).
+    fn guarded(&self, q: &Quest) -> Vec<Point> {
+        let stands = |s: &Site| self.made && s.walker.is_some_and(|w| !w.walks());
+        self.sites.iter().enumerate().filter(|(i, s)| stands(s) && self.open(q, *i)).map(|(_, s)| walker::tile(s.at).map(|v| v.div_euclid(4) * 4 + 1)).collect()
+    }
+    /// Opponents whose time has come get a tile anywhere but in a guarded room, and near to no more than one of the
+    /// others (0x800a9cc4, 0x800a9d44).
+    fn arrive(&mut self, q: &Quest) {
+        let guarded = self.guarded(q);
+        for i in 0..self.sites.len() {
+            if self.sites[i].came || !self.open(q, i) {
+                continue;
+            }
+            if self.made && self.sites[i].walker.is_some() {
+                let there = self.prowlers(q);
+                let hole = |t: Point| self.sites.iter().any(|s| s.event == Event::Stairs && walker::tile(s.at) == t);
+                let free = |t: &Point| !within(&guarded, *t) && Self::near_to(&there, *t) < 2 && !hole(*t);
+                let mut free: Vec<_> = self.walkable.iter().copied().filter(free).collect();
+                while !free.is_empty() {
+                    let tile = free.swap_remove(walker::random(&mut self.dice) as usize % free.len());
+                    if let Some(at) = self.beside(tile).filter(|&at| self.valid(at)) {
+                        let height = self.height(at);
+                        let site = &mut self.sites[i];
+                        (site.at, site.height) = (at, height);
+                        if let Some(walker) = &mut site.walker {
+                            *walker = Walker::new(walker.gait, walker.speed(), at);
+                        }
+                        break;
+                    }
+                }
+            }
+            self.sites[i].came = true;
         }
     }
     /// One tick of the opponents, who look for the nearest of the heroes.
     pub fn prowl(&mut self, q: &Quest, heroes: &[Point]) {
         let there: Vec<_> = (0..self.sites.len()).filter(|&i| self.sites[i].walker.is_some() && self.open(q, i)).collect();
         let tiles: Vec<_> = there.iter().map(|&i| walker::tile(self.sites[i].at)).collect();
-        // Each keeps the others two tiles away, or one on the side of -x and -z (0x8008be7c).
-        let near = |p: Point| tiles.iter().filter(|t| (0..2).all(|i| (-1..=2).contains(&(p[i] - t[i])))).count();
+        let guarded = self.guarded(q);
         for (&i, &[x, z]) in there.iter().zip(&tiles) {
             let next = WAYS.map(|[dx, dz]| [x + dx, z + dz]);
-            let around = Around { walls: next.map(|to| !self.walkable.contains(&to) || self.walls.contains(&edge([x, z], to))), taken: next.map(|to| near(to) > 1) };
+            let around =
+                Around { walls: next.map(|to| !self.walkable.contains(&to) || self.walls.contains(&edge([x, z], to))), taken: next.map(|to| Self::near_to(&tiles, to) > 1 || within(&guarded, to)) };
             let site = &mut self.sites[i];
             let Some(hero) = heroes.iter().copied().min_by_key(|&h| distance(h, site.at)) else { return };
             if let Some(walker) = &mut site.walker {
@@ -653,6 +702,10 @@ impl Field {
             .min_by_key(|a| a.0)
             .map(|(_, i, e)| (i, e))
     }
+}
+/// Whether a tile is in one of the rooms with these middles.
+fn within(rooms: &[Point], t: Point) -> bool {
+    rooms.iter().any(|r| (0..2).all(|i| (t[i] - r[i]).abs() <= 1))
 }
 /// A door that hangs on its left edge (0x8008e8c4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1061,7 +1114,7 @@ mod tests {
         field.step([field.spawn[0], field.spawn[1] + TILE]);
         assert!(count(&field) > first);
         let mut next = Field::load(&path, &q)?;
-        next.go_on(&field);
+        next.go_on(&field, &q);
         assert_eq!(next.chart(), field.chart());
         next.reveal();
         let all = next.chart().context("map")?;
@@ -1151,6 +1204,10 @@ mod tests {
             // All who stand are beaten, and so the others come.
             let stands = |s: &Site| s.walker.is_some_and(|w| !w.walks());
             q.defeated = (0..field.sites.len()).filter(|&i| stands(&field.sites[i])).map(|i| 1 << i).sum();
+            let mut next = Field::load(&path, &q)?;
+            field.sites.iter_mut().for_each(|s| s.came = s.after == 0);
+            next.go_on(&field, &q);
+            field = next;
             let begun: Vec<_> = field.sites.iter().map(|s| s.at).collect();
             for _ in 0..600 {
                 field.prowl(&q, &[q.pos]);
@@ -1168,15 +1225,49 @@ mod tests {
                 }
             }
             let mut next = Field::load(&path, &q)?;
-            next.go_on(&field);
+            next.go_on(&field, &q);
             assert!(next.sites.iter().zip(&field.sites).all(|(a, b)| a.at == b.at));
             q.seed += 1;
             let mut other = Field::load(&path, &q)?;
             let begun: Vec<_> = other.sites.iter().map(|s| s.at).collect();
-            other.go_on(&field);
+            other.go_on(&field, &q);
             assert!(other.sites.iter().zip(begun).all(|(a, b)| a.at == b));
         }
         assert!(walked > 60, "{walked}");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn late_opponents_come_into_won_rooms_but_not_into_guarded_ones() -> Result<()> {
+        let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let (mut late, mut won) = (0, 0);
+        for (dungeon, floor, seed) in (0..60).map(|n| ([1, 3, 5, 6, 7][n as usize % 5], 1 + n % 3, 300 + u32::from(n))) {
+            let mut q = Quest::new(0, seed);
+            q.visit(Place::Dungeon);
+            (q.dungeon, q.floor, q.seed) = (dungeon, floor, seed);
+            let mut field = Field::load(&path, &q)?;
+            let first: Vec<_> = (0..field.sites.len()).filter(|&i| field.sites[i].walker.is_some_and(|w| !w.walks())).collect();
+            for i in first {
+                q.defeated |= 1 << i;
+                let mut next = Field::load(&path, &q)?;
+                next.go_on(&field, &q);
+                let guarded = next.guarded(&q);
+                for (new, old) in next.sites.iter().zip(&field.sites).filter(|(new, old)| new.came && !old.came && new.walker.is_some()) {
+                    let tile = walker::tile(new.at);
+                    assert!(next.walkable.contains(&tile) && !within(&guarded, tile), "{:?} {:?}", old.at, new.at);
+                    late += 1;
+                    won += usize::from(next.cells[(tile[1] as usize * next.width + tile[0] as usize) * 17 + 15] & 63 > 1);
+                }
+                for _ in 0..200 {
+                    next.prowl(&q, &[q.pos]);
+                    let walks = next.sites.iter().enumerate().filter(|(i, s)| next.open(&q, *i) && s.walker.is_some_and(|w| w.walks() && w.gait != Gait::Wanders));
+                    // (one who wanders turns only at walls)
+                    assert!(walks.into_iter().all(|(_, s)| !within(&guarded, walker::tile(s.at))), "{dungeon} {floor} {seed}");
+                }
+                field = next;
+            }
+        }
+        assert!(late > 60 && won > 10, "{late} {won}");
         Ok(())
     }
     /// Every place that a hero can walk to, by fifths of a tile, and from which to which.

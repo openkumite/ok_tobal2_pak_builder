@@ -134,7 +134,7 @@ impl Menu {
             return Action::None;
         };
         if let Some(old) = &old {
-            field.go_on(old);
+            field.go_on(old, q);
         }
         let place = (q.pos != [0; 2]).then(|| field.land(q.pos, q.height)).flatten();
         (q.pos, q.height) = place.unwrap_or_else(|| (field.spawn, field.height(field.spawn)));
