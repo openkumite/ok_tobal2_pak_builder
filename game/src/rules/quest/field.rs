@@ -528,7 +528,9 @@ impl Field {
     }
     /// The room of a fight closes.
     pub fn shut(&mut self, at: Point) {
-        self.ground.gates = Gates::close(self.ways_out(walker::tile(at)));
+        let tile = walker::tile(at);
+        let room = if tile.iter().all(|v| v % 4 < 3) { [tile.map(|v| v / 4 * 4), tile.map(|v| v / 4 * 4 + 2)] } else { [tile; 2] };
+        self.ground.gates = Gates::close(self.ways_out(tile), self.made.then_some(room));
     }
     pub fn gates(&self) -> &Gates {
         &self.ground.gates
@@ -1182,8 +1184,12 @@ mod tests {
                 };
                 field.shut(from);
                 assert!(!field.gates().at.is_empty(), "{dungeon} {at:?}");
+                // Only the tiles between the gates are drawn until they rise.
+                let drawn = field.walkable.iter().filter(|&&t| field.gates().shows(t)).count();
+                assert!(field.gates().shows(at) && drawn <= 9 && field.gates().at.iter().all(|g| field.gates().shows(g.0)));
                 assert_eq!(left(&field), 0, "{dungeon} {at:?}");
                 field.unshut();
+                assert!(field.walkable.iter().all(|&t| field.gates().shows(t)));
                 (0..200).for_each(|_| field.step(from));
                 assert!(field.gates().at.is_empty());
                 assert!(left(&field) > 0, "{dungeon} {at:?}");

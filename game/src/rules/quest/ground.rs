@@ -15,13 +15,19 @@ pub struct Gates {
     /// How high they hang.
     pub height: i32,
     shut: bool,
+    /// The first and the last tile of the room behind them.
+    room: Option<[Point; 2]>,
 }
 impl Gates {
     /// No gate is seen from this height on.
     pub const UP: i32 = 3072;
     /// They fall from above.
-    pub fn close(at: Vec<(Point, u8)>) -> Self {
-        Self { at, height: Self::UP, shut: true }
+    pub fn close(at: Vec<(Point, u8)>, room: Option<[Point; 2]>) -> Self {
+        Self { at, height: Self::UP, shut: true, room }
+    }
+    /// Whether a tile is drawn: while they are shut, only those of the room are (0x8008bfb4, 0x8008af40).
+    pub fn shows(&self, tile: Point) -> bool {
+        !self.shut || self.room.is_none_or(|[a, b]| (0..2).all(|i| (a[i]..=b[i]).contains(&tile[i])))
     }
     pub fn open(&mut self) {
         self.shut = false;
@@ -263,7 +269,7 @@ mod tests {
         let mut g = ground(vec![Solid::Level(0)]);
         g.gate = vec![aside(&wall(2, 0, true))];
         assert_eq!(g.free([300, -1900], 0), [300, -1900]);
-        g.gates = Gates::close(vec![([0, 0], 0)]);
+        g.gates = Gates::close(vec![([0, 0], 0)], None);
         for _ in 0..32 {
             assert_eq!(g.free([300, -1900], 0), [300, -1536]);
             g.gates.step();

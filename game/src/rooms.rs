@@ -2,7 +2,7 @@
 use super::super::raster::{H, W};
 use super::*;
 use crate::rules::fight::missile::{self, Missiles};
-use crate::rules::quest::{field as quest_field, ground as quest_ground};
+use crate::rules::quest::{field as quest_field, ground as quest_ground, walker};
 use ok_tobal2_converter::{
     items,
     quest::{self, Scene, TILE},
@@ -84,7 +84,7 @@ impl Room {
     }
     /// Draws what lies on the floor.
     fn litter(&mut self, out: &mut Frame, q: &Quest, field: &quest_field::Field, stage: &Lights, view: &View) {
-        for &(item, at) in &q.litter {
+        for &(item, at) in q.litter.iter().filter(|l| field.gates().shows(walker::tile(l.1))) {
             let at = raised(at, field.height(at) as f32 + missile::REST);
             if view.project(at).z > 0.
                 && let Some(mesh) = self.things.get_mut(q.pack.kind(item))
@@ -111,6 +111,9 @@ impl Room {
         out.clear_depth();
         for piece in &self.pieces {
             let base = piece.base;
+            if !gates.shows(walker::tile(base.to_array().map(|v| v as i32))) {
+                continue;
+            }
             if (base - cam.center).length_squared() > cam.reach.powi(2) {
                 continue;
             }
@@ -256,7 +259,7 @@ impl MatchScene {
         let out = &mut self.frame;
         if let (Some(room), Some(field)) = (&mut self.room, &m.adventure.field) {
             room.draw(out, &view, field);
-            hud::lights(out, &self.hud, &field.lights, f.ticks, |at, v| view.project(raised(at, 0.) + v));
+            hud::lights(out, &self.hud, &field.lights, f.ticks, |at, v| if field.gates().shows(walker::tile(at)) { view.project(raised(at, 0.) + v) } else { Vec3::ZERO });
         }
         let project = |p| view.over(p + offset);
         self.bodies[1].hidden = f.rival.as_ref().is_some_and(|r| r.status().hidden > 0);
