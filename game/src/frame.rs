@@ -417,7 +417,7 @@ impl MatchScene {
     }
     pub fn render(&mut self, f: &Fight, cue: Cue) -> &[Pixel] {
         let out = &mut self.frame;
-        let cam = cue.stand.as_ref().map_or_else(|| Camera { at: f.eye.at(), right: f.eye.right(), pitch: 0. }, Camera::shot);
+        let cam = cue.stand.as_ref().map_or_else(|| Camera { at: f.eye.at(), right: f.eye.right(), pitch: f.eye.pitch() }, Camera::shot);
         self.stage.sky.draw(out, cam.right.to_angle(), cam.pitch);
         self.actors(f, cue, cam)
     }

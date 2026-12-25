@@ -38,6 +38,11 @@ pub(super) const STAGGER: (u16, u8) = (686, 30);
 const BUSY: u32 = 1;
 const HOLDER: u32 = 0x8_0000;
 const HELD: u32 = 0x10_0000;
+/// It throws, or is thrown. The camera goes around the two if that takes so many frames or more, and stays until none
+/// of these flags and marks is left (0x8005e40c).
+const THROW: u32 = 0x3000;
+const LONG: usize = 128;
+const STAYS: [u32; 2] = [0x1000_00f0, 0x440];
 
 /// All entries a clip of a hold may begin with.
 pub(super) fn entries() -> impl Iterator<Item = usize> {
@@ -325,6 +330,18 @@ impl Fighter {
     }
 }
 impl Fight {
+    /// A throw is worth another camera.
+    pub fn spectacular(&self) -> bool {
+        let [a, b] = self.players.each_ref().map(|p| &p.library.clips[&p.id]);
+        (a.flags | b.flags) & THROW != 0 && a.frames.len() >= LONG
+    }
+    /// It keeps that camera.
+    pub fn engaged(&self) -> bool {
+        self.players.iter().map(|p| &p.library.clips[&p.id]).any(|c| {
+            let marks = c.pair.unwrap_or_default().marks;
+            c.flags & (THROW | HOLDER) != 0 || marks.iter().zip(STAYS).any(|(m, stays)| m & stays != 0)
+        })
+    }
     /// The two hold each other.
     pub fn held(&self) -> bool {
         self.pair.is_some()
