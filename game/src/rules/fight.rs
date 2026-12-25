@@ -1,6 +1,6 @@
 //! Local two-player battle. Positions are in the original motion units.
-//! Animation clocks, strikes, volumes and movement come from the disc. CPU
-//! decisions and round rules are provisional.
+//! Animation clocks, strikes, volumes and movement come from the disc. Round
+//! rules are provisional.
 use super::{
     action::{Moves, Phase},
     body::{self, Shape, Volumes},
@@ -11,10 +11,12 @@ use super::{
 };
 use anyhow::{ensure, Context, Result};
 use glam::{Vec2, Vec3};
+use mind::{Brain, Mind};
 use ok_pak_common::input::Pad;
 use ok_tobal2_converter::{
     attacks::Attacks,
     bodies::{self, Bodies},
+    cpu,
     reaction::{self, Reactions},
     roster::{self, Stats},
     sound::{self, Tables},
@@ -33,6 +35,7 @@ use ok_tobal2_converter::geometry::Dimensions;
 pub use ok_tobal2_converter::roster::{Character, CATALOG_FILE, PLAYABLE, QUEST_START, STARTERS};
 pub mod group;
 pub mod guest;
+pub mod mind;
 mod pair;
 
 pub fn catalog(root: &Path) -> Result<Vec<Character>> {
@@ -69,8 +72,6 @@ const TURN: f32 = 32. / 4096. * std::f32::consts::TAU;
 const FALLS: [[usize; 3]; 3] = [[152, 150, 149], [142, 147, 148], [141, 145, 146]];
 /// How it gets up from its back and from its face.
 const RISES: [usize; 2] = [72, 86];
-/// So far apart the computer's fighters still go nearer. (its own: the disc's decisions are not read)
-const REACH: f32 = -160.;
 /// The deepest one falls beside the ring, and how much larger the fight's units are than a stage's.
 const BELOW: f32 = 5120. * STAGE;
 const STAGE: f32 = 4. / 3.;
@@ -196,6 +197,8 @@ struct Motion {
     noises: Vec<(u8, Noise)>,
     /// It catches instead of hitting.
     grab: bool,
+    /// All flags of the disc.
+    flags: u32,
     pair: Option<Pair>,
 }
 /// The tables all moves are read with.
@@ -258,6 +261,7 @@ impl Motion {
             lands,
             noises,
             grab: play.action().flags & 0x40000 != 0,
+            flags: play.action().flags,
             pair: disc.sounds.and_then(|t| Pair::read(t.lines(script))),
         })
     }
@@ -273,6 +277,7 @@ struct Library {
     grab: u16,
     holds: [u16; 4],
     throws: [[u16; 4]; 4],
+    brain: Option<Brain>,
 }
 impl Library {
     fn load(root: &Path, id: u16, tables: &[u8], shared: &Moves<'_>, skeleton: &Dimensions, disc: Disc) -> Result<Self> {
@@ -332,7 +337,7 @@ impl Library {
         for key in [4, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 58, 61, 264, 265] {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?);
         }
-        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, throws })
+        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, throws, brain: None })
     }
 }
 
@@ -392,6 +397,7 @@ pub struct Fighter {
     /// What it let hear in this tick.
     pub heard: Vec<Heard>,
     library: std::sync::Arc<Library>,
+    mind: Mind,
 }
 impl Fighter {
     fn new(lib: Library, shape: Shape, i: usize, pick: Pick) -> Self {
@@ -430,6 +436,7 @@ impl Fighter {
             stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
             heard: Vec::new(),
             library: lib.into(),
+            mind: Mind::default(),
         }
     }
     /// Loop the selected fighter's stance without running a round clock.
@@ -839,13 +846,16 @@ impl Fight {
         let sounds = Tables::read(&sounds).ok();
         let bodies = Bodies::read(&kumite_fs::read(&root.join(bodies::FILE))?)?;
         let disc = Disc { sounds: sounds.as_ref(), bodies: &bodies };
+        let wits = kumite_fs::read(&root.join(cpu::FILE))?;
+        let wits = cpu::Tables::read(&wits)?;
         let fighter = |i: usize| -> Result<Fighter> {
             let pick = picks[i];
             let entry = entries.get(pick.slot).context("Invalid fighter slot")?;
             let model = entry.models[usize::from(pick.alternate)];
             let stats = Stats::read(&kumite_fs::read(&root.join(roster::stats_file(model)))?)?;
             let shape = Shape::read(root, model, &bodies, stats.body, pick.slot >= QUEST_START)?;
-            let library = Library::load(root, entry.bank, &tables, &shared, &shape.dimensions, disc).with_context(|| entry.name.clone())?;
+            let mut library = Library::load(root, entry.bank, &tables, &shared, &shape.dimensions, disc).with_context(|| entry.name.clone())?;
+            library.brain = Some(Brain::read(&wits, pick.slot)?);
             let mut f = Fighter::new(library, shape, i, pick);
             f.name = entry.name.clone();
             f.model = model;
@@ -936,68 +946,6 @@ impl Fight {
             Some(i) if self.players[i].hp >= HEALTH => "PERFECT",
             Some(_) => "K.O.",
         }
-    }
-    pub fn cpu(&self, i: usize) -> Pad {
-        self.cpu_level(i, 1)
-    }
-    pub fn cpu_level(&self, i: usize, level: usize) -> Pad {
-        Self::think(&self.players[i], &self.players[1 - i], i, self.ticks, self.hits[i], level)
-    }
-    fn think(a: &Fighter, b: &Fighter, i: usize, ticks: u32, hits: u16, level: usize) -> Pad {
-        let rank = level.min(2);
-        let gap = (a.pos - b.pos).length();
-        let mut pad = Pad::default();
-        // Different fighters have different recoveries. A fixed repeating
-        // sequence can line up with recovery and request the same opener
-        // indefinitely. Vary decisions with the fighter and match state.
-        let seed = ticks / 6 + i as u32 * 19 + a.pick.slot as u32 * 11 + u32::from(hits) * 23;
-        let roll = (seed.wrapping_mul(0x9e37_79b9) ^ seed.wrapping_mul(0x85eb_ca6b).rotate_left(13)) % 100;
-        let toward = |p: &mut Pad| {
-            p.right = a.side > 0.;
-            p.left = a.side < 0.;
-        };
-        // (a limb that swings changes how near it is, so it also strikes from a little farther)
-        let reach = if ticks.is_multiple_of([13, 6, 4][rank]) { 2. * REACH } else { REACH };
-        let depth = body::depth((&a.volumes, !0), (&b.volumes, !0)).unwrap_or(850. - gap);
-        let far = depth < reach && (a.creature() || gap > 1120. * a.scale().min(1.));
-        if a.state == State::Paired {
-            pad.buttons = if ticks.is_multiple_of([31, 17, 11][rank]) { 9 } else { 8 };
-            pad.up = roll < 25;
-            pad.down = (25..50).contains(&roll);
-        } else if a.state == State::Strike {
-            // Queue only a real follow-up inside this move's command window.
-            if a.queued.is_none() && a.frame > 3 && ticks.is_multiple_of(5) && roll < [25, 68, 94][rank] {
-                let links = &a.library.clips[&a.id].links;
-                for j in 0..3 {
-                    let slot = (roll as usize + j) % 3;
-                    if links.follow_up(slot as u8, a.frame as u8).is_some() {
-                        pad.buttons = [2, 1, 4][slot];
-                        break;
-                    }
-                }
-            }
-        } else if b.state == State::Strike && b.frame < 16 && roll < [14, 39, 64][rank] {
-            pad.buttons = 8;
-            pad.down = b.library.clips[&b.id].height == 2;
-        } else if (a.pos + a.face * 700.).abs().max_element() > EDGE {
-            // (a long strike would carry it over the edge)
-            pad.right = a.side < 0.;
-            pad.left = a.side > 0.;
-        } else if far {
-            toward(&mut pad);
-        } else if a.grabs && ticks.is_multiple_of([13, 6, 4][rank]) && roll < (if b.state == State::Guard { [12, 30, 50] } else { [3, 6, 10] })[rank] {
-            pad.buttons = 9;
-        } else if ticks.is_multiple_of([13, 6, 4][rank]) {
-            pad.buttons = match roll {
-                0..=34 => 2,
-                35..=72 => 1,
-                _ => 4,
-            };
-            if (roll / 5) % 2 == 1 {
-                toward(&mut pad);
-            }
-        }
-        pad
     }
     fn quest_damage(stats: &mut super::quest::items::Pack, actor: &Fighter, offensive: bool, guard: bool, capture: bool, point: Vec3, mut damage: i32) -> i32 {
         if guard && !offensive {
@@ -1187,12 +1135,13 @@ mod tests {
                         lands: None,
                         noises: vec![(2, Noise::Voice(0))],
                         grab: false,
+                        flags: 0,
                         pair: None,
                     },
                 );
             }
             let mut f = Fighter::new(
-                Library { clips, idle: 1, directional: Directional::default(), attacks: [[100; 5]; 2], falls: [[4; 3]; 3], rises: [0; 2], grab: 0, holds: [0; 4], throws: [[0; 4]; 4] },
+                Library { clips, idle: 1, directional: Directional::default(), attacks: [[100; 5]; 2], falls: [[4; 3]; 3], rises: [0; 2], grab: 0, holds: [0; 4], throws: [[0; 4]; 4], brain: None },
                 Shape::plain(),
                 side,
                 DEFAULT_MATCH[side],
@@ -1341,7 +1290,7 @@ mod tests {
         let mut f = battle()?;
         f.players[0].pos = Vec2::X * 1000.;
         f.players[1].pos = Vec2::NEG_X * 1000.;
-        f.step([f.cpu(0), f.cpu(1)]);
+        f.step([Pad { right: true, ..Pad::default() }, Pad { left: true, ..Pad::default() }]);
         assert_eq!(f.players.each_ref().map(|p| p.id), [8, 8]);
         Ok(())
     }
@@ -1428,7 +1377,8 @@ mod tests {
     fn cpu_can_end_round() -> Result<()> {
         let mut fight = exported()?;
         for _ in 0..3600 {
-            fight.step([Pad::default(), fight.cpu(1)]);
+            let pad = fight.cpu(1, mind::Foe::usual(1));
+            fight.step([Pad::default(), pad]);
             if fight.ended > 0 {
                 break;
             }
@@ -1449,6 +1399,7 @@ mod roster_tests {
         let path = std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?;
         let root = Path::new(&path);
         for (slot, entry) in catalog(root)?.iter().enumerate() {
+            let mut hits = [false; 2];
             for side in 0..2 {
                 let mut picks = [Pick::default(); 2];
                 picks[side] = Pick::first(slot);
@@ -1456,7 +1407,7 @@ mod roster_tests {
                 assert_eq!(f.players[side].name, entry.name);
                 for _ in 0..3600 {
                     let mut input = [Pad::default(); 2];
-                    input[side] = f.cpu(side);
+                    input[side] = f.cpu(side, mind::Foe::usual(1));
                     f.step(input);
                     if f.ended != 0 {
                         break;
@@ -1467,8 +1418,12 @@ mod roster_tests {
                     // (a long strike at the edge can carry it out itself)
                     assert!(f.winner == Some(side) || f.ring_out, "{} side {side}", entry.name);
                 }
-                assert!(f.hits[side] > 0 && f.ended != 0, "{} side {side}", entry.name);
+                assert!(f.ended != 0, "{} side {side}", entry.name);
+                hits[side] = f.hits[side] > 0;
             }
+            // (the strikes of a few creatures carry them away from one who never moves)
+            let enough = if slot < roster::QUEST_START { hits == [true; 2] } else { hits != [false; 2] };
+            assert!(enough, "{} {hits:?}", entry.name);
         }
         Ok(())
     }

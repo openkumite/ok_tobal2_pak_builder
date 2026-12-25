@@ -1,6 +1,6 @@
 //! Local and network games consume the same ordered set of pads per tick.
 //! Resolve contacts from one snapshot, then commit damage (including trades).
-use super::*;
+use super::{mind::Foe, *};
 use crate::rules::quest::Quest;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -99,8 +99,10 @@ impl Group {
             .min_by(|(_, b), (_, c)| a.pos.distance_squared(b.pos).total_cmp(&a.pos.distance_squared(c.pos)))
             .map(|(j, _)| j)
     }
-    pub fn cpu(&self, i: usize, level: usize) -> Pad {
-        self.target(i).map_or_else(Pad::default, |j| Fight::think(&self.players[i], &self.players[j], i, self.ticks, self.hits[i], level))
+    pub fn cpu(&mut self, i: usize, foe: Foe) -> Pad {
+        let Some(j) = self.target(i) else { return Pad::default() };
+        let other = self.players[j].clone();
+        self.players[i].decide(&other, foe)
     }
     pub fn step(&mut self, input: [Pad; 4], heroes: &mut [&mut Quest]) {
         // (one who is out does not move any more)
@@ -125,7 +127,7 @@ impl Group {
         }
         for (i, j) in targets.iter().copied().enumerate().take(n) {
             let Some(j) = j else { continue };
-            let mut pad = if self.rule == Rule::Quest && i + 1 == n { self.cpu(i, 2) } else { input[i] };
+            let mut pad = if self.rule == Rule::Quest && i + 1 == n { self.cpu(i, Foe { level: 2, rung: None }) } else { input[i] };
             let a = &mut self.players[i];
             a.side = if pos[j].x >= pos[i].x { 1. } else { -1. };
             if let Some(q) = heroes.get_mut(i) {

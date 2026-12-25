@@ -287,13 +287,16 @@ What comes from the disc:
   A hit during startup deals one and a half times the damage, rounded down.
 - [Grabs, holds and throws](../game/src/rules/fight/pair.rs), with their paired clips.
 - [Music, voices and effects](../game/src/sound.rs), with the frames they are played on.
+- [How the computer fights](../game/src/rules/fight/mind.rs): its plans, its odds for each opponent and level, and
+  the lists of pads it presses.
 
 A knockout, ring out or timeout ends a competitive round. Creatures also strike
 with their animated mesh and travelling spells.
 
 What is our own and may differ from the PS1 game:
 
-- CPU decisions, which include how near it goes and its caution at the edge.
+- The computer walks where the original dashes, does not struggle in a hold, and
+  is as strong as the sixth opponent of a tournament in training.
 - Which direction picks which throw, and how long a hold lasts. Escapes from a
   throw and attacks inside a hold are missing.
 - Secondary joints: the [rig](../game/src/rules/rig.rs) estimates bend planes.
@@ -301,7 +304,7 @@ What is our own and may differ from the PS1 game:
   and the damage trail.
 - Quest encounters use the room meshes with provisional camera and bounds.
 
-Packs made with version 0.1.1 or earlier lack the spheres and the sounds. Convert the disc again.
+Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.
 Options still lacks the original memory card, movie, screen and control menus.
 The reference comparisons below only cover the specified routines.
 
