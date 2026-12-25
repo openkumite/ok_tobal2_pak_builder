@@ -142,9 +142,10 @@ analog controllers can do it there; the chord is ours.
 | Mary | In an arc, moved with forward and back, and bursts on the ground |
 | Ill | A wave along the ground |
 
-Creatures have the same, a bolt (Silver Wizard) and a breath (Wyvern). How
-often the computer casts is not taken from the disc, the lights are fewer than the
-PS1's, and how far the breath reaches is an estimate.
+Creatures have the same, a bolt (Silver Wizard) and a breath (Wyvern). The computer
+never casts the spells of the table: the pads that the disc has for it lack the button. The
+breath is 32 lights that come out one after the other and slow down, and only the oldest
+one hits. The other spells have fewer lights than the PS1's.
 
 On desktop you can also open a current full gallery export or a match pack
 directly, or a game pak. `--frames N --shot FILE.png` saves the picture after N frames.
