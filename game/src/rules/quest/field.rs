@@ -2,17 +2,36 @@
 //! terrain from the pack when entering a room or loading a save.
 use super::{
     ground::{self, Ground},
-    items::{Item, Pack},
+    items,
+    maze::{self, Maze, SHAFT},
     Quest,
 };
 use anyhow::{ensure, Context, Result};
-use ok_tobal2_converter::quest::{records, Floor, Scene, Tile, TILE};
+use ok_tobal2_converter::{
+    quest::{self, records, Floor, Scene, Tile, TILE},
+    rules::{Level, Thing},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, VecDeque},
     path::Path,
 };
 pub type Point = [i32; 2];
+/// How high above a floor one who falls to it begins (0x8009f3a4).
+const DROP: i32 = 4096;
+/// The map of each dungeon, the tile where its door leads to and, in hundredths of a tile, where the door out is
+/// (0x800d6628).
+const MAPS: [(usize, Point, Point); 8] = [
+    (33, [5, 11], [500, 1185]),
+    (30, [5, 13], [500, 1405]),
+    (38, [1, 13], [100, 1405]),
+    (23, [9, 9], [900, 960]),
+    // (the doors of the crossroads between the mines lead to this one)
+    (35, [13, 13], [1350, 1300]),
+    (19, [13, 13], [1405, 1300]),
+    (28, [13, 13], [1300, 1405]),
+    (10, [5, 13], [500, 1405]),
+];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Place {
     Palace,
@@ -44,11 +63,10 @@ pub enum Event {
     Purify,
     Stairs,
     Encounter(usize),
-    Pickup(Item),
 }
 impl Event {
-    pub fn label(self, pack: &Pack) -> String {
-        let label = match self {
+    pub fn label(self) -> &'static str {
+        match self {
             Self::Travel(p) => p.name(),
             Self::Talk => "TALK",
             Self::Shop => "TRADE",
@@ -56,20 +74,22 @@ impl Event {
             Self::Purify => "LIFT CURSE",
             Self::Stairs => "DESCEND",
             Self::Encounter(_) => "FIGHT",
-            Self::Pickup(i) => return pack.name(i),
-        };
-        label.into()
+        }
     }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Site {
     pub at: Point,
     pub event: Event,
+    /// How many opponents of the floor have to be beaten before it is there.
+    pub after: usize,
 }
 #[derive(Debug)]
 pub struct Field {
     pub room: usize,
-    pub layer: usize,
+    pub width: usize,
+    /// The tiles as the disc has them, 17 bytes each.
+    pub cells: Vec<u8>,
     pub spawn: Point,
     pub sites: Vec<Site>,
     walkable: BTreeSet<Point>,
@@ -112,56 +132,52 @@ fn component(tiles: &BTreeSet<Point>, walls: &BTreeSet<Edge>, start: Point) -> V
     }
     order
 }
+/// Where one can stand at a point of the map or near it. The point of a door is behind the edge of the tiles.
+fn near(field: &Field, at: Point) -> Result<Point> {
+    let step = TILE / 8;
+    let around = (-8..=8).flat_map(|x| (-8..=8).map(move |z| [at[0] + x * step, at[1] + z * step]));
+    let places = around.filter_map(|p| field.settle(p, 0)).map(|(p, _)| p);
+    places.min_by_key(|&p| distance(p, at)).with_context(|| format!("No room at {at:?} of Quest room {}", field.room))
+}
+/// Which tiles of the disc a place has.
+struct Plan {
+    room: usize,
+    layer: usize,
+    /// Its floor is made of the rooms of the layer.
+    level: Option<&'static Level>,
+    /// Where the hero begins, if not where the map says.
+    entry: Option<Point>,
+}
 impl Field {
     pub fn load(root: &Path, q: &Quest) -> Result<Self> {
-        let room = q.room();
+        let plan = q.plan();
+        let room = plan.room;
         let [_, geometry, file] = records(room).context("Invalid Quest room")?;
         let read = |file| kumite_fs::read(&root.join(format!("raw/{file:04}.bin"))).context("Convert your disc again for Quest maps");
         let raw = read(file)?;
         let scene = Scene::read(&raw)?;
-        let mut floors = Vec::new();
-        for (index, floor) in scene.floors.iter().enumerate() {
-            let mut tiles = floor.tiles().map(|t| [t.x as i32, t.y as i32]).collect::<BTreeSet<_>>();
-            if q.place == Place::Inn {
-                tiles.retain(|p| p[1] >= 10);
-            }
-            let walls = walls(floor);
-            let mut best = vec![];
-            while let Some(&start) = tiles.first() {
-                let group = component(&tiles, &walls, start);
-                for p in &group {
-                    tiles.remove(p);
-                }
-                if group.len() > best.len() {
-                    best = group;
-                }
-            }
-            if best.len() >= 4 {
-                floors.push((index, best, walls));
-            }
-        }
-        ensure!(!floors.is_empty(), "No connected area in Quest room {room}");
-        let (layer, tiles, walls) = floors.swap_remove(usize::from(q.floor) % floors.len());
-        let walkable = tiles.iter().copied().collect();
-        let mut order = component(&walkable, &walls, *tiles.last().context("Empty room")?);
-        if q.place == Place::Dungeon {
-            // Entry 1 is a stair opening on the template maps. Do not start
-            // inside its shaft, even on floors with the opposite orientation.
-            let floor = &scene.floors[layer];
-            let shaft = |[x, y]: Point| floor.cells[(y as usize * floor.width + x as usize) * 17] == 1;
-            if shaft(order[0]) || (!shaft(order[order.len() - 1]) && q.seed & 1 != 0) {
-                order.reverse();
-            }
-            if order.len() > 5 && shaft(order[0]) {
-                order.remove(0);
-            }
-        }
-        let ground = Ground::new(&read(geometry)?, &scene, &scene.floors[layer])?;
-        let mut field = Self { room, layer, spawn: [0; 2], sites: Vec::new(), walkable, walls, ground };
+        let source = scene.floors.get(plan.layer).with_context(|| format!("No floor {} in Quest room {room}", plan.layer))?;
+        let maze = match plan.level {
+            Some(level) => Some(Maze::new(source, level, q.entry, q.beaten(), q.seed)?),
+            None => None,
+        };
+        let (cells, things) = maze.map_or_else(|| (source.cells.to_vec(), Vec::new()), |m| (m.cells, m.things));
+        let floor = Floor { width: source.width, height: source.height, entry: source.entry, cells: &cells, events: source.events };
+        let entry = match plan.entry {
+            Some(tile) => tile,
+            None => floor.entry.map(|v| v as i32),
+        };
+        let ground = Ground::new(&read(geometry)?, &scene, &floor)?;
+        let tiles = floor.tiles().map(|t| [t.x as i32, t.y as i32]).collect();
+        let walls = walls(&floor);
+        let events = floor.events();
+        let order = component(&tiles, &walls, entry);
+        let shaft = floor.tiles().find(|t| t.floor == SHAFT).map(|t| [t.x as i32, t.y as i32]).filter(|t| order.contains(t));
+        let mut field = Self { room, width: floor.width, spawn: [0; 2], sites: Vec::new(), walkable: order.iter().copied().collect(), walls, ground, cells };
         let beside = |tile| field.beside(tile).with_context(|| format!("No room on {tile:?} of Quest room {room}"));
         let mut sites = Vec::new();
-        let mut spawn = beside(order[0])?;
-        let mut add = |at, event| sites.push(Site { at, event });
+        let mut spawn = beside(entry)?;
+        let mut add = |at, event| sites.push(Site { at, event, after: 0 });
         match q.place {
             Place::Palace => {
                 spawn = center([4, 5]);
@@ -194,27 +210,53 @@ impl Field {
                 add([4 * TILE + 1500, TILE + 2700], Event::Talk);
             }
             Place::Dungeon => {
-                let n = order.len();
-                let pool = q.pool();
-                let seed = q.seed as usize;
-                // (the disc's list of the floor, from a place of its own in every visit)
-                let slot = |i| pool[(seed / 7 + i * 5) % pool.len()];
-                add(beside(order[n / 2])?, Event::Encounter(slot(0)));
-                add(beside(order[1])?, Event::Pickup(Item::with(Item::STONE, 1)));
-                let last = center(order[n - 1]);
-                add(if field.ground.shaft(last) { last } else { beside(order[n - 1])? }, Event::Stairs);
-                add(spawn, Event::Travel(Place::Town));
-                // One more for every five tiles, between the way in and the stairs.
-                let more = (n / 5).saturating_sub(1).min(5);
-                let tiles = (1..=more).map(|i| n / 4 + i * (n - 2 - n / 4) / more).filter(|&t| t != n / 2 && t > 1);
-                for (i, tile) in tiles.enumerate() {
-                    add(beside(order[tile])?, Event::Encounter(slot(i + 1)));
+                for event in &events {
+                    if let quest::Event::Opponent { slot: Some(slot), at } = *event
+                        && !q.boss()
+                    {
+                        add(near(&field, at)?, Event::Encounter(slot.into()));
+                    }
+                }
+                if q.boss() {
+                    // Two of the last opponents are not on the maps by their own number.
+                    let who = q.boss_slot();
+                    let place = |wanted: Option<usize>| {
+                        events.iter().rev().find_map(|event| match *event {
+                            quest::Event::Opponent { slot, at } if wanted.is_none() || slot.map(usize::from) == wanted => Some(at),
+                            _ => None,
+                        })
+                    };
+                    let at = place(Some(who)).or_else(|| place(None)).with_context(|| format!("No place for the last opponent in {room}"))?;
+                    add(near(&field, at)?, Event::Encounter(who));
+                } else if plan.level.is_none() {
+                    let door = events.iter().find_map(|event| match *event {
+                        quest::Event::Door { at } => Some(at),
+                        _ => None,
+                    });
+                    let last = *order.last().context("Empty room")?;
+                    let at = match (shaft, door) {
+                        (Some(tile), _) => center(tile),
+                        (_, Some(at)) => near(&field, at)?,
+                        _ => beside(last)?,
+                    };
+                    add(at, Event::Stairs);
+                }
+                for placed in things {
+                    let (at, event) = match placed.thing {
+                        Thing::Opponent(slot) => (beside(placed.tile)?, Event::Encounter(slot.into())),
+                        _ => (center(placed.tile), Event::Stairs),
+                    };
+                    sites.push(Site { at, event, after: placed.after });
+                }
+                if q.floor == 0 {
+                    let out = MAPS[q.dungeon].2.map(|v| v * TILE / 100);
+                    sites.push(Site { at: near(&field, out)?, event: Event::Travel(Place::Town), after: 0 });
                 }
             }
         }
         field.sites = sites;
         field.spawn = field.settle(spawn, 0).with_context(|| format!("No room for the hero in {room} at {spawn:?}"))?.0;
-        ensure!(field.sites.iter().all(|s| field.valid(s.at)), "Invalid Quest placement {room}");
+        ensure!(field.sites.iter().all(|s| s.event == Event::Stairs || field.valid(s.at)), "Invalid Quest placement {room}");
         Ok(field)
     }
     /// Where the hero can stand next to the middle of a tile: it may be a shaft or behind a cut corner.
@@ -259,11 +301,20 @@ impl Field {
             self.ground.height(p, 0).unwrap_or(0)
         }
     }
+    /// Whether one who steps to a point falls down the hole of the floor (0x8009f234).
+    fn falls(&self, p: Point, y: i32) -> bool {
+        let p = self.ground.free(p, y);
+        self.walkable.contains(&p.map(|v| (v + TILE / 2) / TILE)) && self.ground.shaft(p)
+    }
+    /// Whether something is still, or already, there.
+    pub fn open(&self, q: &Quest, index: usize) -> bool {
+        q.place != Place::Dungeon || q.defeated & (1 << index) == 0 && self.sites[index].after <= q.beaten()
+    }
     pub fn near(&self, q: &Quest) -> Option<(usize, Event)> {
         self.sites
             .iter()
             .enumerate()
-            .filter(|(i, _)| q.place != Place::Dungeon || q.defeated & (1 << i) == 0)
+            .filter(|(i, _)| self.open(q, *i))
             .map(|(i, s)| (distance(q.pos, s.at), i, s.event))
             .filter(|(d, _, _)| *d <= 2250 * 2250)
             .min_by_key(|a| a.0)
@@ -271,27 +322,40 @@ impl Field {
     }
 }
 impl Quest {
-    pub fn room(&self) -> usize {
+    fn plan(&self) -> Plan {
+        let map = |room, layer| Plan { room, layer, level: None, entry: None };
         match self.place {
-            Place::Palace => 9,
-            Place::Inn => 13,
-            Place::Town => 26,
-            Place::Store => 14,
-            Place::Temple => 16,
-            Place::Dungeon => match self.dungeon {
-                0 => 10,
-                1 => 28,
-                2 => 23,
-                3 => 15,
-                4 => 35,
-                5 => 19,
-                6 => 30,
-                _ => [38, 33, 28, 15, 23, 19, 30, 44][usize::from(self.floor / 5).min(7)],
-            },
+            Place::Palace => map(9, 0),
+            Place::Inn => Plan { entry: Some([8, 10]), ..map(13, 0) },
+            Place::Town => Plan { entry: Some([14, 10]), ..map(26, 0) },
+            Place::Store => Plan { entry: Some([4, 1]), ..map(14, 0) },
+            Place::Temple => map(16, 0),
+            Place::Dungeon if self.dungeon == 4 && self.floor > 0 => Plan { entry: Some([1, 1]), ..map(15, 0) },
+            Place::Dungeon => {
+                let (room, entry, _) = MAPS[self.dungeon];
+                let dungeon = self.dungeon - usize::from(self.dungeon > 4);
+                let levels = items::rules().dungeons.get(dungeon).map_or(&[][..], |d| &d.floors);
+                let floor = usize::from(self.floor);
+                match floor.checked_sub(1) {
+                    None => Plan { entry: Some(entry), ..map(room, 0) },
+                    Some(i) if i < levels.len() => Plan { level: Some(&levels[i]), entry: Some(maze::entry(self.entry)), ..map(room, 2) },
+                    Some(i) if i == levels.len() => map(room, 3),
+                    _ if self.dungeon == 6 => Plan { entry: Some([5, 18]), ..map(36, 0) },
+                    _ => Plan { entry: Some([9, 5]), ..map(2, 0) },
+                }
+            }
         }
+    }
+    /// How many opponents of this floor are beaten.
+    pub fn beaten(&self) -> usize {
+        self.defeated.count_ones() as usize
     }
     pub fn walk(&mut self, field: &Field, dx: i32, dz: i32) {
         self.moving = false;
+        if self.drop > 0 {
+            self.drop = (self.drop - 48 - (DROP - self.drop) / 8).max(0);
+            return;
+        }
         if dx == 0 && dz == 0 {
             return;
         }
@@ -309,6 +373,8 @@ impl Quest {
                 self.pos = to;
                 self.height = height;
                 self.moving = true;
+            } else if self.place == Place::Dungeon && !self.boss() && field.falls(next, self.height) {
+                self.fell = true;
             }
         }
     }
@@ -323,8 +389,10 @@ impl Quest {
         self.moving = false;
         self.pending = None;
     }
-    pub fn descend(&mut self) {
-        if self.place != Place::Dungeon || !self.key || self.finished() || self.boss() || self.pending.is_some() {
+    /// `from` is where the way down is: the hero lands under it.
+    pub fn descend(&mut self, from: Point) {
+        self.fell = false;
+        if self.place != Place::Dungeon || self.finished() || self.boss() || self.pending.is_some() {
             return;
         }
         self.floor += 1;
@@ -335,13 +403,10 @@ impl Quest {
             self.visit(Place::Town);
         }
         self.reset();
-    }
-    pub fn collect(&mut self, index: usize, item: Item) -> bool {
-        if index >= 64 || self.defeated & (1 << index) != 0 || !self.pack.insert(item) {
-            return false;
+        self.entry = maze::room_of(from);
+        if self.plan().level.is_some() {
+            self.drop = DROP;
         }
-        self.defeated |= 1 << index;
-        true
     }
     pub fn stones(&self) -> usize {
         usize::from(self.stones) + self.pack.stones()
@@ -371,7 +436,7 @@ mod tests {
     }
     #[test]
     fn held_input_stops_at_an_edge_and_slides_along_it() {
-        let field = Field { room: 10, layer: 0, spawn: center([2, 2]), sites: Vec::new(), walkable: BTreeSet::from([[2, 2], [2, 3]]), walls: BTreeSet::new(), ground: flat() };
+        let field = Field { room: 10, width: 0, cells: Vec::new(), spawn: center([2, 2]), sites: Vec::new(), walkable: BTreeSet::from([[2, 2], [2, 3]]), walls: BTreeSet::new(), ground: flat() };
         let mut q = Quest::new(0, 5);
         q.visit(Place::Dungeon);
         q.pos = field.spawn;
@@ -385,7 +450,7 @@ mod tests {
     }
     #[test]
     fn a_wall_between_two_tiles_stops_the_hero() {
-        let mut field = Field { room: 10, layer: 0, spawn: center([2, 2]), sites: Vec::new(), walkable: BTreeSet::from([[2, 2], [3, 2]]), walls: BTreeSet::new(), ground: flat() };
+        let mut field = Field { room: 10, width: 0, cells: Vec::new(), spawn: center([2, 2]), sites: Vec::new(), walkable: BTreeSet::from([[2, 2], [3, 2]]), walls: BTreeSet::new(), ground: flat() };
         let walk = |field: &Field| {
             let mut q = Quest::new(0, 5);
             q.visit(Place::Dungeon);
@@ -409,7 +474,6 @@ mod tests {
         let q = p.quest.as_ref().context("quest")?;
         assert_eq!((q.dungeon, q.floor, q.stones(), q.hp, q.experience), (2, 3, 4, 97, 12));
         assert_eq!(q.place, Place::Dungeon);
-        assert!(q.key);
         assert_eq!(q.defeated, 0);
         Ok(())
     }
@@ -446,28 +510,67 @@ mod tests {
         }
         q.visit(Place::Dungeon);
         for seed in [12, 111] {
-            q.seed = seed;
             for (index, depth) in DEPTH.iter().copied().enumerate() {
                 q.dungeon = index;
-                for floor in 0..depth {
-                    q.floor = floor;
+                for floor in 0..=depth - u8::from(index == 4) {
+                    (q.floor, q.phase, q.entry) = (floor, 0, usize::from(floor) * 7 % 16);
+                    q.seed = seed + u32::from(floor);
+                    let last = q.boss();
+                    // The floor before anybody is beaten, and when all are.
+                    q.defeated = 0;
+                    let first = Field::load(&path, &q).with_context(|| format!("dungeon {index} floor {floor}"))?;
+                    let enemies: Vec<_> = (0..first.sites.len()).filter(|&i| matches!(first.sites[i].event, Event::Encounter(_))).collect();
+                    assert!(!enemies.is_empty() || last || floor == 0 || floor + 1 == depth, "dungeon {index} floor {floor}");
+                    q.defeated = enemies.iter().map(|i| 1 << i).sum();
                     let field = Field::load(&path, &q)?;
-                    let reachable = component(&field.walkable, &field.walls, field.spawn.map(|n| (n + TILE / 2) / TILE));
                     walk_to_all_sites(&field, &q);
+                    let same = |f: &Field| f.sites.iter().map(|s| (s.at, s.event, s.after)).collect::<Vec<_>>();
+                    assert_eq!(same(&first), same(&field));
                     let unique: BTreeSet<_> = field.sites.iter().map(|site| site.at).collect();
                     assert_eq!(unique.len(), field.sites.len(), "dungeon {index} floor {floor}");
-                    for site in &field.sites {
-                        assert!(reachable.contains(&site.at.map(|n| (n + TILE / 2) / TILE)));
-                        if let Event::Encounter(id) = site.event {
-                            assert!(q.pool().contains(&id));
-                        }
+                    let ways: Vec<_> = field.sites.iter().filter(|s| s.event == Event::Stairs).collect();
+                    assert_eq!(ways.len(), usize::from(!last), "dungeon {index} floor {floor}");
+                    if let Some(way) = ways.first().filter(|_| index != 4 && !(index == 6 && floor == 12)) {
+                        assert!(field.ground.shaft(way.at), "dungeon {index} floor {floor}");
+                        assert_eq!(first.ground.shaft(way.at), way.after == 0);
                     }
-                    assert!(field.sites.iter().any(|s| s.event == Event::Stairs));
-                    q.key = false;
-                    q.descend();
-                    assert_eq!(q.floor, floor);
+                    // Nobody has to be beaten who is not there.
+                    assert!(field.sites.iter().all(|s| s.after <= enemies.iter().filter(|&&i| field.sites[i].after < s.after).count()));
                 }
             }
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_hero_falls_down_a_hole_and_lands_under_it() -> Result<()> {
+        let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut q = Quest::new(0, 7);
+        q.visit(Place::Dungeon);
+        for floor in 0..3 {
+            let field = Field::load(&path, &q)?;
+            let way = field.sites.iter().find(|s| s.event == Event::Stairs).context("way")?.at;
+            q.drop = 0;
+            (q.pos, q.height) = field.settle([way[0], way[1] + TILE], 0).or_else(|| field.settle([way[0], way[1] - TILE], 0)).unwrap_or((field.spawn, 0));
+            let side = (way[1] - q.pos[1]).signum();
+            for _ in 0..60 {
+                q.walk(&field, 0, side);
+            }
+            if q.fell {
+                q.descend(q.pos);
+            } else {
+                // (the way in is from another side)
+                q.descend(way);
+            }
+            assert_eq!(q.floor, floor + 1);
+            let next = Field::load(&path, &q)?;
+            assert!(distance(next.spawn, center(maze::entry(maze::room_of(way)))) < i64::from(TILE).pow(2));
+            assert!(next.sites.iter().all(|s| distance(s.at, next.spawn) > 1450 * 1450));
+            assert!(q.drop > 0);
+            for _ in 0..60 {
+                q.walk(&next, 0, 0);
+            }
+            assert_eq!(q.drop, 0);
         }
         Ok(())
     }

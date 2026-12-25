@@ -303,10 +303,10 @@ mod match_tests {
         m.input(0, Key::Button(1));
         m.input(0, Key::Button(0));
         let locations = m.adventure.field.as_ref().context("field")?.sites.clone();
-        for i in [1, 0] {
-            m.progress.quest.as_mut().unwrap().pos = locations[i].at;
-            m.input(0, Key::Button(0));
-        }
+        let fight = locations.iter().find(|s| matches!(s.event, crate::rules::quest::field::Event::Encounter(_))).context("opponent")?;
+        m.progress.quest.as_mut().unwrap().pos = fight.at;
+        m.progress.quest.as_mut().unwrap().stones = 1;
+        m.input(0, Key::Button(0));
         assert_eq!(m.screen, Screen::Battle);
         let slot = m.picks[1].slot;
         assert!(m.progress.seen.contains(&slot));

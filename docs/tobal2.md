@@ -149,7 +149,7 @@ PS1 game. A screen darkens to black before the next one opens, as on the disc. H
 scene resources, including 88 floor layouts and a separate dialogue bank.
 The native game uses a subset of these scenes. It reads the opening speech
 separately on the English v1.01b disc. Previous Quest saves keep the hero,
-dungeon, floor, HP, stones, key and earned unlocks. Since old grid positions
+dungeon, floor, HP, stones and earned unlocks. Since old grid positions
 do not identify a location in a 3D room, the hero returns to the floor
 entrance and individual encounter and pickup positions reset once.
 
@@ -162,12 +162,12 @@ entrance and individual encounter and pickup positions reset once.
 3. In town, press the second attack (G) to choose a destination. Select
    Practice to enter the first dungeon. The other destinations are the
    shop, inn and temple. You can also approach a marker and press F.
-4. Approach a purple stone and use F to take it. Approaching an enemy
-   starts a fight in the room. Defeat an enemy for the key, then press F at
-   the green stairs. Press Start after a battle to resume the expedition.
-   The marker at the entrance leads back to town.
-5. For a capture, throw a purple stone while standing still with Guard
-   and Low together (B and V). It catches a monster that has a quarter of
+4. Approaching an enemy starts a fight in the room. Look for the hole that
+   leads down and step into it, or press F at its green marker. Press Start
+   after a battle to resume the expedition. The door behind the entrance of
+   a dungeon leads back to town. There is none on the floors below.
+5. Some opponents leave purple stones. For a capture, throw one while
+   standing still with Guard and Low together (B and V). It catches a monster that has a quarter of
    its life or less, even through its guard, and does nothing to others.
    Every throw costs a stone. In the Options
    monster list, F marks a fought opponent and C marks one you can play.
@@ -214,18 +214,20 @@ mirror depends on the hero. Rewards use native progress only.
 
 The [Quest guide](https://gamefaqs.gamespot.com/ps/199026-tobal-2/faqs/4654)
 and local PS1 captures informed the first inventory. Items, status, levels and damage now follow the disc's code.
-The native game currently reuses disc layouts with its own floor order,
-movement boundaries, travel links and events. Who can be met on a floor is the disc's list of
-that floor, but where they stand, how many there are, and the stone at the entrance are ours.
+Each dungeon has its map of the disc: an entrance, then floors that are made anew for every visit, and one or two last
+floors. A new floor has four by four rooms. The original's rules choose them from the 25 rooms of the map, turn them
+and join them, with ways that lead to every room and seven more. The script of the floor on the disc says who is there. Everybody
+has a room of their own, the hole has one too, and the hero lands under the hole above. On many floors more opponents come,
+once all are beaten or after every few; in the Desert Ship the hole itself comes only then. The random numbers are not those of the original,
+and it puts late opponents only where the hero has not been, which ours does not check.
 The walls, the turns of the floor meshes and their three levels of detail are
 those of the disc, and the hero cannot walk through a wall. Doors stay open.
 The shapes that stop and carry the hero are those of the disc too: beds, houses,
 counters and cut corners push a body away, a step of up to 512 units is climbed,
 and grass, paths and platforms have their height. The same walls hold the
-fighters in an encounter, and there is no ring to fall from. The original changes the floor when the hero falls
-into the shaft of the stairs; here the hero stops at its rim and needs the key.
+fighters in an encounter, and there is no ring to fall from.
 Interaction markers stand in for many objects and NPCs. The complete
-village, story branches, animated objects, generated dungeons, failure rules and original camera
+village, the crossroads between the mines, story branches, animated objects, failure rules and original camera
 still require further work. The Food gem has no effect that we found. Super (which shows a map)
 does nothing yet. A throw does not fit a hero of another size well. Things that are thrown fly straight at the
 opponent, look alike, and dynamite has no blast. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression

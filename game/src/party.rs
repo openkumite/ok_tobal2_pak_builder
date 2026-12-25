@@ -247,7 +247,7 @@ impl Party {
             let q = p.quest.as_ref().context("Invalid hero")?;
             ensure!(q.pos.iter().all(|x| x.unsigned_abs() < 1_000_000), "Invalid hero location");
             if let Some(a) = self.heroes.first().and_then(|m| m.progress.quest.as_ref()) {
-                ensure!((q.place, q.dungeon, q.floor, q.phase, q.seed, q.pending) == (a.place, a.dungeon, a.floor, a.phase, a.seed, a.pending), "Different Quest rooms");
+                ensure!((q.place, q.dungeon, q.floor, q.phase, q.seed, q.entry, q.pending) == (a.place, a.dungeon, a.floor, a.phase, a.seed, a.entry, a.pending), "Different Quest rooms");
             }
             self.picks[i] = Pick { slot: q.hero, alternate: q.alternate };
             let mut m = Menu::new(false);
@@ -383,7 +383,7 @@ impl Party {
                     peer.dungeon = source.dungeon;
                     peer.seed = source.seed;
                     peer.phase = source.phase;
-                    peer.key = source.key;
+                    (peer.entry, peer.drop) = (source.entry, source.drop);
                     peer.cell = source.cell;
                     peer.pending = source.pending;
                     peer.pack.keys |= source.pack.keys;
