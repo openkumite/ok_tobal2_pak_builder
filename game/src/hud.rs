@@ -234,11 +234,29 @@ pub fn lights(out: &mut Frame, mem: &Vram, lights: &[Light], tick: u32, project:
         }
     }
 }
+/// How far the feet of a spike are from its middle, of its height.
+const SPIKE: f32 = 409. / 1536.;
 /// What a spell looks like.
 pub fn spell(out: &mut Frame, mem: &Vram, unit: f32, p: &Projectile, project: impl Fn(Vec3) -> Vec3) {
     let look = look(p.look);
     for (at, width) in p.puffs() {
         flash(out, mem, look, &Spark { at, width: Width::World(width), light: 128 }, unit, project(at));
+    }
+    for spike in p.spikes() {
+        // (four sides without a floor, 0x800839e8)
+        let top = project(spike.at + Vec3::Y * spike.height);
+        let feet = [-Vec3::Z, -Vec3::X, Vec3::Z, Vec3::X].map(|way| project(spike.at + way * spike.height * SPIKE));
+        let near = project(spike.at).z;
+        if [top].iter().chain(&feet).all(|p| p.z > 1.) && spike.height > 0. {
+            for i in 0..4 {
+                let side = [top, feet[i], feet[(i + 1) % 4]].map(Vec3::truncate);
+                let light = if (side[1] - side[0]).perp_dot(side[2] - side[0]) < 0. { 255 } else { 128 };
+                out.glass(side, [0, light, light], near);
+            }
+        }
+        for spark in spike.sparks() {
+            flash(out, mem, raster::GLOW, &spark, unit, project(spark.at));
+        }
     }
     if let Some(beam) = p.beam() {
         let from = project(beam.from);

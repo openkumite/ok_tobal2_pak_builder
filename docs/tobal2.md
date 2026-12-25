@@ -148,7 +148,8 @@ breath is 32 lights that come out one after the other and slow down, and only th
 one hits. Balls
 have a tail of 32 such lights, and one that bursts a ring of 16. The beam is a band of yellow
 light that gets wider and narrower, with a glow that flickers where it begins. It hits at
-its two ends in turn, and stays after that. The wave, the leaping ball, the
+its two ends in turn, and stays after that. The wave is a row of
+transparent spikes, one more every 4 ticks, and the last one hits. The leaping ball, the
 flat one and the bolt have fewer lights than the PS1's.
 
 On desktop you can also open a current full gallery export or a match pack
