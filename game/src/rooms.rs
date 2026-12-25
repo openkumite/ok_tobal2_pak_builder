@@ -341,8 +341,10 @@ impl MatchScene {
             let oriented = if q.place == Place::Palace { Vec3::new(local.z, local.y, -local.x) } else { local };
             view.over(oriented + raised(q.pos, (q.height + q.drop) as f32))
         });
+        let over = |at| view.over(at + raised(q.pos, (q.height + q.drop) as f32));
+        self.blade.blades(out, &self.stage.lights, &f.missiles, over);
         for p in f.missiles.seen().filter(|p| p.thing.is_none()) {
-            hud::spell(out, &self.hud, 1., p, |at| view.over(at + raised(q.pos, (q.height + q.drop) as f32)));
+            hud::spell(out, &self.hud, 1., p, over);
         }
         let held = player.carried().map(|(at, thing)| (at - world(player.pos) + raised(q.pos, (q.height + q.drop) as f32), thing));
         let thrown = a.air.iter().filter_map(|p| Some((p.pos + Vec3::Y * field.height(p.lies()?.1) as f32, p.thing?)));
@@ -757,6 +759,7 @@ impl MatchScene {
                 small(out, tag.x as usize - 8, tag.y as usize, &name, [GOLD, BLUE, [210, 250, 100], [255, 130, 200], WHITE][i]);
             }
         }
+        self.blade.blades(out, &self.stage.lights, &g.missiles, project);
         match &mut self.room {
             Some(room) if !heroes.is_empty() => room.missiles(out, &self.hud, &g.missiles, g.players.iter(), &self.stage.lights, project),
             _ => {

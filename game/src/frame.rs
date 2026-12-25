@@ -1,6 +1,6 @@
 //! Native match view. Stage coordinates are one quarter of motion units.
 use super::raster::{self, Frame, Page, Pixel, Vertex};
-use crate::rules::fight::{Fight, Fighter, Pick, DEFAULT_MATCH};
+use crate::rules::fight::{missile::Missiles, Fight, Fighter, Pick, DEFAULT_MATCH};
 use crate::rules::rig;
 use anyhow::{ensure, Context, Result};
 use glam::{Affine3A, Mat3, Vec2, Vec3};
@@ -106,6 +106,15 @@ impl Model {
             *dst = project(p);
         }
         self.draw(out, Some(&ActorLight { stage, local: [stage.directions; 65] }), false);
+    }
+    /// The blades of Oliems that fly.
+    fn blades(&mut self, out: &mut Frame, stage: &Lights, all: &Missiles, project: impl Fn(Vec3) -> Vec3) {
+        for (at, turn) in all.seen().flat_map(|p| p.blades()) {
+            for (dst, &(_, p)) in self.projected.iter_mut().zip(&self.vertices) {
+                *dst = project(at + turn * p * 1.25);
+            }
+            self.draw(out, Some(&ActorLight { stage, local: [stage.directions * turn; 65] }), false);
+        }
     }
     /// Turning about its middle, seen from a little above, in the middle of a place on the screen (0x800a49b8).
     pub(super) fn show(&mut self, out: &mut Frame, stage: &Lights, [x, y]: [usize; 2], away: f32, tick: u32) {
@@ -308,6 +317,8 @@ pub(super) struct MatchScene {
     hud: Vram,
     fonts: Fonts,
     said: super::hud::Captions,
+    /// What Oliems throws.
+    blade: Model,
     party: Vec<(usize, Body)>,
     bodies: [Body; 2],
     picks: [Pick; 2],
@@ -326,6 +337,7 @@ impl MatchScene {
             hud,
             fonts: Fonts::read(&kumite_fs::read(&root.join(font::FILE))?, &kumite_fs::read(&root.join(format!("raw/{}.bin", font::RECORD)))?)?,
             said: Default::default(),
+            blade: Model::new(Geometry::tool(&kumite_fs::read(&root.join("parts/1087_000.bin"))?).context("Invalid Tobal 2 blade")?, Vram::default()),
             picks: DEFAULT_MATCH,
             party: Vec::new(),
             bodies: [Body::load(root, crate::rules::fight::STARTERS[0].models[0])?, Body::load(root, crate::rules::fight::STARTERS[1].models[0])?],
@@ -391,6 +403,7 @@ impl MatchScene {
             body.draw(out, &cam, p, &self.stage.lights);
         }
         self.stage.ground(out, &cam);
+        self.blade.blades(out, &self.stage.lights, &f.missiles, |p| cam.actor(p));
         for spell in f.missiles.seen() {
             super::hud::spell(out, &self.hud, ACTOR, spell, |p| cam.actor(p));
         }
