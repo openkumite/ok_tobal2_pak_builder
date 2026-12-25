@@ -71,6 +71,19 @@ pub struct Menu {
 fn shift(index: usize, back: bool, len: usize) -> usize {
     (index + if back { len - 1 } else { 1 }) % len
 }
+/// Whoever has not confirmed gets the other costume of a fighter if a confirmed one wears this. A fighter with a single
+/// costume, or with both of them taken, stays as it is.
+pub fn other_costume(picks: &mut [Pick], locked: &[bool], roster: &[Character]) {
+    for i in (0..picks.len()).filter(|&i| !locked[i]) {
+        let pick = picks[i];
+        let other = Pick { alternate: !pick.alternate, ..pick };
+        let taken = |p: Pick| picks.iter().zip(locked).any(|(&q, &locked)| locked && p == q);
+        if taken(pick) && !taken(other) && roster.get(pick.slot).is_none_or(|c| c.models[0] != c.models[1]) {
+            picks[i] = other;
+        }
+    }
+}
+
 impl Menu {
     pub fn new(versus: bool) -> Self {
         Self {
@@ -227,6 +240,12 @@ impl Menu {
         }
         self.tournament()
     }
+    /// One side cannot take the costume the other one has.
+    fn dress(&mut self) {
+        if self.versus() || self.training() {
+            other_costume(&mut self.picks, &self.locked, &self.roster);
+        }
+    }
     fn choose(&mut self, side: usize, key: Key, confirm: bool, back: bool) -> Action {
         if side == 1 && !self.versus() {
             if self.mode == Mode::Tournament && key == Key::Start {
@@ -271,6 +290,7 @@ impl Menu {
                 }
                 _ if confirm => {
                     self.locked[side] = true;
+                    self.dress();
                     match self.mode {
                         Mode::Tournament => return self.tournament(),
                         Mode::Quest => {
@@ -290,6 +310,7 @@ impl Menu {
                 }
                 _ => {}
             }
+            self.dress();
         }
         Action::None
     }
@@ -463,6 +484,41 @@ mod tests {
         }
         assert_eq!(m.picks[0].slot, 0);
         assert_eq!(m.first[0], 0);
+    }
+    #[test]
+    fn two_sides_never_wear_the_same_costume() {
+        for mode in [Mode::Vs, Mode::Training] {
+            for alternate in [false, true] {
+                let mut m = Menu::new(false);
+                m.mode = mode;
+                m.screen = Screen::Select;
+                if alternate {
+                    m.input(0, Key::Up);
+                }
+                m.input(0, Key::Start);
+                let side = usize::from(mode == Mode::Vs);
+                // The other one has the free costume at once, and keeps it on the way round the roster.
+                for key in [None, Some(Key::Up), Some(Key::Down), Some(Key::Right), Some(Key::Up), Some(Key::Left)] {
+                    if let Some(key) = key {
+                        m.input(side, key);
+                    }
+                    assert_ne!(m.picks[0], m.picks[1]);
+                }
+                assert_eq!(m.picks[1], Pick { slot: 0, alternate: !alternate });
+                assert_eq!(m.input(side, Key::Start), Action::Load);
+                assert_eq!(m.picks[0], Pick { slot: 0, alternate });
+            }
+        }
+    }
+    #[test]
+    fn a_costume_is_given_away_only_while_one_is_free() {
+        let roster = Menu::new(false).roster;
+        let mut picks = [Pick::first(0); 3];
+        other_costume(&mut picks, &[true, false, false], &roster);
+        assert_eq!(picks.map(|p| p.alternate), [false, true, true]);
+        // (a third one of the same fighter has to share)
+        other_costume(&mut picks, &[true, true, false], &roster);
+        assert_eq!(picks.map(|p| p.alternate), [false, true, true]);
     }
     #[test]
     fn two_players_choose_and_confirm_independently() {

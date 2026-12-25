@@ -95,7 +95,8 @@ Use Up or Down on the title screen, then press Start or an attack button.
 
 The starting roster in selection order is **Chuji, Epon, Oliems, Hom, Fei,
 Mary, Ill, Gren, Doctor V and Chaco**. Left and Right scroll the portraits.
-Up or Down switches between the two costumes. Confirm with Start or any
+Up or Down switches between the two costumes. When both sides choose the same
+fighter, the second to confirm gets the costume that is left. Confirm with Start or any
 attack. On the title and select screens, Back or the guard button goes back
 one step. Back on the title returns to Game data.
 

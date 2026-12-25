@@ -6,7 +6,7 @@ Choose **Tournament**, **VS**, **Quest**, **Training**, **Options** or **Multipl
 Matchbox room. Choose free-for-all, 2v2 or a co-op Quest with a separate hero,
 inventory and progress record for each player. Each room host keeps its own campaign.
 The ten starting fighters have two costumes each. Left and Right select
-a fighter. Up or Down changes the costume. Start confirms.
+a fighter. Up or Down changes the costume. Two sides cannot wear the same one. Start confirms.
 [The Tobal 2 guide](tobal2.md) explains how to earn hidden fighters,
 replay a VS round, change settings and resume a Quest. Convert an older pack
 again for the full roster, hit reactions, 15 arenas and original title demos.
