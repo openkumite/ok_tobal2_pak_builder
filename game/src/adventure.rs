@@ -168,8 +168,11 @@ impl Menu {
     }
     /// One tick of the floor, in a fight too.
     pub fn floor_tick(&mut self) {
-        if let Some(field) = &mut self.adventure.field {
-            field.step();
+        if let (Some(field), Some(q)) = (&mut self.adventure.field, &mut self.progress.quest) {
+            field.step(q.pos);
+            if std::mem::take(&mut q.pack.reveals) {
+                field.reveal();
+            }
         }
     }
     pub fn field_tick(&mut self, pad: Pad) -> Action {

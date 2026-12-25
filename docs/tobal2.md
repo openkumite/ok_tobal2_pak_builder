@@ -198,6 +198,9 @@ Saves made before this update count earlier walking and resting time only.
 - To mix two things of the bag, press high on the first one and choose the second. Two potions become the one whose
   color is nearest to the sum of both. Two gems add up their plus, and the first one stays; stones only go with stones.
 - Bones, bolts and dynamite are thrown with Guard and Low, like stones, once they are chosen in the bag.
+- In a dungeon the corner of the picture has a map, as in the original. It gets the tiles the hero comes near: walls are
+  light blue, gates, doors and the hole down are red, and the arrow is the hero. Super shows the whole floor. The map is
+  empty again after a game is left and continued. A party has none.
 - Hyper takes the recovery from every strike. What works on the hero is written beside the name, as the original does:
   `X2` for Double, `MUTEKI` (no damage), `HYPER` with the time left, `TETSUJIN` (no guard helps) and `GUARD X2`.
 - Opponents have the life and levels of the disc, and leave what they do on the disc: food, potions, gems, stones or
@@ -236,8 +239,7 @@ and grass, paths and platforms have their height. The same walls hold the
 fighters in an encounter, and there is no ring to fall from.
 Interaction markers stand in for many objects and NPCs. The complete
 village, the crossroads between the mines, story branches, animated objects and original camera
-still require further work. The Food gem has no effect that we found. Super (which shows a map)
-does nothing yet. A throw does not fit a hero of another size well. Things that are thrown fly straight at the
+still require further work. The Food gem has no effect that we found. A throw does not fit a hero of another size well. Things that are thrown fly straight at the
 opponent, look alike, and dynamite has no blast. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
