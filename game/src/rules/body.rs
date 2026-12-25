@@ -94,13 +94,13 @@ pub fn depth(a: (&Volumes, u32), b: (&Volumes, u32)) -> Option<f32> {
     of(a.0, a.1).flat_map(|(_, p, r)| of(b.0, b.1).map(move |(_, q, s)| r + s - p.distance(q))).max_by(f32::total_cmp)
 }
 /// How far each of two bodies gives way, by weight: the first against `Vec2`, the second along it.
-pub fn push(a: (Vec2, &Volumes, u32, u16), b: (Vec2, &Volumes, u32, u16)) -> [Vec2; 2] {
+pub fn push(a: (Vec2, u16), b: (Vec2, u16), deep: Option<f32>) -> [Vec2; 2] {
     let way = b.0 - a.0;
-    let push = match depth((a.1, a.2), (b.1, b.2)) {
+    let push = match deep {
         Some(deep) => (deep - DEPTH).max(NEAR - way.length()),
         None => BARE - way.length(),
     };
-    let [x, y] = [a.3, b.3].map(|w| f32::from(if w == 0 { LIGHT } else { w.min(HEAVY) }));
+    let [x, y] = [a.1, b.1].map(|w| f32::from(if w == 0 { LIGHT } else { w.min(HEAVY) }));
     let way = way.try_normalize().unwrap_or(Vec2::X) * push.max(0.) / (x + y);
     [-way * y, way * x]
 }
@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn the_lighter_one_gives_way_and_a_masked_limb_does_not_push() {
         let a = ball(Vec3::ZERO, 400.);
-        let push = |x: f32, mask, weights: [u16; 2]| push((Vec2::ZERO, &a, mask, weights[0]), (Vec2::X * x, &ball(Vec3::X * x, 400.), !0, weights[1])).map(|v| v.x);
+        let push = |x: f32, mask, weights: [u16; 2]| push((Vec2::ZERO, weights[0]), (Vec2::X * x, weights[1]), depth((&a, mask), (&ball(Vec3::X * x, 400.), !0))).map(|v| v.x);
         // 100 deep, of which 40 may stay.
         let [x, y] = push(700., !0, [150, 50]);
         assert!((x + 15.).abs() < 0.01 && (y - 45.).abs() < 0.01);
