@@ -163,6 +163,14 @@ pub struct Status {
     pub hyper: u32,
 }
 impl Status {
+    /// How big the hero is: twice or half the usual size.
+    pub fn bulk(&self) -> f32 {
+        match self.size {
+            1.. => 2.,
+            0 => 1.,
+            _ => 0.5,
+        }
+    }
     /// What the original writes beside the hero's name (0x80058768).
     pub fn labels(&self) -> String {
         let mut all = Vec::new();

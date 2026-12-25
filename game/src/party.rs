@@ -397,6 +397,7 @@ impl Party {
         if let Some(battle) = &mut self.battle {
             for (actor, m) in battle.players.iter_mut().zip(&self.heroes) {
                 let q = m.progress.quest.as_ref().context("Missing hero")?;
+                actor.grow(q.pack.status.bulk());
                 actor.explore(glam::Vec2::from_array(q.face.map(|v| v as f32)), q.moving, self.tick);
             }
         }

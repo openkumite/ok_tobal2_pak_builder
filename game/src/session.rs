@@ -51,6 +51,8 @@ impl Round {
                 f.players.iter_mut().for_each(|p| p.indoors = true);
                 let hero = m.progress.quest.as_ref().filter(|q| q.levels());
                 f.quest = hero.map(|q| q.pack.clone());
+                // (it keeps the size it walked in with)
+                f.players[0].grown = hero.map_or(1., |q| q.pack.status.bulk());
                 f.rival = hero.and_then(|_| items::enemy(m.picks[1].slot));
                 0
             }
