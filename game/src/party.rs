@@ -345,7 +345,7 @@ impl Party {
         }
         let place = self.heroes[0].progress.quest.as_ref().map(|q| q.place);
         self.villager = match place.and_then(Place::villager) {
-            Some(v) => Fight::fighters(root, &[Pick::first(v.slot)])?.0.pop(),
+            Some(v) => Fight::fighters(root, &[Pick::first(v.slot)], &[])?.0.pop(),
             None => None,
         };
         self.phase = if enemy.is_some() { Phase::Battle } else { Phase::Field };

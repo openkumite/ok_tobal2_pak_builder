@@ -45,7 +45,7 @@ impl Group {
             },
             "wrong party size"
         );
-        let (players, reactions) = Fight::fighters(root, picks)?;
+        let (players, reactions) = Fight::fighters(root, picks, &[])?;
         Ok(Self { reactions, ..Self::new(players, rule) })
     }
     fn new(mut players: Vec<Fighter>, rule: Rule) -> Self {

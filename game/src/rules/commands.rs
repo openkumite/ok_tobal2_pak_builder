@@ -84,7 +84,7 @@ impl History {
 
 /// Eight groups of high, middle, low commands follow the five ordinary
 /// attack rows. Repeated action IDs are intentional.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Directional(pub [[u16; 3]; 8]);
 impl Directional {
     // Attacks::read checks command block length before this is called.

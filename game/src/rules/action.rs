@@ -106,6 +106,14 @@ impl<'a> Playback<'a> {
     pub fn frames(&self) -> u8 {
         self.clip.end_tick + 1
     }
+    /// All frames, from the first on.
+    pub fn each(&self, mut go: impl FnMut(Frame<'_>) -> Result<()>) -> Result<()> {
+        let all = motion::whole(&self.clip)?;
+        for (frame, values) in (1..=self.frames()).zip(all.chunks_exact(self.clip.tracks.len())) {
+            go(Frame { phase: self.timing.phase(frame), pose: Pose::read(self.clip.flags, values)? })?;
+        }
+        Ok(())
+    }
     /// The fight advances from frame 1. Motion data begins at tick 0.
     pub fn frame<'b>(&self, frame: u8, out: &'b mut [i16]) -> Result<Frame<'b>> {
         ensure!((1..=self.frames()).contains(&frame), "action frame outside clip");
@@ -186,6 +194,15 @@ mod tests {
                 records.update(a.pair);
                 records.update(u16::try_from(start)?.to_le_bytes());
                 records.update(u16::try_from(end)?.to_le_bytes());
+                // All frames at once are the same as one after the other.
+                let mut tick = 0;
+                play.each(|all| {
+                    tick += 1;
+                    let one = play.frame(tick, &mut buffer)?;
+                    assert_eq!((all.phase, all.pose.positions, all.pose.angles, all.pose.auxiliary), (one.phase, one.pose.positions, one.pose.angles, one.pose.auxiliary), "{key} {tick}");
+                    Ok(())
+                })?;
+                assert_eq!(tick, play.frames());
                 if matches!(id, 616 | 618) {
                     for t in 1..=play.frames() {
                         use super::super::placement::Anchor;
