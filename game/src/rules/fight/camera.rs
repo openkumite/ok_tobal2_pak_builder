@@ -17,6 +17,8 @@ const TURNED: [i32; 2] = [205, 410];
 const LASTS: u8 = 128;
 /// It does not follow a smaller change of the distance.
 const LOOSE: i32 = 512;
+/// How far ahead of another camera it finds what to look at.
+const TAKEN: f32 = 2560.;
 /// Room between a fighter and the edge of the picture.
 const ROOM: f32 = 1024.;
 
@@ -27,10 +29,14 @@ pub struct Eye {
     yaw: i32,
     away: i32,
     turns: u8,
+    /// How high above the ring what it looks at is, and how far down it looks. Only after a throw it takes these back
+    /// to [`HEIGHT`] and nothing.
+    up: i32,
+    dip: i32,
 }
 impl Default for Eye {
     fn default() -> Self {
-        Self { target: [0; 2], yaw: 0, away: AWAY, turns: 0 }
+        Self { target: [0; 2], yaw: 0, away: AWAY, turns: 0, up: HEIGHT as i32, dip: 0 }
     }
 }
 /// So much of the way to somewhere else, rounded down.
@@ -68,14 +74,36 @@ impl Eye {
     }
     pub fn at(&self) -> Vec3 {
         let [x, z] = self.target.map(|v| v as f32);
-        let back = facing(self.yaw) * -self.away as f32;
-        Vec3::new(x + back.x, HEIGHT, z + back.y)
+        let (sin, cos) = self.down().sin_cos();
+        let back = facing(self.yaw) * -self.away as f32 * cos;
+        Vec3::new(x + back.x, self.up as f32 + self.away as f32 * sin, z + back.y)
+    }
+    fn down(&self) -> f32 {
+        self.dip as f32 * std::f32::consts::TAU / ROUND as f32
+    }
+    /// How far up it looks.
+    pub fn pitch(&self) -> f32 {
+        -self.down()
+    }
+    /// Go on from where another camera was, which looked from one point to another (0x8005e5ec).
+    pub fn take(&mut self, from: Vec3, to: Vec3) {
+        let way = (to - from).normalize_or(Vec3::NEG_Z);
+        let target = from + way * TAKEN;
+        let ground = Vec2::new(way.x, way.z);
+        *self = Self {
+            target: [target.x as i32, target.z as i32],
+            yaw: if ground == Vec2::ZERO { self.yaw } else { heading(ground) },
+            away: TAKEN as i32,
+            turns: 0,
+            up: target.y as i32,
+            dip: ((-way.y).atan2(ground.length()) * ROUND as f32 / std::f32::consts::TAU) as i32,
+        };
     }
     /// A point as it sees it: to the right, up, and ahead.
     fn sees(&self, p: Vec3) -> Vec3 {
         let d = p - self.at();
-        let ground = Vec2::new(d.x, d.z);
-        Vec3::new(ground.dot(self.right()), d.y * 1.25, ground.dot(facing(self.yaw)))
+        let (ahead, (sin, cos)) = (Vec2::new(d.x, d.z).dot(facing(self.yaw)), self.down().sin_cos());
+        Vec3::new(Vec2::new(d.x, d.z).dot(self.right()), (d.y * cos + ahead * sin) * 1.25, ahead * cos - d.y * sin)
     }
     /// One tick. Where the fighters stand, and where the middles of their bodies are.
     pub fn follow(&mut self, stands: [Vec2; 2], middles: [Vec3; 2]) {
@@ -88,6 +116,8 @@ impl Eye {
         for (at, to) in self.target.iter_mut().zip(to) {
             *at += part(to as i32 - *at, PACE);
         }
+        self.up += part(HEIGHT as i32 - self.up, PACE);
+        self.dip = (self.dip * (ROUND - PACE)) >> 12;
         self.turns = self.turns.saturating_sub(1);
         if turn.abs() >= TURNED[0] || self.turns > 0 {
             let pace = TURNS[usize::from(turn.abs() < TURNED[1])];
@@ -108,6 +138,18 @@ mod tests {
     fn follow(eye: &mut Eye, stands: [Vec2; 2], ticks: usize) {
         let middles = stands.map(|p| Vec3::new(p.x, 1000., p.y));
         (0..ticks).for_each(|_| eye.follow(stands, middles));
+    }
+    #[test]
+    fn it_goes_on_from_another_camera() {
+        let mut eye = Eye::default();
+        let (from, to) = (Vec3::new(3000., 4000., 100.), Vec3::new(0., 1000., 0.));
+        eye.take(from, to);
+        assert!(eye.at().distance(from) < 12., "{}", eye.at());
+        let seen = eye.sees(to);
+        assert!(seen.x.abs() < 20. && seen.y.abs() < 20. && (seen.z - from.distance(to)).abs() < 20., "{seen}");
+        follow(&mut eye, [Vec2::new(-1024., 0.), Vec2::new(1024., 0.)], 400);
+        // (what is rounded down does not get to the end when it goes up)
+        assert!((HEIGHT - eye.at().y).abs() < 20. && eye.pitch() == 0., "{eye:?}");
     }
     #[test]
     fn a_shot_goes_back_for_both() {

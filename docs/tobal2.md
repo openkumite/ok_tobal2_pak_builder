@@ -386,7 +386,8 @@ The [camera of a fight](../game/src/rules/fight/camera.rs) is that of the PS1 ga
 1331 above the ring. The camera goes back when a fighter comes near the edge of the picture, turns with the
 fighters once they went 18 degrees around each other, and does not follow smaller changes. The ring is 16/3 as
 large as its mesh and what stands around it 4 times, and scenery nearer than a plane of the arena is left out,
-so that no wall stands before the fighters.
+so that no wall stands before the fighters. During a throw of 128 frames or more it goes around
+the two on one of seven paths of record 922, and the camera of the fight goes on from where that ends.
 
 [Before each set](../game/src/opening.rs) the camera flies around the ring on one of the ten paths of record 922, each
 set on the next one. "SET 1" stands there for 85 ticks (53 in versus, where the path begins later and faster), READY
@@ -468,7 +469,7 @@ What is our own and may differ from the PS1 game:
   hold staggers.
 - Polygon order (a depth buffer is used).
 - The effects of single moves (four clips have one), and where the sparks of a spell go by chance.
-- The camera during throws, and the place of the one behind the character selection.
+- The place of the camera behind the character selection.
 - The winner's lips do not move, there is no music for that scene, and the longer dance some fighters have is left out.
 - The camera and the walk of a party in Quest.
 

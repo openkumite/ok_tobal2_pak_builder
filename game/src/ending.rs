@@ -50,11 +50,18 @@ enum Scene {
 pub struct Ending {
     /// Empty in a pak that is older than these.
     shots: Shots,
-    /// Which shot a replay, a winner and one who lost has, and which pose the last one. Each time it is the next one.
-    turns: [usize; 4],
+    /// Which shot a replay, a winner and one who lost has, which pose the last one, and which shot a throw has. Each
+    /// time it is the next one.
+    turns: [usize; 5],
     tape: VecDeque<[Moment; 2]>,
     scene: Option<Scene>,
     stand: Option<Stand>,
+    throw: Option<Throw>,
+}
+/// The camera of a long throw: what it looks at, and from where.
+struct Throw {
+    tick: usize,
+    seen: Option<[Vec3; 2]>,
 }
 impl Ending {
     pub fn load(root: &Path) -> Result<Self> {
@@ -64,7 +71,7 @@ impl Ending {
     }
     pub fn clear(&mut self) {
         self.tape.clear();
-        (self.scene, self.stand) = (None, None);
+        (self.scene, self.stand, self.throw) = (None, None, None);
     }
     pub fn record(&mut self, f: &Fight) {
         if self.tape.len() == TAPE {
@@ -94,7 +101,39 @@ impl Ending {
             self.shots.pair.get(self.turns[2])
         }
     }
+    /// The camera goes around those of whom one throws the other, if that takes long (0x8005e4ac).
+    pub fn around_throw(&mut self, f: &mut Fight) {
+        let Some(throw) = &mut self.throw else {
+            if !self.shots.pair.is_empty() && f.spectacular() {
+                self.turn(4, self.shots.pair.len());
+                self.throw = Some(Throw { tick: 0, seen: None });
+            }
+            return;
+        };
+        if !f.engaged() {
+            if let Some([eye, target]) = throw.seen {
+                f.eye.take(eye, target);
+            }
+            (self.throw, self.stand) = (None, None);
+            return;
+        }
+        let shot = &self.shots.pair[self.turns[4]];
+        let Some(s) = shot.get(throw.tick).or(shot.last()) else { return };
+        throw.tick += 1;
+        let middle = (f.players[0].base() + f.players[1].base()) / 2.;
+        let mut now = [Vec3::from_array(s.eye.map(f32::from)) + middle.with_y(0.), middle];
+        let last = throw.seen.unwrap_or(now);
+        if throw.seen.is_some() {
+            now = [0, 1].map(|i| last[i].lerp(now[i], 1. / 8.));
+        }
+        now[0] = back_off(now, last, f.players.each_ref().map(|p| p.middle()));
+        now[0].y = now[0].y.max(now[1].y);
+        throw.seen = Some(now);
+        let [eye, target] = now.map(|p| p.round().to_array().map(|v| v as i16));
+        self.stand = Some(Stand { eye, target });
+    }
     pub fn replay(&mut self, f: &mut Fight) {
+        self.throw = None;
         if self.tape.len() == TAPE {
             self.tape.drain(..TAPE - SHOWN);
         }
@@ -231,6 +270,42 @@ mod tests {
         (0..100).for_each(|_| e.record(&f));
         e.replay(&mut f);
         assert_eq!((0..).take_while(|_| e.step(&mut f)).count(), 99);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_camera_goes_around_a_long_throw() -> Result<()> {
+        let root = root()?;
+        let mut f = Fight::matchup(&root, [Pick::first(8), Pick::first(1)])?;
+        let mut e = Ending::load(&root)?;
+        let guard = Pad { buttons: 8, ..Pad::default() };
+        let mut views = vec![];
+        for tick in 0..900 {
+            // Near enough it grabs with guard and the middle attack, and throws with both once more.
+            let near = f.players[0].pos.distance(f.players[1].pos) < 900.;
+            let pad = match tick % 12 {
+                _ if !near && !f.held() => Pad { right: true, ..Pad::default() },
+                0..6 => guard,
+                _ => Pad { buttons: 9, ..Pad::default() },
+            };
+            let long = f.engaged();
+            f.step([pad, Pad::default()]);
+            e.around_throw(&mut f);
+            if let Some(s) = e.stand() {
+                assert!(f.engaged());
+                assert!(s.eye[1] >= s.target[1]);
+                views.push(s);
+            } else if long && !views.is_empty() {
+                // The camera of the fight goes on from there.
+                let from = Vec3::from_array(views.last().unwrap().eye.map(f32::from));
+                assert!(f.eye.at().distance(from) < 40., "{} {from}", f.eye.at());
+                break;
+            }
+        }
+        assert!(views.len() >= 100, "{}", views.len());
+        // It jumps there, and then moves without a jump.
+        let jump = |a: &Stand, b: &Stand| (0..3).map(|i| (i32::from(a.eye[i]) - i32::from(b.eye[i])).abs()).max();
+        assert!(views.windows(2).all(|v| jump(&v[0], &v[1]) < Some(900)));
         Ok(())
     }
     #[test]

@@ -536,6 +536,9 @@ impl Play {
         }
         self.round.step(&mut self.fight, &mut self.menu, [pads[0], pads[1]]);
         self.look();
+        if self.menu.mode != Mode::Quest {
+            self.ending.around_throw(&mut self.fight);
+        }
         self.persist()?;
         if self.ends() && self.fight.ended <= hud::VERDICT {
             self.ending.record(&self.fight);
@@ -586,7 +589,7 @@ impl Play {
             self.scene.party(&mut p, view, Path::new(ROOT), party, &self.menu)?;
         } else {
             let mut cue = self.opening.cue();
-            if self.ending.view() != View::Fight {
+            if !self.opening.on() {
                 (cue.view, cue.stand) = (self.ending.view(), self.ending.stand());
             }
             self.scene.paint(&mut p, view, &self.fight, &self.menu, self.paused, cue, self.tick);
