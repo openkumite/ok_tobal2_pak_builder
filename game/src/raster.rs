@@ -306,6 +306,32 @@ impl Frame {
 }
 
 impl Frame {
+    /// A triangle that is half transparent, all of it as far away as `depth`.
+    pub fn glass(&mut self, corners: [Vec2; 3], color: [u8; 3], depth: f32) {
+        let depth = (depth * DEEP * ONE as f32) as i32;
+        let [a, b, c] = corners.map(|p| p.clamp(Vec2::splat(-4096.), Vec2::splat(4096.)).round().as_ivec2());
+        let (margin, width) = (self.margin(), self.width());
+        let color = color.map(|c| quantize(c.into(), 0));
+        for y in a.y.min(b.y).min(c.y).max(0)..a.y.max(b.y).max(c.y).min(H as i32) {
+            // (where the row crosses the sides; each has its upper end, not its lower one)
+            let mut ends = [i32::MAX, i32::MIN];
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                let (p, q) = if p.y <= q.y { (p, q) } else { (q, p) };
+                if (p.y..q.y).contains(&y) {
+                    let x = p.x + (q.x - p.x) * (y - p.y) / (q.y - p.y);
+                    ends = [ends[0].min(x), ends[1].max(x)];
+                }
+            }
+            for x in ends[0].max(-margin)..ends[1].min(W as i32 + margin) {
+                let at = y as usize * width + (x + margin) as usize;
+                if depth <= self.z[at] {
+                    for (dst, src) in self.pixels[at].iter_mut().zip(color) {
+                        *dst = dst.midpoint(src);
+                    }
+                }
+            }
+        }
+    }
     /// Light from one point to another, added to the picture: yellow along the middle, and none `half` above and below it.
     pub fn band(&mut self, from: Vec2, to: Vec2, half: i32, depth: f32) {
         let depth = (depth * DEEP * ONE as f32) as i32;

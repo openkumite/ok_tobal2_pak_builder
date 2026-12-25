@@ -1,5 +1,6 @@
 //! What flies: the spells of some fighters, and what a hero of Quest throws (0x8002e230, 0x80093ce0, 0x8008f89c).
 use super::*;
+use crate::rules::burst::{Spark, Width};
 use crate::rules::quest::items::{Item, Pack};
 
 /// What the hands do with a thing, each in a clip of its own (0x8002e230).
@@ -54,6 +55,8 @@ const GROWS: f32 = 240.;
 /// A beam gets this much wider in a tick, up to about so much, and narrower at its end (0x80086188).
 const WIDENS: f32 = 20.;
 const WIDEST: f32 = 102.;
+/// A wave has another spike after so many ticks (0x80083db4).
+const SPIKES: usize = 4;
 
 /// What a spell sends out, by the fifth byte of its command (0x80099cf4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +214,25 @@ pub struct Projectile {
     wide: f32,
     /// It has hit, and is only light now.
     spent: bool,
+    /// For how long it has flown, or what is left of it has been there.
+    age: u8,
+}
+/// One of the spikes of a wave (0x80083534).
+pub struct Spike {
+    pub at: Vec3,
+    pub height: f32,
+    age: u8,
+}
+impl Spike {
+    /// Four lights that fly off along the ground.
+    pub fn sparks(&self) -> impl Iterator<Item = Spark> + '_ {
+        let (age, left) = (f32::from(self.age), f32::from(8_u8.saturating_sub(self.age)));
+        [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z].into_iter().filter(move |_| left > 0.).map(move |way| Spark {
+            at: self.at + Vec3::Y * 102. + way * 80. * age,
+            width: Width::World(819. * left / 8.),
+            light: 128,
+        })
+    }
 }
 /// How a beam looks (0x80082d20).
 pub struct Beam {
@@ -242,13 +264,13 @@ impl Strike {
 }
 impl Projectile {
     fn thrown(thing: Thing, pos: Vec3, velocity: Vec3) -> Self {
-        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None, wide: 0., spent: false }
+        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None, wide: 0., spent: false, age: 0 }
     }
     /// A spell that is still with its caster.
     fn conjure(spell: Spell, by: &Fighter, pos: Vec3) -> Self {
         // (0x80085310)
         let look = [55, 54, 57, 58, 58, 58, 53].get(roster::disc_id(by.pick.slot)).copied().unwrap_or(58);
-        Self { pos, velocity: Vec3::ZERO, damage: by.charge * POWER, life: spell.life(), thing: None, magic: Some((spell, by.id, pos)), held: true, look, cloud: None, wide: 0., spent: false }
+        Self { pos, velocity: Vec3::ZERO, damage: by.charge * POWER, life: spell.life(), thing: None, magic: Some((spell, by.id, pos)), held: true, look, cloud: None, wide: 0., spent: false, age: 0 }
     }
     /// How thick a spell is now.
     fn thick(&self) -> f32 {
@@ -262,10 +284,9 @@ impl Projectile {
     /// Where the lights of a spell are, and how thick.
     pub fn lights(&self) -> impl Iterator<Item = (Vec3, f32)> {
         let (n, from, to, thick) = match self.magic {
-            Some((Spell::Disc | Spell::Wave | Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
+            Some((Spell::Disc | Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
             Some((Spell::Bolt, _, from)) if !self.held => ((from.distance(self.pos) / 150.).min(120.) as u8, from, self.pos, 150.),
-            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst | Spell::Beam, ..)) => (0, self.pos, self.pos, 0.),
-            Some((Spell::Wave, ..)) => (4, self.pos.with_y(1000.), self.pos.with_y(100.), 200.),
+            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst | Spell::Beam | Spell::Wave, ..)) => (0, self.pos, self.pos, 0.),
             _ => (0, self.pos, self.pos, self.thick()),
         };
         (0..=n).filter(move |_| thick > 0.).map(move |i| (to.lerp(from, f32::from(i) / f32::from(n.max(1))), thick))
@@ -286,15 +307,35 @@ impl Projectile {
     }
     /// What is left of it to see when it is over.
     fn fades(&self) -> Option<Self> {
+        if matches!(self.magic, Some((Spell::Wave, ..))) {
+            // (no spike comes any more after so much of its life)
+            return (!self.held).then_some(*self);
+        }
         (self.cloud.is_some() || self.shines()).then_some(Self { life: 0, damage: 0, ..*self })
     }
     /// One tick of that. False when nothing is left.
     fn fade(&mut self) -> bool {
+        if matches!(self.magic, Some((Spell::Wave, ..))) {
+            self.age += 1;
+            return self.spikes().next().is_some();
+        }
         if self.shines() {
             self.wide -= WIDENS;
             return self.wide > 0.;
         }
         self.cloud.as_mut().is_some_and(|c| (c.step(None), c.there().next().is_some()).1)
+    }
+    /// Those of a wave that are there now, the oldest first: up in 4 ticks, and down in 16.
+    pub fn spikes(&self) -> impl Iterator<Item = Spike> + '_ {
+        let from = self.magic.filter(|m| m.0 == Spell::Wave && !self.held).map(|m| m.2.with_y(0.));
+        let comes = Spell::Wave.life() - self.life.min(Spell::Wave.life());
+        from.into_iter().flat_map(move |from| {
+            (1..=comes.min(self.age)).step_by(SPIKES).map(move |t| (t, self.age - t)).filter(|(_, age)| *age < 20).map(move |(t, age)| Spike {
+                at: from + self.velocity * f32::from(t),
+                height: 1536. * if age <= 4 { f32::from(age) / 4. } else { f32::from(20 - age) / 16. },
+                age,
+            })
+        })
     }
     /// A beam that has left the hand.
     fn shines(&self) -> bool {
@@ -353,6 +394,12 @@ impl Projectile {
         }
         if self.held && !spell.handy() {
             return None;
+        }
+        if spell == Spell::Wave {
+            // (the last spike that was there before this tick, 0x80083784)
+            let at = self.spikes().last().map(|s| s.at.with_y(512.));
+            self.age += 1;
+            return at.map(|at| (at, at));
         }
         if spell == Spell::Beam {
             // (in one tick where it begins, in the next where it ended, 0x80082c10)
@@ -860,6 +907,33 @@ mod tests {
         }
         assert!(f.missiles.flying[0].is_some_and(|p| p.spent && p.shines()));
         assert!(halves.len() > 20 && glows.windows(2).all(|w| w[0] <= w[1]));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_wave_is_spikes_that_rise_and_sink() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut f = Fight::matchup(&root, [Pick::first(6), Pick::first(3)])?;
+        f.players[1].pos = Vec2::new(4000., 0.);
+        f.step([Pad::default(); 2]);
+        f.step([Pad { buttons: 3, ..Pad::default() }, Pad::default()]);
+        let mut row = Vec::new();
+        while f.players[1].hp == HEALTH {
+            f.step([Pad::default(); 2]);
+            row = f.missiles.seen().flat_map(Projectile::spikes).map(|s| (s.at, s.height)).collect();
+        }
+        // Up in 4 ticks, and down in 16: so there are 5 at a time, 640 apart.
+        assert_eq!(row.len(), 5, "{row:?}");
+        assert!(row.windows(2).all(|w| (w[0].0.distance(w[1].0) - 640.).abs() < 1.), "{row:?}");
+        assert!(row[..4].windows(2).all(|w| w[0].1 < w[1].1) && row.iter().all(|s| s.0.y == 0.));
+        // None comes after the hit, and those that are there sink.
+        let mut left = Vec::new();
+        while left.last() != Some(&0) {
+            assert!(left.len() < 30);
+            f.step([Pad::default(); 2]);
+            left.push(f.missiles.seen().flat_map(Projectile::spikes).count());
+        }
+        assert!(left.is_sorted_by(|a, b| a >= b) && left.len() > 14, "{left:?}");
         Ok(())
     }
     #[test]
