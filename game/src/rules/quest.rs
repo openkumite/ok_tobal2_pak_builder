@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub mod field;
+pub mod ground;
 pub mod items;
 use field::{Place, Point};
 use items::Pack;
@@ -264,6 +265,9 @@ pub struct Quest {
     pub pack: Pack,
     #[serde(default)]
     pub pos: Point,
+    /// Of the ground that the hero is on.
+    #[serde(default)]
+    pub height: i32,
     #[serde(default)]
     pub face: Point,
     #[serde(default)]
@@ -292,6 +296,7 @@ impl Quest {
             place: Place::Palace,
             pack: Pack::new(seed),
             pos: [0; 2],
+            height: 0,
             face: [0, -1],
             alternate: false,
             pending: None,
