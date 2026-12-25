@@ -223,6 +223,10 @@ impl Menu {
                 q.descend(q.pos);
                 return self.explore();
             }
+            if let Some(to) = field.enters(q) {
+                q.visit(to);
+                return self.explore();
+            }
             if q.drop == 0
                 && let Some((i, slot)) = field.meets(q)
             {

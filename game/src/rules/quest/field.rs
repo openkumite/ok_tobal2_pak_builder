@@ -59,6 +59,8 @@ pub struct Villager {
     /// Where they look.
     pub face: Point,
 }
+/// How far to the side of the middle of a door one still walks into it.
+const DOORWAY: i32 = 1000;
 /// How near the hero gets to a villager.
 const BODY: i64 = 900;
 /// A point of the disc in hundredths of a tile.
@@ -558,6 +560,18 @@ impl Field {
     pub fn open(&self, q: &Quest, index: usize) -> bool {
         q.place != Place::Dungeon || q.defeated & (1 << index) == 0 && self.sites[index].after <= q.beaten()
     }
+    /// The door that the hero walks into.
+    pub fn enters(&self, q: &Quest) -> Option<Place> {
+        if q.passed || q.pushes == [0; 2] {
+            return None;
+        }
+        // (in Tagaro the point is where one comes out, a step before the door)
+        let far = if q.place == Place::Town { 1900 } else { 1100 };
+        let before = |at: Point| (0..2).any(|i| q.pushes[i] != 0 && (q.pos[i] - at[i]).abs() < far && (q.pos[1 - i] - at[1 - i]).abs() < DOORWAY);
+        let doors = self.sites.iter().enumerate().filter(|(i, s)| before(s.at) && self.open(q, *i));
+        let doors = doors.filter_map(|(_, s)| if let Event::Travel(to) = s.event { Some((distance(q.pos, s.at), to)) } else { None });
+        doors.min_by_key(|d| d.0).map(|d| d.1)
+    }
     pub fn near(&self, q: &Quest) -> Option<(usize, Event)> {
         self.sites
             .iter()
@@ -601,12 +615,13 @@ impl Quest {
         self.defeated.count_ones() as usize
     }
     pub fn walk(&mut self, field: &Field, dx: i32, dz: i32) {
-        self.moving = false;
+        (self.moving, self.pushes) = (false, [0; 2]);
         if self.drop > 0 {
             self.drop = (self.drop - 48 - (DROP - self.drop) / 8).max(0);
             return;
         }
         if dx == 0 && dz == 0 {
+            self.passed = false;
             return;
         }
         self.face = [dx.signum(), dz.signum()];
@@ -615,7 +630,7 @@ impl Quest {
             if d == 0 {
                 continue;
             }
-            let mut next = self.pos;
+            let (mut next, from) = (self.pos, self.pos[i]);
             next[i] += d * amount;
             if let Some((to, height)) = field.settle(next, self.height)
                 && to != self.pos
@@ -626,6 +641,9 @@ impl Quest {
                 self.moving = true;
             } else if self.place == Place::Dungeon && !self.boss() && field.falls(next, self.height) {
                 self.fell = true;
+            }
+            if (self.pos[i] - from) * d < amount / 4 {
+                self.pushes[i] = d;
             }
         }
     }
@@ -639,6 +657,7 @@ impl Quest {
             _ => [0, -1],
         };
         self.place = p;
+        self.passed = true;
         if p == Place::Store {
             self.pack.restock();
         }
@@ -1029,6 +1048,34 @@ mod tests {
             assert!(other.sites.iter().zip(begun).all(|(a, b)| a.at == b));
         }
         assert!(walked > 60, "{walked}");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn every_door_opens_to_one_who_walks_into_it() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let rooms = [Place::Inn, Place::Lobby, Place::Town, Place::Store, Place::Temple, Place::Elder];
+        let places = rooms.map(|p| (p, 0)).into_iter().chain((0..8).map(|d| (Place::Dungeon, d)));
+        for (place, dungeon) in places {
+            let mut q = Quest { place, dungeon, ..Quest::new(0, 1) };
+            let field = Field::load(&root, &q)?;
+            for site in &field.sites {
+                let Event::Travel(to) = site.event else { continue };
+                let from = [site.at, field.spawn].into_iter().find_map(|at| field.settle(at, field.height(at))).context("start")?;
+                let mut enters = |passed, way: Point| {
+                    (q.pos, q.height) = from;
+                    q.passed = passed;
+                    (0..60).find_map(|_| {
+                        q.walk(&field, way[0], way[1]);
+                        field.enters(&q)
+                    })
+                };
+                let ways = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+                assert!(ways.iter().any(|w| enters(false, *w) == Some(to)), "{place:?} {dungeon} to {to:?}");
+                // One who came through a door and still holds the stick stays.
+                assert!(ways.iter().all(|w| enters(true, *w).is_none()), "{place:?} {dungeon}");
+            }
+        }
         Ok(())
     }
 }

@@ -303,6 +303,12 @@ pub struct Quest {
     pub pending: Option<usize>,
     #[serde(skip)]
     pub moving: bool,
+    /// Which ways something does not let the hero walk.
+    #[serde(skip)]
+    pub pushes: Point,
+    /// Came through a door and still walks on: does not turn back at once.
+    #[serde(skip)]
+    pub passed: bool,
     /// In the hole that leads down.
     #[serde(skip)]
     pub fell: bool,
@@ -346,6 +352,8 @@ impl Quest {
             alternate: false,
             pending: None,
             moving: false,
+            pushes: [0; 2],
+            passed: false,
             fell: false,
             drop: 0,
             found: None,

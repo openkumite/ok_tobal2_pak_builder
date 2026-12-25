@@ -183,7 +183,7 @@ entrance and individual encounter and pickup positions reset once.
    and the door there to town.
 3. In town, press the second attack (G) to choose a destination. Select
    Practice to enter the first dungeon. The other destinations are the
-   shop, inn, temple and the elder's house. You can also walk to a door with a marker and press F.
+   shop, inn, temple and the elder's house. You can also walk into a door, or press F near its marker.
 4. Approaching an enemy starts a fight in the room. Look for the hole that
    leads down and step into it, or press F at its green marker. Press Start
    after a battle to resume the expedition. The door behind the entrance of
@@ -264,7 +264,8 @@ and grass, paths and platforms have their height. The same walls hold the
 fighters in an encounter, and there is no ring to fall from.
 The innkeeper, the shopkeeper, the priest and the elder stand where the original puts them, with their own bodies and
 words, and stop the hero. The doors of Tagaro are where its table of doors has them, and the hero comes out of the
-one taken before. The original walks through a door without a key, ours asks for one, and the list of destinations, the bed
+one taken before. One walks through a door as in the original, but how near is
+our estimate, and one who still holds the direction does not go back at once. The list of destinations, the bed
 that heals and the marker that lifts curses are ours too. What villagers say after a dungeon is won is
 not used, and a party sees markers instead of the villagers. The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the end of those, are drawn as
 the original makes them. Markers stand in for the other objects. The complete
