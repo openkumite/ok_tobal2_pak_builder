@@ -7,9 +7,9 @@ use super::menu::{
 use crate::rules::{
     fight::{
         group::{Group, Rule},
-        Pick, PLAYABLE,
+        Fight, Fighter, Pick, PLAYABLE,
     },
-    quest::{Progress, Quest, STAGES},
+    quest::{field::Place, Progress, Quest, STAGES},
 };
 use crate::{bits, pad};
 use anyhow::{bail, ensure, Context, Result};
@@ -80,6 +80,8 @@ pub(super) struct Party {
     seed: u32,
     heroes: Vec<Menu>,
     battle: Option<Group>,
+    /// Who lives where the heroes are.
+    villager: Option<Fighter>,
     tick: u32,
     pub exit: bool,
     pub editing: bool,
@@ -87,6 +89,9 @@ pub(super) struct Party {
 impl Party {
     pub(super) fn drawing(&self) -> (Option<&Group>, &[Menu], usize, bool, u32) {
         (self.battle.as_ref(), &self.heroes, STAGES[self.stage], self.phase == Phase::Field, self.tick)
+    }
+    pub(super) fn villager(&self) -> Option<&Fighter> {
+        self.villager.as_ref().filter(|_| self.phase == Phase::Field)
     }
     pub(super) fn selection(&self) -> &[Pick] {
         if self.phase == Phase::Select {
@@ -116,6 +121,7 @@ impl Party {
             seed: 0,
             heroes: vec![],
             battle: None,
+            villager: None,
             tick: 0,
             exit: false,
             editing: false,
@@ -311,7 +317,19 @@ impl Party {
         }
         Ok(())
     }
+    /// Nobody stands inside another where all of them come in.
+    fn spread(&mut self) {
+        let mut taken = Vec::new();
+        for m in &mut self.heroes {
+            let (Some(q), Some(field)) = (&mut m.progress.quest, &m.adventure.field) else { continue };
+            if q.pending.is_none() && taken.contains(&q.pos) {
+                q.step_aside(field, &taken);
+            }
+            taken.push(q.pos);
+        }
+    }
     fn field(&mut self, root: &Path) -> Result<()> {
+        self.spread();
         let mut picks = self.picks[..self.count].to_vec();
         let enemy = self.heroes[0].progress.quest.as_ref().context("Missing hero")?.enemy();
         if let Some(slot) = enemy {
@@ -325,6 +343,11 @@ impl Party {
         if let (Some(rival), Some(last)) = (group.rival, group.players.last_mut()) {
             last.hp = rival.life.into();
         }
+        let place = self.heroes[0].progress.quest.as_ref().map(|q| q.place);
+        self.villager = match place.and_then(Place::villager) {
+            Some(v) => Fight::fighters(root, &[Pick::first(v.slot)])?.0.pop(),
+            None => None,
+        };
         self.phase = if enemy.is_some() { Phase::Battle } else { Phase::Field };
         self.battle = Some(group);
         self.persist()?;
@@ -417,6 +440,10 @@ impl Party {
                 actor.grow(q.pack.status.bulk());
                 actor.explore(glam::Vec2::from_array(q.face.map(|v| v as f32)), q.moving, self.tick);
             }
+        }
+        let place = self.heroes.first().and_then(|m| m.progress.quest.as_ref()).map(|q| q.place);
+        if let (Some(actor), Some(v)) = (&mut self.villager, place.and_then(Place::villager)) {
+            actor.explore(glam::Vec2::from_array(v.face.map(|v| v as f32)), false, self.tick);
         }
         if self.heroes.iter().any(|m| m.dirty) {
             self.persist()?;

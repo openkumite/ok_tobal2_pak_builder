@@ -128,3 +128,29 @@ fn tobal2_four_heroes_collect_fight_and_resume() -> Result<()> {
     assert!(m.progress.quest.is_none());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OK_TOBAL2_EXPORT"]
+fn a_party_meets_those_who_live_in_the_village() -> Result<()> {
+    kumite_sdk::set_handler(|_| Some(vec![]));
+    let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+    let mut party = Party::new("");
+    party.count = 4;
+    party.rule = Rule::Quest;
+    for place in [Place::Lobby, Place::Temple, Place::Town] {
+        let heroes = (0..4).map(|hero| {
+            let mut quest = Quest::new(hero, 1);
+            quest.visit(place);
+            Progress { quest: Some(quest), ..Default::default() }
+        });
+        party.resume(&root, heroes.collect())?;
+        party.explore(&root, Default::default(), [0; 4])?;
+        assert_eq!(party.villager().map(|f| f.pick.slot), place.villager().map(|v| v.slot));
+        // They do not stand inside each other.
+        let places: Vec<_> = party.heroes.iter().map(|m| m.progress.quest.as_ref().unwrap().pos).collect();
+        for (i, a) in places.iter().enumerate() {
+            assert!(places[..i].iter().all(|b| (a[0] - b[0]).pow(2) + (a[1] - b[1]).pow(2) > 400 * 400), "{place:?} {places:?}");
+        }
+    }
+    Ok(())
+}

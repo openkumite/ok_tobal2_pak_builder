@@ -603,13 +603,17 @@ impl MatchScene {
         } else {
             self.environment(root, stage)?;
         }
-        self.party.truncate(g.players.len());
+        let villager = party.villager();
+        self.party.truncate(g.players.len() + 1);
         let mut places = Vec::new();
-        for (i, a) in g.players.iter().enumerate() {
+        for (i, a) in g.players.iter().chain(villager).enumerate() {
             if self.party.len() <= i {
                 self.party.push((a.model, Body::load(root, a.model)?));
             } else if self.party[i].0 != a.model {
                 self.party[i] = (a.model, Body::load(root, a.model)?);
+            }
+            if i == g.players.len() {
+                break;
             }
             let pos = if walking { coords(heroes[i].progress.quest.as_ref().context("Missing hero")?.pos) } else { a.pos };
             places.push(pos);
@@ -655,6 +659,9 @@ impl MatchScene {
         if walking && let Some(field) = &heroes[0].adventure.field {
             let quest = heroes[0].progress.quest.as_ref().context("Missing hero")?;
             for (i, s) in field.sites.iter().enumerate() {
+                if villager.is_some() && field.villager.is_some_and(|v| v.at == s.at) {
+                    continue;
+                }
                 let p = project(world(coords(s.at)));
                 if let Some(walker) = s.walker.as_ref().filter(|_| field.open(quest, i)) {
                     hud::flame(out, &self.hud, walker, tick, i, |at, v| project(raised(at, 0.) + v));
@@ -672,6 +679,12 @@ impl MatchScene {
             let shift = shift + Vec3::Y * quest.filter(|_| walking).map_or(0., |q| q.drop as f32);
             body.hidden = quest.is_some_and(|q| q.pack.status.hidden > 0);
             body.draw_pose(out, a, &self.stage.lights, |v| project(v + shift));
+        }
+        if let (Some(a), Some(field)) = (villager, heroes.first().and_then(|m| m.adventure.field.as_ref()))
+            && let (Some(v), Some((_, body))) = (field.villager, self.party.get_mut(g.players.len()))
+        {
+            let at = raised(v.at, field.height(v.at) as f32);
+            body.draw_pose(out, a, &self.stage.lights, |p| view.project(at + p - world(a.pos)));
         }
         if heroes.is_empty() {
             self.stage.ground(out, &cam);
