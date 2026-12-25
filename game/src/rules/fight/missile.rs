@@ -55,6 +55,9 @@ const GROWS: f32 = 240.;
 /// A beam gets this much wider in a tick, up to about so much, and narrower at its end (0x80086188).
 const WIDENS: f32 = 20.;
 const WIDEST: f32 = 102.;
+/// A ball gets this much wider in a tick, up to about so much, and narrower at its end (0x80081ad0).
+const SWELLS: f32 = 51.;
+const BALL: f32 = 512.;
 /// A wave has another spike after so many ticks (0x80083db4).
 const SPIKES: usize = 4;
 
@@ -216,6 +219,8 @@ pub struct Projectile {
     spent: bool,
     /// For how long it has flown, or what is left of it has been there.
     age: u8,
+    /// How long ago a ball leapt from the ground.
+    leapt: Option<u8>,
 }
 /// One of the spikes of a wave (0x80083534).
 pub struct Spike {
@@ -264,13 +269,27 @@ impl Strike {
 }
 impl Projectile {
     fn thrown(thing: Thing, pos: Vec3, velocity: Vec3) -> Self {
-        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None, wide: 0., spent: false, age: 0 }
+        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None, wide: 0., spent: false, age: 0, leapt: None }
     }
     /// A spell that is still with its caster.
     fn conjure(spell: Spell, by: &Fighter, pos: Vec3) -> Self {
         // (0x80085310)
         let look = [55, 54, 57, 58, 58, 58, 53].get(roster::disc_id(by.pick.slot)).copied().unwrap_or(58);
-        Self { pos, velocity: Vec3::ZERO, damage: by.charge * POWER, life: spell.life(), thing: None, magic: Some((spell, by.id, pos)), held: true, look, cloud: None, wide: 0., spent: false, age: 0 }
+        Self {
+            pos,
+            velocity: Vec3::ZERO,
+            damage: by.charge * POWER,
+            life: spell.life(),
+            thing: None,
+            magic: Some((spell, by.id, pos)),
+            held: true,
+            look,
+            cloud: None,
+            wide: 0.,
+            spent: false,
+            age: 0,
+            leapt: None,
+        }
     }
     /// How thick a spell is now.
     fn thick(&self) -> f32 {
@@ -286,7 +305,7 @@ impl Projectile {
         let (n, from, to, thick) = match self.magic {
             Some((Spell::Disc | Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
             Some((Spell::Bolt, _, from)) if !self.held => ((from.distance(self.pos) / 150.).min(120.) as u8, from, self.pos, 150.),
-            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst | Spell::Beam | Spell::Wave, ..)) => (0, self.pos, self.pos, 0.),
+            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst | Spell::Beam | Spell::Wave | Spell::Ball, ..)) => (0, self.pos, self.pos, 0.),
             _ => (0, self.pos, self.pos, self.thick()),
         };
         (0..=n).filter(move |_| thick > 0.).map(move |i| (to.lerp(from, f32::from(i) / f32::from(n.max(1))), thick))
@@ -303,10 +322,21 @@ impl Projectile {
                 (self.pos + Vec3::new(cos, 0., sin) * 80. * age, 716. * (16. - age) / 16.)
             })
         });
-        tail.chain(ring)
+        // (and what a ball throws up where it leaps: 8 of them, 0x80081538)
+        let leapt = self.leapt.filter(|t| *t < 8).and_then(|t| Some((f32::from(t), self.magic?.2)));
+        let dust = leapt.into_iter().flat_map(|(age, at)| {
+            (0..8).map(move |i| {
+                let (sin, cos) = (i as f32 * std::f32::consts::TAU / 8.).sin_cos();
+                (at + Vec3::new(cos, 0., sin) * 48. * age, 409. * (8. - age) / 8.)
+            })
+        });
+        tail.chain(ring).chain(dust)
     }
     /// What is left of it to see when it is over.
     fn fades(&self) -> Option<Self> {
+        if matches!(self.magic, Some((Spell::Ball, ..))) {
+            return Some(Self { life: 0, damage: 0, ..*self });
+        }
         if matches!(self.magic, Some((Spell::Wave, ..))) {
             // (no spike comes any more after so much of its life)
             return (!self.held).then_some(*self);
@@ -315,6 +345,13 @@ impl Projectile {
     }
     /// One tick of that. False when nothing is left.
     fn fade(&mut self) -> bool {
+        if matches!(self.magic, Some((Spell::Ball, ..))) {
+            // (it goes on as it was)
+            self.pos += self.velocity;
+            self.wide = (self.wide - SWELLS).max(0.);
+            self.pass();
+            return self.wide > 0. || self.leapt.is_some_and(|t| t < 8);
+        }
         if matches!(self.magic, Some((Spell::Wave, ..))) {
             self.age += 1;
             return self.spikes().next().is_some();
@@ -336,6 +373,55 @@ impl Projectile {
                 age,
             })
         })
+    }
+    fn pass(&mut self) {
+        self.age = self.age.wrapping_add(1);
+        self.leapt = self.leapt.map(|t| t.saturating_add(1));
+    }
+    /// How wide a ball that leaps is, and something else in each tick, below 256.
+    pub fn ball(&self) -> Option<(f32, u32)> {
+        let there = self.wide > 0. && matches!(self.magic, Some((Spell::Ball, ..)));
+        there.then(|| (self.wide, u32::from(self.age).wrapping_mul(0x9e37_79b9) >> 24))
+    }
+    /// The lightning around it: six trees that grow from one side to the other (0x80080cb4).
+    pub fn arcs(&self) -> Vec<[Vec3; 2]> {
+        let mut arcs = Vec::new();
+        let Some((wide, _)) = self.ball() else { return arcs };
+        for tree in 0..6 {
+            // (12 ticks to grow, and about 8 until there is another one)
+            let time = u32::from(self.age) + tree * 7;
+            let mut state = (time / 20 * 6 + tree + 1).wrapping_mul(0x9e37_79b9) | 1;
+            let mut random = |n: u32| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 8) % n
+            };
+            let place = |[along, around]: [f32; 2]| self.pos + Vec3::new(along.sin() * around.sin(), along.sin() * around.cos(), along.cos()) * wide / 2.;
+            let mut tips = vec![[random(128) as f32 * PART, random(128) as f32 * PART]];
+            let (mut points, mut grown) = (1, Vec::new());
+            for _ in 0..time % 20 {
+                if random(256) < 40 && tips.len() < 4 {
+                    tips.push(tips[random(tips.len() as u32) as usize]);
+                }
+                points += tips.len();
+                if points > 12 {
+                    tips.clear();
+                    break;
+                }
+                for tip in &mut tips {
+                    let old = *tip;
+                    let side = random(128) as f32 + 127.;
+                    *tip = [old[0] + (240 + random(128)) as f32 * PART, old[1] + if random(2) == 0 { side } else { -side } * PART];
+                    grown.push([place(old), place(*tip)]);
+                }
+            }
+            // (one that is as large as it can be is gone)
+            if !tips.is_empty() {
+                arcs.extend(grown);
+            }
+        }
+        arcs
     }
     /// A beam that has left the hand.
     fn shines(&self) -> bool {
@@ -386,9 +472,14 @@ impl Projectile {
                     self.magic = self.magic.map(|(_, id, from)| (Spell::Burst, id, from));
                 }
             }
-            Spell::Ball if self.pos.y < 256. && self.velocity.y < 0. => {
-                self.pos.y = 256.;
-                self.velocity.y = -self.velocity.y;
+            Spell::Ball if !self.held => {
+                self.pass();
+                if self.pos.y < BALL / 2. && self.velocity.y < 0. {
+                    self.pos.y = BALL / 2.;
+                    self.velocity.y = -self.velocity.y;
+                    self.leapt = Some(0);
+                    self.magic = self.magic.map(|(spell, id, _)| (spell, id, self.pos.with_y(0.)));
+                }
             }
             _ => {}
         }
@@ -766,8 +857,11 @@ impl Fighter {
         };
         // (the glow of a beam grows in the hand, a quarter as fast)
         let wide = before.map_or(0., |p| p.wide);
-        let wide = if wide < WIDEST { wide + WIDENS / 4. } else { wide };
-        *orb = Some(Projectile { velocity, held, wide, cloud: before.and_then(|p| p.cloud), ..Projectile::conjure(cast.spell, self, pos) });
+        let ball = cast.spell == Spell::Ball;
+        let (most, more) = if ball { (BALL, SWELLS) } else { (WIDEST, WIDENS / 4.) };
+        let wide = if wide < most { wide + more } else { wide };
+        let age = before.filter(|_| ball).map_or(0, |p| p.age.wrapping_add(1));
+        *orb = Some(Projectile { velocity, held, wide, age, cloud: before.and_then(|p| p.cloud), ..Projectile::conjure(cast.spell, self, pos) });
     }
 }
 impl Motion {
@@ -934,6 +1028,36 @@ mod tests {
             left.push(f.missiles.seen().flat_map(Projectile::spikes).count());
         }
         assert!(left.is_sorted_by(|a, b| a >= b) && left.len() > 14, "{left:?}");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_ball_swells_leaps_once_and_shrinks() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut f = Fight::matchup(&root, [Pick::first(4), Pick::first(3)])?;
+        f.players[1].pos = Vec2::new(4000., 3000.);
+        f.step([Pad::default(); 2]);
+        f.step([Pad { buttons: 3, ..Pad::default() }, Pad::default()]);
+        let (mut wide, mut dust, mut arcs) = (Vec::new(), Vec::new(), 0);
+        for _ in 0..300 {
+            f.step([Pad::default(); 2]);
+            for p in f.missiles.seen() {
+                wide.extend(p.ball().map(|b| b.0));
+                dust.push(p.puffs().count());
+                for [a, b] in p.arcs() {
+                    // On the ball, and each as long as a step.
+                    assert!([a, b].iter().all(|v| (v.distance(p.pos) - p.wide / 2.).abs() < 1.) && a.distance(b) < p.wide / 2.);
+                    arcs += 1;
+                }
+            }
+        }
+        assert_eq!((wide[0], wide.iter().copied().fold(0., f32::max), wide.last()), (51., 561., Some(&51.)));
+        // (it hits, and shrinks after that)
+        assert!(f.players[1].hp < HEALTH && arcs > 300, "{arcs}");
+        // Eight lights for eight ticks, once.
+        dust.retain(|n| *n > 0);
+        assert_eq!(dust, [8; 8]);
+        assert!(f.missiles.fading.is_empty());
         Ok(())
     }
     #[test]
