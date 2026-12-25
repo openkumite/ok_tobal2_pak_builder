@@ -43,8 +43,6 @@ pub struct Adventure {
     pub lines: Vec<String>,
     pub line: usize,
     dialogue: Vec<u8>,
-    /// How often one has talked at each place.
-    met: std::collections::BTreeMap<&'static str, usize>,
 }
 // Preserve explicit line breaks in the converted messages and wrap long
 // lines before pagination. The English prologue uses five rows per page.
@@ -78,21 +76,8 @@ impl Adventure {
         self.note = text.into();
         self.timer = 115;
     }
-    fn talk(&mut self, q: &Quest) {
-        let met = self.met.entry(q.place.name()).or_default();
-        let (group, said): (usize, Vec<usize>) = match (q.place, *met) {
-            // (0x8009594c, 0x80095c14, 0x80095adc, 0x800959ec)
-            (Place::Lobby, 0) => (16, (0..4).collect()),
-            (Place::Lobby, _) => (16, vec![4]),
-            (Place::Temple, 0) => (19, (0..7).collect()),
-            (Place::Temple, _) => (19, vec![7]),
-            (Place::Store, 0) => (14, (0..5).collect()),
-            (Place::Store, n) => (14, [15..20, 20..22, 3..5][(n - 1) % 3].clone().collect()),
-            (Place::Elder, 0) => (45, (0..14).chain([6]).collect()),
-            (Place::Elder, _) => (45, (7..14).chain([6]).collect()),
-            _ => (53, Vec::new()),
-        };
-        *met += 1;
+    fn talk(&mut self, q: &mut Quest) {
+        let (group, said) = q.say();
         self.lines.clear();
         self.line = 0;
         if q.place == Place::Palace

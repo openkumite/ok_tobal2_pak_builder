@@ -324,6 +324,9 @@ pub struct Quest {
     /// What the priest remembers.
     #[serde(default)]
     saved: Option<Box<Quest>>,
+    /// How far the innkeeper, the shopkeeper, the priest and the elder have talked.
+    #[serde(default)]
+    met: [u8; 4],
     /// The priest was asked right now.
     #[serde(skip)]
     pub told: bool,
@@ -359,10 +362,50 @@ impl Quest {
             found: None,
             litter: Vec::new(),
             saved: None,
+            met: [0; 4],
             told: false,
         };
         new.save();
         new
+    }
+    /// What the villager of this place says now, by group and numbers on the disc
+    /// (0x8009594c, 0x80095adc, 0x80095c14, 0x800959ec).
+    pub fn say(&mut self) -> (usize, Vec<usize>) {
+        // (the Practice dungeon and the demon in the Castle)
+        let (proven, peace) = (self.dungeon > 0, self.dungeon > 6);
+        let (who, group) = match self.place {
+            Place::Lobby => (0, 16),
+            Place::Store => (1, 14),
+            Place::Temple => (2, 19),
+            Place::Elder => (3, 45),
+            _ => return (53, Vec::new()),
+        };
+        let met = &mut self.met[who];
+        let (next, said) = match (who, *met) {
+            (0, n) if peace => (n, (5..7).collect()),
+            (0, 0) => (1, (usize::from(proven)..4).collect()),
+            (0, n) => (n, vec![4]),
+            (1, _) if peace => (10, vec![6]),
+            (1, 0) => (2, (0..5).collect()),
+            (1, 1) => (2, (3..5).collect()),
+            (1, 2) => (3, (15..20).collect()),
+            (1, _) => (1, (20..22).collect()),
+            (2, n) if peace => (n, vec![8]),
+            (2, 0) => (1, (0..7).collect()),
+            (2, n) => (n, vec![7]),
+            (_, n) => {
+                let hello = 0..usize::from(n == 0);
+                match n {
+                    _ if peace => (3, hello.chain(17..23).collect()),
+                    0 | 1 if proven => (2, hello.chain(14..17).collect()),
+                    _ if proven => (n, vec![16]),
+                    0 => (1, (0..14).chain([6]).collect()),
+                    _ => (1, (7..14).chain([6]).collect()),
+                }
+            }
+        };
+        *met = next;
+        (group, said)
     }
     /// The priest keeps all but what works on the hero for a time.
     pub fn save(&mut self) {
@@ -563,4 +606,28 @@ fn a_lost_quest_goes_on_from_the_last_save() -> serde_json::Result<()> {
     q.fail();
     assert_eq!(q.pack.gold, 77);
     Ok(())
+}
+#[test]
+fn villagers_know_what_the_hero_has_done() {
+    let mut q = Quest::new(0, 1);
+    let mut say = |place, dungeon| {
+        (q.place, q.dungeon) = (place, dungeon);
+        q.say()
+    };
+    assert_eq!(say(Place::Lobby, 0), (16, vec![0, 1, 2, 3]));
+    assert_eq!(say(Place::Lobby, 0), (16, vec![4]));
+    assert_eq!(say(Place::Lobby, 7), (16, vec![5, 6]));
+    assert_eq!(say(Place::Elder, 0).1.len(), 15);
+    assert_eq!(say(Place::Elder, 0), (45, vec![7, 8, 9, 10, 11, 12, 13, 6]));
+    assert_eq!(say(Place::Elder, 1), (45, vec![14, 15, 16]));
+    assert_eq!(say(Place::Elder, 6), (45, vec![16]));
+    assert_eq!(say(Place::Elder, 7), (45, (17..23).collect()));
+    let shop = [0..5, 15..20, 20..22, 3..5, 15..20].map(|r| r.collect::<Vec<_>>());
+    assert_eq!([0; 5].map(|d| say(Place::Store, d).1), shop);
+    assert_eq!(say(Place::Store, 7), (14, vec![6]));
+    assert_eq!(say(Place::Temple, 7), (19, vec![8]));
+    // The quest keeps what was said.
+    let save = serde_json::to_vec(&q).unwrap();
+    let kept: Quest = serde_json::from_slice(&save).unwrap();
+    assert_eq!(kept.met, q.met);
 }
