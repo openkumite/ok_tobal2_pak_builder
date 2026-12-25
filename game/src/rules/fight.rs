@@ -13,7 +13,6 @@ use super::{
     burst::{self, Burst},
     commands::{Directional, History},
     links::{FollowUp, Links},
-    motion::MAX_CHANNELS,
     noise::{self, Heard, Noise},
 };
 use anyhow::{ensure, Context, Result};
@@ -382,9 +381,7 @@ impl Motion {
         let play = bank.select(id)?;
         ensure!(play.frames() > 0, "Empty Tobal 2 motion");
         let mut frames = Vec::with_capacity(play.frames() as usize);
-        let mut buf = [0; MAX_CHANNELS];
-        for n in 1..=play.frames() {
-            let frame = play.frame(n, &mut buf)?;
+        play.each(|frame| {
             ensure!(matches!(frame.pose.positions.len(), 1 | 6) && frame.pose.angles.len() >= 14, "Unsupported pose {id:#x}");
             let v = |p: [i16; 3]| Vec3::from_array(p.map(f32::from));
             let points =
@@ -398,7 +395,8 @@ impl Motion {
             let extra = Extra { beast, head: frame.pose.angles.len() > 14, bends, tail };
             let angles = std::array::from_fn(|i| frame.pose.angles.get(i).map_or(Vec3::ZERO, |a| v(*a) * PART));
             frames.push(Pose { points, angles, extra, lean: 0., phase: frame.phase });
-        }
+            Ok(())
+        })?;
         let (level, damage, kind) = match play.action().script {
             [4, h, d, k, ..] => (*h, i32::from(*d), *k),
             _ => (1, 0, 1),
@@ -443,8 +441,11 @@ impl Motion {
     }
 }
 
+#[derive(Clone)]
 struct Library {
-    clips: BTreeMap<u16, Motion>,
+    clips: BTreeMap<u16, std::sync::Arc<Motion>>,
+    /// Those of its clips that only this opponent calls.
+    guests: Vec<u16>,
     /// Standing and crouching: the rows, each for the sides the opponent can be on.
     attacks: [[[u16; 5]; 5]; 2],
     directional: Directional,
@@ -463,6 +464,21 @@ struct Library {
     frame: Frame,
 }
 impl Library {
+    /// Clips that an opponent calls.
+    fn invite(&mut self, clips: impl IntoIterator<Item = (u16, Motion)>) {
+        for (id, clip) in clips {
+            self.guests.push(id);
+            self.clips.insert(id, clip.into());
+        }
+    }
+    /// The same without them.
+    fn alone(&self) -> Self {
+        let mut library = self.clone();
+        for id in std::mem::take(&mut library.guests) {
+            library.clips.remove(&id);
+        }
+        library
+    }
     /// Give clips that do not turn the head or the paws the angles they have in the stance.
     fn settle(&mut self) {
         let rest = self.clips[&self.idle].frames[0].angles;
@@ -471,7 +487,8 @@ impl Library {
             Neck::Beast => &[14, 17, 18],
             Neck::Long => &[7, 14],
         };
-        for pose in self.clips.values_mut().flat_map(|c| &mut c.frames).filter(|p| !p.extra.head) {
+        // (those of a fight before are settled)
+        for pose in self.clips.values_mut().filter_map(|c| std::sync::Arc::get_mut(c)).flat_map(|c| &mut c.frames).filter(|p| !p.extra.head) {
             slots.iter().for_each(|&i| pose.angles[i] = rest[i]);
         }
     }
@@ -558,15 +575,15 @@ impl Library {
                 held.extend(&more);
                 pending.extend(more);
             }
-            clips.insert(key, clip);
+            clips.insert(key, clip.into());
         }
         for key in [4, 6, 7, 58, 61, 264, 265, pair::STAGGER.0].into_iter().chain(STEPS.ids()).chain(STOP) {
-            clips.insert(key, Motion::read(shared, key, skeleton, disc)?);
+            clips.insert(key, Motion::read(shared, key, skeleton, disc)?.into());
         }
         if shared.ids().contains(&THROW) {
-            clips.insert(THROW, Motion::read(shared, THROW, skeleton, disc)?.harmless());
+            clips.insert(THROW, Motion::read(shared, THROW, skeleton, disc)?.harmless().into());
         }
-        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grabs, holds, wrestling, charges, special, steps, brain: None, frame: Frame::default() })
+        Ok(Self { idle, attacks: rows, directional, clips, guests: Vec::new(), falls, rises, grabs, holds, wrestling, charges, special, steps, brain: None, frame: Frame::default() })
     }
 }
 
@@ -733,6 +750,10 @@ impl Fighter {
             library,
             mind: Mind::default(),
         }
+    }
+    /// The same fighter at the start of another fight.
+    fn again(&self, i: usize, library: std::sync::Arc<Library>) -> Self {
+        Self { name: self.name.clone(), model: self.model, stats: self.stats, ..Self::new(library, self.shape.clone(), i % 2, self.pick) }
     }
     /// Loop the selected fighter's stance without running a round clock.
     pub fn preview(&mut self, tick: u32) {
@@ -1025,7 +1046,7 @@ impl Fighter {
     }
     /// Its clip is one of a croucher.
     pub fn ducks(&self) -> bool {
-        self.library.clips.get(&self.id).is_some_and(Motion::low)
+        self.library.clips.get(&self.id).is_some_and(|c| c.low())
     }
     pub fn scale(&self) -> f32 {
         self.stats.scale
@@ -1462,23 +1483,24 @@ impl Fight {
         Self::matchup(root, DEFAULT_MATCH)
     }
     pub fn matchup(root: &Path, picks: [Pick; 2]) -> Result<Self> {
-        let (players, reactions) = Self::fighters(root, &picks)?;
+        Self::cast(root, picks, &[])
+    }
+    fn cast(root: &Path, picks: [Pick; 2], old: &[Fighter]) -> Result<Self> {
+        let (players, reactions) = Self::fighters(root, &picks, old)?;
         let players = <[Fighter; 2]>::try_from(players).ok().context("Two fighters")?;
         Ok(Self { reactions, ..Self::new(players) })
     }
-    /// A new fight, of the same two if it can be: loading them takes longer than a tick.
+    /// A new fight, with those of this one that go on: loading a fighter takes longer than a tick.
     pub fn after(&mut self, root: &Path, picks: [Pick; 2]) -> Result<Self> {
         if self.players.each_ref().map(|p| p.pick) != picks {
-            return Self::matchup(root, picks);
+            return Self::cast(root, picks, &self.players);
         }
-        let players = [0, 1].map(|i| {
-            let old = &self.players[i];
-            Fighter { name: old.name.clone(), model: old.model, stats: old.stats, ..Fighter::new(old.library.clone(), old.shape.clone(), i, picks[i]) }
-        });
+        let players = [0, 1].map(|i| self.players[i].again(i, self.players[i].library.clone()));
         Ok(Self { reactions: self.reactions.take(), ..Self::new(players) })
     }
-    /// All who fight each other, each with the clips the others call.
-    pub fn fighters(root: &Path, picks: &[Pick]) -> Result<(Vec<Fighter>, Option<Reactions>)> {
+    /// All who fight each other, each with the clips the others call. Who is among the `old` in the same place is not
+    /// read again.
+    pub fn fighters(root: &Path, picks: &[Pick], old: &[Fighter]) -> Result<(Vec<Fighter>, Option<Reactions>)> {
         let entries = catalog(root)?;
         let tables = kumite_fs::read(&root.join("parts/actions.bin"))?;
         let shared_dir = kumite_fs::read(&root.join("parts/0004_001.bin"))?;
@@ -1493,6 +1515,9 @@ impl Fight {
         let wits = cpu::Tables::read(&wits)?;
         let fighter = |i: usize| -> Result<Fighter> {
             let pick = picks[i];
+            if let Some(old) = old.get(i).filter(|old| old.pick == pick) {
+                return Ok(old.again(i, old.library.alone().into()));
+            }
             let entry = entries.get(pick.slot).context("Invalid fighter slot")?;
             let model = entry.models[usize::from(pick.alternate)];
             let stats = Stats::read(&kumite_fs::read(&root.join(roster::stats_file(model)))?, &kumite_fs::read(&root.join(format!("parts/{model:04}_000.bin")))?)?;
@@ -1522,7 +1547,7 @@ impl Fight {
             let shape = players[j].shape.clone();
             let bank = entries[picks[i].slot].bank;
             let mates = Library::some(root, bank, &tables, &shared, &shape.dimensions, disc, &mates)?;
-            std::sync::Arc::get_mut(&mut players[j].library).context("clips already shared")?.clips.extend(mates);
+            std::sync::Arc::get_mut(&mut players[j].library).context("clips already shared")?.invite(mates);
         }
         let path = root.join(reaction::FILE);
         let table = (tables.len() == ok_tobal2_converter::action::TABLE_SIZE && kumite_fs::exists(&path)).then(|| Reactions::read(&kumite_fs::read(&path)?)).transpose()?;
@@ -1540,10 +1565,10 @@ impl Fight {
                 .chain([SPELL.juggle.row])
                 .collect::<std::collections::BTreeSet<_>>();
             let shape = players[j].shape.clone();
-            let clips = &mut std::sync::Arc::get_mut(&mut players[j].library).context("reaction table already shared")?.clips;
+            let library = std::sync::Arc::get_mut(&mut players[j].library).context("reaction table already shared")?;
             for id in rows.into_iter().flat_map(|row| [false, true].into_iter().flat_map(move |low| (0..4).filter_map(move |quadrant| table.action(row, low, quadrant)))) {
-                if let std::collections::btree_map::Entry::Vacant(entry) = clips.entry(id) {
-                    entry.insert(Motion::read(&shared, id, &shape.dimensions, disc)?);
+                if !library.clips.contains_key(&id) {
+                    library.invite([(id, Motion::read(&shared, id, &shape.dimensions, disc)?)]);
                 }
             }
         }
@@ -1795,6 +1820,11 @@ impl Fight {
 mod tests {
     use super::*;
 
+    /// Its strike, to change.
+    fn own(f: &mut Fighter) -> &mut Motion {
+        std::sync::Arc::get_mut(&mut f.library).and_then(|l| l.clips.get_mut(&100)).and_then(std::sync::Arc::get_mut).unwrap()
+    }
+
     #[test]
     fn a_quest_steers_from_behind_the_hero() -> Result<()> {
         let up = Pad { up: true, ..Pad::default() };
@@ -1884,12 +1914,14 @@ mod tests {
                         held: false,
                         flags: 0,
                         pair: None,
-                    },
+                    }
+                    .into(),
                 );
             }
             let mut f = Fighter::new(
                 Library {
                     clips,
+                    guests: Vec::new(),
                     idle: 1,
                     directional: Directional::default(),
                     attacks: [[[100; 5]; 5]; 2],
@@ -1932,10 +1964,10 @@ mod tests {
     #[test]
     fn counter_damage_is_rounded_down_and_a_landed_hit_advances() -> Result<()> {
         let mut f = battle()?;
-        std::sync::Arc::get_mut(&mut f.players[0].library).unwrap().clips.get_mut(&100).unwrap().damage = 15;
+        own(&mut f.players[0]).damage = 15;
         f.players[1].begin(100, State::Strike);
         f.players[1].pose.phase = Phase::Startup;
-        std::sync::Arc::get_mut(&mut f.players[1].library).unwrap().clips.get_mut(&100).unwrap().frames[0].phase = Phase::Startup;
+        own(&mut f.players[1]).frames[0].phase = Phase::Startup;
         f.step([Pad { buttons: 2, ..Default::default() }, Pad::default()]);
         assert_eq!(f.players[1].hp, HEALTH - 22);
         f.step([Pad::default(); 2]);
@@ -1962,8 +1994,23 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&library, &again.players[1].library));
         let (mut f, second) = run(again);
         assert_eq!(first, second);
-        let other = f.after(&root, [picks[0], Pick::first(41)])?;
-        assert_eq!((other.players[1].pick, other.players[1].hp), (Pick::first(41), HEALTH));
+        // With another opponent only that one is read, and the clips of the last one are gone.
+        for (slot, alternate) in [(41, false), (17, false), (2, true)] {
+            let picks = [picks[0], Pick { slot, alternate }];
+            let (other, new) = (f.after(&root, picks)?, Fight::matchup(&root, picks)?);
+            for (a, b) in other.players.iter().zip(&new.players) {
+                assert_eq!((a.pick, a.hp, a.model), (b.pick, HEALTH, b.model));
+                assert!(a.library.clips.keys().eq(b.library.clips.keys()));
+                for (id, clip) in &a.library.clips {
+                    assert!(clip.frames.iter().zip(&b.library.clips[id].frames).all(|(a, b)| a.points == b.points && a.angles == b.angles), "{id}");
+                }
+            }
+            let idle = other.players[0].library.idle;
+            assert!(std::sync::Arc::ptr_eq(&f.players[0].library.clips[&idle], &other.players[0].library.clips[&idle]));
+            let (last, state) = run(other);
+            assert_eq!(state, run(new).1);
+            f = last;
+        }
         Ok(())
     }
     #[test]
@@ -2053,7 +2100,7 @@ mod tests {
         let both = [Pad { buttons: 2, ..Default::default() }; 2];
         for (damage, late, hits) in [(17, false, [1, 1]), (18, false, [0, 1]), (12, true, [1, 0]), (18, true, [0, 1])] {
             let mut f = battle()?;
-            let clip = std::sync::Arc::get_mut(&mut f.players[1].library).and_then(|l| l.clips.get_mut(&100)).context("shared")?;
+            let clip = own(&mut f.players[1]);
             clip.damage = damage;
             if late {
                 clip.frames[0].phase = Phase::Startup;

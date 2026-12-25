@@ -23,6 +23,7 @@ const DOWN: u32 = 0x1000_0000;
 /// So near an edge of the ring it turns back (0x80037330).
 const BRINK: f32 = 1331.;
 /// What the disc says about how one fighter plays.
+#[derive(Clone)]
 pub(super) struct Brain {
     scripts: Vec<Vec<Press>>,
     ranges: [[u8; 2]; RANGE_COUNT],

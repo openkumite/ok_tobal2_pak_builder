@@ -18,6 +18,32 @@ pub fn sample<'a>(clip: &Clip<'_>, tick: u8, dst: &'a mut [i16]) -> Result<&'a [
     Ok(dst)
 }
 
+/// The poses of all ticks, one after the other: as [`sample`] has them, but without a search for the keys of each.
+pub fn whole(clip: &Clip<'_>) -> Result<Vec<i16>> {
+    let (channels, ticks) = (clip.tracks.len(), usize::from(clip.end_tick) + 1);
+    let mut all = vec![0; channels * ticks];
+    for (i, track) in clip.tracks.iter().enumerate() {
+        let mut dst = all[i..].iter_mut().step_by(channels);
+        let first = channel(track, 0)?;
+        if track.mode() < 5 {
+            dst.for_each(|v| *v = first);
+            continue;
+        }
+        *dst.next().context("empty motion")? = first;
+        let mut a = track.key(0).context("missing first key")?;
+        for k in 1..track.key_count() {
+            let b = track.key(k).context("missing motion key")?;
+            for (tick, v) in (a.tick + 1..=b.tick).zip(&mut dst) {
+                // (only the inner keys bypass interpolation, as above)
+                *v = if tick == b.tick && k + 1 < track.key_count() { b.value } else { between(track.mode(), a, b, tick)? };
+            }
+            a = b;
+        }
+        ensure!(dst.next().is_none(), "missing final key");
+    }
+    Ok(all)
+}
+
 fn channel(track: &Track<'_>, tick: u8) -> Result<i16> {
     // The implicit values come from the motion constant table.
     if let Some(&v) = [0, 1024, -1024, 2048].get(track.mode() as usize) {
