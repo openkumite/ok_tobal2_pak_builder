@@ -138,7 +138,8 @@ impl Menu {
         (q.pos, q.height) = place.unwrap_or_else(|| (field.spawn, field.height(field.spawn)));
         q.moving = false;
         self.picks[0] = Pick { slot: q.hero, alternate: q.alternate };
-        self.starting_hp = [i32::from(q.hp), q.rival().map_or(HEALTH, |e| e.life.into())];
+        q.dress();
+        self.starting_hp = [i32::from(q.hp), q.opponent().map_or(HEALTH, |r| r.enemy.life.into())];
         let enemy = q.enemy();
         let preview = field.sites.iter().enumerate().find_map(|(i, s)| match s.event {
             Event::Encounter(slot) if field.open(q, i) => Some(slot),

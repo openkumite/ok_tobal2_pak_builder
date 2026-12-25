@@ -13,6 +13,7 @@ mod maze;
 pub mod walker;
 pub mod world;
 use field::{Place, Point};
+use items::Rival;
 use items::{Item, Pack};
 pub use ok_tobal2_converter::replay::BATTLE_ARENAS as STAGES;
 use ok_tobal2_converter::{quest::TILE, rules::Enemy};
@@ -204,7 +205,7 @@ impl Progress {
     /// A stone caught an opponent that had this life left.
     pub fn capture(&mut self, slot: usize, hp: i32, remaining: i32, at: Option<Point>) -> bool {
         let Some(q) = &self.quest else { return false };
-        if remaining <= 0 || !(1..=Self::weak(q.rival())).contains(&hp) {
+        if remaining <= 0 || !(1..=Self::weak(q.opponent().as_ref().map(|r| &r.enemy))).contains(&hp) {
             return false;
         }
         if q.enemy() != Some(slot) || slot < QUEST_START {
@@ -229,10 +230,14 @@ impl Progress {
         if q.levels() {
             q.experience = q.experience.saturating_add(1);
             q.found = q.pack.loot(slot, q.dungeon);
+            let mut worn = q.pack.strip(std::mem::take(&mut q.worn));
             if let Some(at) = at {
-                q.litter.extend(q.found.take().map(|item| (item, at)));
+                q.litter.extend(q.found.take().into_iter().chain(worn).map(|item| (item, at)));
+            } else {
+                q.found = q.found.filter(|&item| q.pack.insert(item));
+                worn.retain(|&item| q.pack.insert(item));
+                q.found = q.found.or(worn.pop());
             }
-            q.found = q.found.filter(|&item| q.pack.insert(item));
         }
         if !q.boss() {
             q.defeated |= 1 << q.cell;
@@ -324,6 +329,9 @@ pub struct Quest {
     /// What the last opponent left, if the hero has it already.
     #[serde(skip)]
     pub found: Option<Item>,
+    /// The gems of the opponent of this encounter.
+    #[serde(default)]
+    pub worn: [Option<Item>; 5],
     /// What lies on the floor, and where.
     #[serde(default)]
     pub litter: Vec<(Item, Point)>,
@@ -371,6 +379,7 @@ impl Quest {
             fell: false,
             drop: 0,
             found: None,
+            worn: [None; 5],
             litter: Vec::new(),
             kept: Default::default(),
             saved: None,
@@ -501,6 +510,14 @@ impl Quest {
     /// Levels, items and gems count, except in the short dungeon between the mines.
     pub fn levels(&self) -> bool {
         self.dungeon != 4
+    }
+    /// Roll what the opponent of this encounter wears.
+    pub fn dress(&mut self) {
+        self.worn = self.enemy().filter(|_| self.levels()).map_or([None; 5], |slot| self.pack.dress(slot, self.dungeon));
+    }
+    /// The opponent of this encounter with its gems.
+    pub fn opponent(&self) -> Option<Rival> {
+        self.rival().map(|enemy| Rival::dressed(enemy, self.worn))
     }
     /// What the disc says about the opponent of this encounter.
     pub fn rival(&self) -> Option<&'static Enemy> {

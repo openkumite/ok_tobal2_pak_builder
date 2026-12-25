@@ -54,7 +54,7 @@ impl Round {
                 f.quest = hero.map(|q| q.pack.clone());
                 // (it keeps the size it walked in with)
                 f.players[0].grown = hero.map_or(1., |q| q.pack.status.bulk());
-                f.rival = hero.and_then(|_| items::enemy(m.picks[1].slot)).map(items::Rival::new);
+                f.rival = hero.and_then(|q| Some(items::Rival::dressed(items::enemy(m.picks[1].slot)?, q.worn)));
                 0
             }
             Mode::Training => 0,
@@ -171,8 +171,11 @@ impl Round {
                         q.pos = winner.unwrap_or(q.pos);
                         for p in f.missiles.all() {
                             let at = place(p.pos.x, p.pos.z).unwrap_or(anchor);
-                            q.litter.extend(p.thing.map(|t| (t.item(), at)));
+                            q.litter.extend(p.thing.map(|t| (t.item, at)));
                         }
+                    }
+                    if let (Some(q), Some(rival)) = (&mut p.quest, &f.rival) {
+                        q.worn = rival.gems();
                     }
                     if let Some(before) = f.capture_hp {
                         self.captured = p.capture(enemy, before, hp, at);

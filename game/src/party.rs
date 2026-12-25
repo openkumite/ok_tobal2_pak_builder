@@ -9,7 +9,7 @@ use crate::rules::{
         group::{Group, Rule},
         Fight, Fighter, Pick, PLAYABLE,
     },
-    quest::{field::Place, items::Rival, Progress, Quest, STAGES},
+    quest::{field::Place, Progress, Quest, STAGES},
 };
 use crate::{bits, pad};
 use anyhow::{bail, ensure, Context, Result};
@@ -339,7 +339,7 @@ impl Party {
         for (a, m) in group.players.iter_mut().zip(&self.heroes) {
             a.hp = i32::from(m.progress.quest.as_ref().context("Missing hero")?.hp);
         }
-        group.rival = self.heroes[0].progress.quest.as_ref().and_then(Quest::rival).map(Rival::new);
+        group.rival = self.heroes[0].progress.quest.as_ref().and_then(Quest::opponent);
         if let (Some(rival), Some(last)) = (&group.rival, group.players.last_mut()) {
             last.hp = rival.enemy.life.into();
         }
@@ -448,10 +448,16 @@ impl Party {
         // Mine 1 uses the hero's own mirror as its boss. Each hero earns
         // credit for their mirror when the team beats the leader's.
 
+        let n = self.heroes.len();
         for (i, m) in self.heroes.iter_mut().enumerate() {
             let slot = m.progress.quest.as_ref().and_then(Quest::enemy).context("Missing encounter")?;
             if b.winning_team == Some(0) {
                 let hp = b.players[i].hp.max(1);
+                // (the heroes share its gems)
+                if let (Some(q), Some(rival)) = (&mut m.progress.quest, &b.rival) {
+                    let mut turn = (0..n).cycle();
+                    q.worn = rival.gems().map(|gem| gem.filter(|_| turn.next() == Some(i)));
+                }
                 if !b.capture.is_some_and(|(seat, before)| seat == i && m.progress.capture(slot, before, hp, None)) {
                     m.progress.victory(slot, hp, None);
                 }

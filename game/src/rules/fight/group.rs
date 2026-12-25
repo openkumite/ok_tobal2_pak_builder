@@ -223,6 +223,11 @@ impl Group {
                     }
                     continue;
                 }
+                if let (Some(gem), Some(rival)) = (strike.gem(), self.rival.as_mut()) {
+                    self.bursts.push(Burst::new(burst::Kind::Guard, strike.touch.point, self.ticks));
+                    rival.wear(gem, &mut self.players[j].hp);
+                    continue;
+                }
                 if strike.catches() && self.capture.is_none() {
                     self.capture = Some((i, b.hp));
                 }
@@ -286,6 +291,14 @@ impl Group {
             }
         }
         self.ticks += 1;
+        for (a, q) in self.players.iter_mut().zip(heroes.iter_mut()) {
+            if a.hp == 0 && q.pack.revive() {
+                a.hp = q.pack.max_hp.into();
+            }
+        }
+        if let (Some(rival), Some(last), None) = (&mut self.rival, self.players.last_mut(), self.capture) {
+            rival.revive(&mut last.hp);
+        }
         let mut total = [0; 4];
         for (i, a) in self.players.iter_mut().enumerate() {
             if a.state == State::Paired {
