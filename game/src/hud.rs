@@ -5,8 +5,9 @@ use super::{
     session::Round,
 };
 use crate::rules::{
-    burst::{Burst, Kind, Width},
+    burst::{Burst, Kind, Spark, Width},
     fight::{Fight, HEALTH},
+    quest::walker::Walker,
 };
 use glam::Vec3;
 use kumite_sdk::Align;
@@ -174,16 +175,25 @@ pub fn bursts(out: &mut Frame, mem: &Vram, bursts: &[Burst], unit: f32, project:
     for burst in bursts {
         let look = if burst.kind == Kind::Hit { raster::SPARK } else { raster::GLOW };
         for spark in burst.sparks() {
-            let at = project(spark.at);
-            if at.z <= 1. {
-                continue;
-            }
-            let size = match spark.width {
-                Width::Pixels(size) => size,
-                Width::World(width) => (width * unit * 512. / at.z) as i32,
-            };
-            out.spark(mem, look, [at.x as i32 - size / 2, at.y as i32 - size / 2], size, [spark.light; 3], at.z);
+            flash(out, mem, look, &spark, unit, project(spark.at));
         }
+    }
+}
+fn flash(out: &mut Frame, mem: &Vram, look: [usize; 3], spark: &Spark, unit: f32, at: Vec3) {
+    if at.z <= 1. {
+        return;
+    }
+    let size = match spark.width {
+        Width::Pixels(size) => size,
+        Width::World(width) => (width * unit * 512. / at.z) as i32,
+    };
+    out.spark(mem, look, [at.x as i32 - size / 2, at.y as i32 - size / 2], size, [spark.light; 3], at.z);
+}
+/// An opponent on the map of a dungeon.
+pub fn flame(out: &mut Frame, mem: &Vram, walker: &Walker, tick: u32, seed: usize, project: impl Fn([i32; 2], Vec3) -> Vec3) {
+    let look = if walker.walks() { raster::EMBER } else { raster::SPARK };
+    for (at, spark) in walker.flame(tick, seed as u32) {
+        flash(out, mem, look, &spark, 1., project(at, spark.at));
     }
 }
 

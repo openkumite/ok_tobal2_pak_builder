@@ -277,6 +277,11 @@ impl Play {
             return Ok(());
         }
         if self.menu.screen == Screen::Explore {
+            if self.menu.walking()
+                && let Some(at) = self.menu.progress.quest.as_ref().map(|q| q.pos)
+            {
+                self.menu.prowl(&[at]);
+            }
             let action = self.menu.field_tick(pads[0]);
             if matches!(action, Action::Load | Action::Preview) {
                 self.load_match()?;

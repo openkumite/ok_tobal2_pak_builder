@@ -9,6 +9,7 @@ pub mod field;
 pub mod ground;
 pub mod items;
 mod maze;
+pub mod walker;
 use field::{Place, Point};
 use items::{Item, Pack};
 pub use ok_tobal2_converter::replay::BATTLE_ARENAS as STAGES;

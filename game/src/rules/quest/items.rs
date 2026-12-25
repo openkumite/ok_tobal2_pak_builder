@@ -852,7 +852,7 @@ mod tests {
         p.gain(2, 60_000);
         assert_eq!(p.levels[2], TOP);
         // (nothing to learn from who is much weaker)
-        let foe = Enemy { life: 50, levels: [1; 13], drops: vec![] };
+        let foe = Enemy { speed: 128, life: 50, levels: [1; 13], drops: vec![] };
         p.levels[3] = 6;
         assert_eq!(p.strike(3, Some(&foe), 8), 18);
         p.learn(3, Some(&foe), true);

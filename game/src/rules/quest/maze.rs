@@ -1,6 +1,6 @@
 //! The floors of a dungeon that are made anew for every visit (0x800aa414). A map brings 25 rooms of 3 by 3 tiles; a
 //! floor has 16 of them, joined by one tile between each two that have a way.
-use super::field::Point;
+use super::{field::Point, walker::WAYS};
 use anyhow::{ensure, Result};
 use ok_tobal2_converter::{
     quest::{Floor, TILE},
@@ -17,8 +17,6 @@ const LIST: usize = 5;
 pub const SHAFT: u8 = 1;
 /// Ways that are added to those that join all rooms.
 const LOOPS: usize = 7;
-/// Towards -z, -x, +z and +x, as the walls of a tile.
-const WAYS: [[i32; 2]; 4] = [[0, -1], [-1, 0], [0, 1], [1, 0]];
 
 /// Which rooms can stand for each other, by the bits of their ways (0x800df9a0).
 fn shape(ways: u8) -> Option<u8> {
@@ -124,7 +122,7 @@ impl Maze {
         let ways = ways(&mut dice);
         let mut maze = Self { cells: tiles(rooms.cells, &ways, &mut dice)?, things: Vec::new() };
         maze.furnish(level, entry, &mut dice);
-        for placed in maze.things.iter().filter(|t| !matches!(t.thing, Thing::Opponent(_)) && t.after <= beaten) {
+        for placed in maze.things.iter().filter(|t| !matches!(t.thing, Thing::Opponent(..)) && t.after <= beaten) {
             let [x, y] = placed.tile.map(|v| v as usize);
             maze.cells[at(x, y)] = SHAFT;
         }
@@ -137,7 +135,7 @@ impl Maze {
         let mut count = 0;
         let most = usize::from(level.most);
         for &thing in &level.things {
-            let opponent = matches!(thing, Thing::Opponent(_));
+            let opponent = matches!(thing, Thing::Opponent(..));
             if opponent && count >= most {
                 continue;
             }
@@ -176,12 +174,12 @@ impl Maze {
             for _ in 0..level.more {
                 let Some(thing) = dice.take(&mut later) else { break };
                 let tile = match thing {
-                    Thing::Opponent(_) if count >= most => continue,
-                    Thing::Opponent(_) => dice.take(&mut tiles),
+                    Thing::Opponent(..) if count >= most => continue,
+                    Thing::Opponent(..) => dice.take(&mut tiles),
                     _ => dice.take(&mut free).map(middle),
                 };
                 let Some(tile) = tile else { continue };
-                count += usize::from(matches!(thing, Thing::Opponent(_)));
+                count += usize::from(matches!(thing, Thing::Opponent(..)));
                 self.things.push(Placed { tile, thing, after });
             }
             match level.wave {

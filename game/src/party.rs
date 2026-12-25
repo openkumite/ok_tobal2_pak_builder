@@ -342,6 +342,11 @@ impl Party {
         Ok(())
     }
     fn explore(&mut self, root: &Path, pads: [Pad; 4], buttons: [u16; 4]) -> Result<()> {
+        // (each hero has the same floor)
+        if self.heroes.iter().any(Menu::walking) {
+            let places: Vec<_> = self.heroes.iter().filter_map(|m| m.progress.quest.as_ref()).map(|q| q.pos).collect();
+            self.heroes.iter_mut().for_each(|m| m.prowl(&places));
+        }
         for i in 0..self.count {
             let m = &mut self.heroes[i];
             let was = m.progress.quest.as_ref().context("Missing hero")?;
@@ -430,6 +435,10 @@ impl Party {
         if self.tick.is_multiple_of(60) {
             for m in &self.heroes {
                 hash = hash.rotate_left(7) ^ fingerprint(&serde_json::to_vec(&m.progress)?);
+            }
+            let field = self.heroes.first().and_then(|m| m.adventure.field.as_ref());
+            for v in field.iter().flat_map(|f| &f.sites).flat_map(|s| s.at) {
+                hash = hash.rotate_left(7) ^ v as u32;
             }
             for p in self.picks {
                 hash = hash.rotate_left(7) ^ p.slot as u32 ^ u32::from(p.alternate) << 16;
