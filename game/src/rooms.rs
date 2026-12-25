@@ -1,8 +1,12 @@
 //! Native Quest tile rendering in local motion coordinates.
 use super::super::raster::H;
 use super::*;
+use crate::rules::fight::missile::Missiles;
 use crate::rules::quest::{field as quest_field, ground as quest_ground};
-use ok_tobal2_converter::quest::{self, Scene, TILE};
+use ok_tobal2_converter::{
+    items,
+    quest::{self, Scene, TILE},
+};
 use std::sync::Arc;
 
 /// A floor or a wall of a tile.
@@ -21,6 +25,8 @@ pub(super) struct Room {
     meshes: Vec<Model>,
     /// Which mesh is a gate.
     gate: Option<usize>,
+    /// The things of Quest by their kind.
+    things: Vec<Model>,
 }
 impl Room {
     pub(super) fn load(root: &Path, field: &quest_field::Field) -> Result<Self> {
@@ -64,7 +70,25 @@ impl Room {
             }
         }
         let gate = quest_ground::gate(&scene).and_then(|i| lists[1].clone().nth(i));
-        Ok(Self { id, cells: field.cells.clone(), pieces, meshes, gate })
+        let path = root.join(items::FILE);
+        let things = if kumite_fs::exists(&path) { items::read(&kumite_fs::read(&path)?)? } else { Vec::new() };
+        let things = things.iter().map(|m| Model::thing(m, mem.clone())).collect();
+        Ok(Self { id, cells: field.cells.clone(), pieces, meshes, gate, things })
+    }
+    /// Draws what flies and lies in a fight, and what the fighters are about to throw.
+    fn missiles<'a>(&mut self, out: &mut Frame, hud: &Vram, all: &Missiles, players: impl Iterator<Item = &'a Fighter>, light: &ActorLight, project: impl Fn(Vec3) -> Vec3) {
+        let held = players.filter_map(Fighter::carried).map(|(at, t)| (at, Some(t)));
+        for (at, thing) in all.all().map(|p| (p.pos, p.thing)).chain(held) {
+            let Some(mesh) = thing.and_then(|t| self.things.get_mut(usize::from(t.kind))) else {
+                let pt = project(at);
+                out.spark(hud, raster::SPARK, [pt.x as i32 - 20, pt.y as i32 - 20], 40, [95, 160, 255], pt.z);
+                continue;
+            };
+            for (dst, &(_, p)) in mesh.projected.iter_mut().zip(&mesh.vertices) {
+                *dst = project(at + p);
+            }
+            mesh.draw(out, Some(light), false);
+        }
     }
     pub(super) fn draw(&mut self, out: &mut Frame, cam: &View, gates: &quest_ground::Gates) {
         out.fill(0, H, [0; 3]);
@@ -187,9 +211,8 @@ impl MatchScene {
         for (body, p) in self.bodies.iter_mut().zip(&f.players) {
             body.draw_pose(out, p, &self.stage.lights, project);
         }
-        for spell in f.projectiles.iter().flatten() {
-            let pt = project(spell.pos);
-            out.spark(&self.hud, raster::SPARK, [pt.x as i32 - 20, pt.y as i32 - 20], 40, if spell.stone { [210, 80, 255] } else { [95, 160, 255] }, pt.z);
+        if let Some(room) = &mut self.room {
+            room.missiles(out, &self.hud, &f.missiles, f.players.iter(), &ActorLight::still(&self.stage.lights), project);
         }
         hud::bursts(out, &self.hud, &f.bursts, 1., project);
         hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
@@ -638,9 +661,14 @@ impl MatchScene {
                 small(out, tag.x as usize - 8, tag.y as usize, &name, [GOLD, BLUE, [210, 250, 100], [255, 130, 200], WHITE][i]);
             }
         }
-        for p in g.missiles.iter().flatten() {
-            let pt = project(p.pos);
-            out.spark(&self.hud, raster::SPARK, [pt.x as i32 - 20, pt.y as i32 - 20], 40, if p.stone { [210, 80, 255] } else { [95, 160, 255] }, pt.z);
+        match &mut self.room {
+            Some(room) if !heroes.is_empty() => room.missiles(out, &self.hud, &g.missiles, g.players.iter(), &ActorLight::still(&self.stage.lights), project),
+            _ => {
+                for p in g.missiles.all() {
+                    let pt = project(p.pos);
+                    out.spark(&self.hud, raster::SPARK, [pt.x as i32 - 20, pt.y as i32 - 20], 40, [95, 160, 255], pt.z);
+                }
+            }
         }
         hud::bursts(out, &self.hud, &g.bursts, if heroes.is_empty() { ACTOR } else { 1. }, project);
         Ok(&out.pixels)

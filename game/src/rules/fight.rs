@@ -18,6 +18,7 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use glam::{Vec2, Vec3};
 use mind::{Brain, Mind};
+use missile::{Missiles, Projectile, Thing, THROW};
 use ok_pak_common::input::Pad;
 use ok_tobal2_converter::rules::Enemy;
 use ok_tobal2_converter::{
@@ -46,6 +47,7 @@ use ok_tobal2_converter::{
 pub mod group;
 pub mod guest;
 pub mod mind;
+pub mod missile;
 mod pair;
 
 pub fn catalog(root: &Path) -> Result<Vec<Character>> {
@@ -68,6 +70,8 @@ impl Pick {
 pub const DEFAULT_MATCH: [Pick; 2] = [Pick::first(0), Pick::first(1)];
 const START: [Vec2; 2] = [Vec2::new(-1024., 0.), Vec2::new(1024., 0.)];
 /// Percent of the damage after so many hits in a row (0x800c9b5c).
+/// The sound of dynamite.
+const BLAST: u16 = 70;
 const IN_A_ROW: [i32; 9] = [100, 85, 70, 50, 50, 50, 50, 50, 50];
 /// What the ground takes of a push per tick: from one who stands, one who lies, and one who lies near the edge
 /// (0x80034208: 677 / 64 times 0.75, 0.191 and 0.32).
@@ -475,6 +479,9 @@ impl Library {
         for key in [4, 6, 7, 58, 61, 264, 265, pair::STAGGER.0].into_iter().chain(STEPS.ids()).chain(STOP) {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?);
         }
+        if shared.ids().contains(&THROW) {
+            clips.insert(THROW, Motion::read(shared, THROW, skeleton, disc)?.harmless());
+        }
         Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grabs, holds, wrestling, charges, steps, brain: None, frame: Frame::default() })
     }
 }
@@ -547,6 +554,8 @@ pub struct Fighter {
     queued: Option<(u16, usize)>,
     stats: Stats,
     /// What it let hear in this tick.
+    /// What it is about to throw.
+    holds: Option<Thing>,
     pub heard: Vec<Heard>,
     library: std::sync::Arc<Library>,
     mind: Mind,
@@ -604,6 +613,7 @@ impl Fighter {
             queued: None,
             stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
             heard: Vec::new(),
+            holds: None,
             library: lib.into(),
             mind: Mind::default(),
         }
@@ -1056,48 +1066,6 @@ impl Fighter {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Projectile {
-    pub pos: Vec3,
-    velocity: Vec3,
-    damage: i32,
-    life: u8,
-    pub stone: bool,
-    /// Thrown by a hero of Quest: levels do not count.
-    thrown: bool,
-}
-impl Projectile {
-    fn cast(caster: &Fighter, damage: i32) -> Self {
-        let dir = Vec3::new(caster.face.x, 0., caster.face.y);
-        let pos = caster.target(0) + dir * 300.;
-        Self { pos, velocity: dir * 128., damage, life: 92, stone: false, thrown: false }
-    }
-    fn hurl(hero: &Fighter, foe: &Fighter, damage: i32) -> Self {
-        let mut thing = Self { stone: damage == 0, thrown: true, ..Self::cast(hero, damage) };
-        thing.velocity = (foe.target(0) - thing.pos).normalize_or_zero() * 128.;
-        thing
-    }
-    /// A stone catches one who is weak. It does nothing to others, and no guard helps against it.
-    fn catch(&self, hit: Option<Touch>, foe: &Fighter, rival: Option<&Enemy>) -> Option<Touch> {
-        let hit = hit?;
-        match self.stone {
-            true => (foe.hp <= Progress::weak(rival)).then_some(Touch { damage: foe.hp, guarded: false, ..hit }),
-            false => Some(hit),
-        }
-    }
-    fn step(&mut self, opponent: &Fighter) -> Option<Touch> {
-        self.pos += self.velocity;
-        self.life = self.life.saturating_sub(1);
-        let center = opponent.target(0);
-        let gap = self.pos - center;
-        if !opponent.safe() && gap.y.abs() < 720. && gap.x * gap.x + gap.z * gap.z < 390. * 390. {
-            self.life = 0;
-            return Some(Touch { damage: self.damage, point: self.pos, guarded: opponent.state == State::Guard, part: 0 });
-        }
-        None
-    }
-}
-
 /// The part of the body a strike is made with, as the levels of Quest count them.
 fn limb(actor: &Fighter, point: Vec3) -> usize {
     [(4, 2), (5, 3), (1, 4), (2, 5)].into_iter().min_by(|a, b| actor.target(a.0).distance_squared(point).total_cmp(&actor.target(b.0).distance_squared(point))).map_or(2, |a| a.1)
@@ -1132,7 +1100,7 @@ impl Duel<'_> {
 }
 
 pub struct Fight {
-    pub projectiles: [Option<Projectile>; 2],
+    pub missiles: Missiles,
     pub players: [Fighter; 2],
     pub ticks: u32,
     /// Zero disables timeout.
@@ -1232,7 +1200,7 @@ impl Fight {
     fn new(players: [Fighter; 2]) -> Self {
         Self {
             players,
-            projectiles: [None; 2],
+            missiles: Missiles::new(2),
             ticks: 0,
             limit: 3600,
             training: false,
@@ -1282,12 +1250,8 @@ impl Fight {
         }
     }
     /// Throw a stone, or something that hurts.
-    pub fn hurl(&mut self, damage: i32) -> bool {
-        if self.ended > 0 || self.players[0].state != State::Idle || self.projectiles[0].is_some() {
-            return false;
-        }
-        self.projectiles[0] = Some(Projectile::hurl(&self.players[0], &self.players[1], damage));
-        true
+    pub fn hurl(&mut self, thing: Thing) -> bool {
+        self.ended == 0 && self.missiles.free(0) && self.players[0].hurl(thing)
     }
     pub fn step(&mut self, mut pads: [Pad; 2]) {
         Burst::go_on(&mut self.bursts);
@@ -1295,6 +1259,7 @@ impl Fight {
         self.bursts.extend(self.players.iter().filter_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
             self.ended = self.ended.saturating_add(1);
+            self.missiles.settle();
             let pos = self.players.each_ref().map(|p| p.pos);
             for (i, p) in self.players.iter_mut().enumerate() {
                 p.advance(Pad::default(), pos[1 - i]);
@@ -1342,31 +1307,21 @@ impl Fight {
         }
         let mut melee = contacts.map(|h| h.is_some());
         let mut thrown = false;
-        for (i, missile) in self.projectiles.iter_mut().enumerate() {
-            let actor = &self.players[i];
-            if actor.state == State::Strike
-                && !actor.connected
-                && missile.is_none()
-                && let Some((at, damage)) = actor.library.clips[&actor.id].cast
-                && actor.frame == at
-            {
-                *missile = Some(Projectile::cast(actor, damage));
+        self.missiles.settle();
+        for i in 0..2 {
+            self.missiles.release(i, &mut self.players[i]);
+            let foe = &self.players[1 - i];
+            let Some(strike) = self.missiles.fly(i, foe, self.rival) else { continue };
+            if strike.catches() {
+                self.capture_hp = Some(foe.hp);
             }
-            if let Some(p) = missile {
-                let hit = p.step(&self.players[1 - i]);
-                let hit = p.catch(hit, &self.players[1 - i], self.rival);
-                thrown |= p.thrown && hit.is_some();
-                if p.stone && hit.is_some() {
-                    self.capture_hp = Some(self.players[1 - i].hp);
-                }
-                if hit.is_some() {
-                    melee[i] = false;
-                }
-                contacts[i] = hit.or(contacts[i]);
-                if p.life == 0 {
-                    *missile = None;
-                }
+            if strike.thing.is_some_and(|t| t.blast) {
+                self.bursts.push(Burst::new(burst::Kind::Blast, strike.touch.point, self.ticks));
+                self.players[i].say(Noise::Effect(BLAST));
             }
+            thrown |= strike.thing.is_some();
+            melee[i] = false;
+            contacts[i] = Some(strike.touch);
         }
         if let (Some(stats), Some(touch)) = (&self.quest, &mut contacts[0]) {
             touch.guarded &= stats.status.unblocked == 0;

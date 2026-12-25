@@ -91,8 +91,8 @@ impl Round {
                     input[0].buttons = 0;
                     if !self.held
                         && let Some(q) = m.progress.quest.as_mut()
-                        && let Some(damage) = q.missile()
-                        && f.hurl(damage)
+                        && let Some(thing) = q.missile()
+                        && f.hurl(thing)
                     {
                         q.throw();
                         m.dirty = true;
@@ -186,6 +186,7 @@ impl Round {
 /// One tick of a fight. The walls of a Quest room push fighters too (0x8009e898).
 fn advance(f: &mut Fight, m: &Menu, input: [Pad; 2]) {
     let before = f.players.each_ref().map(|p| p.pos);
+    let flown: Vec<_> = f.missiles.all().map(|p| p.pos).collect();
     f.step(input);
     let Some(field) = m.adventure.field.as_ref().filter(|_| m.mode == Mode::Quest) else { return };
     let origin = glam::Vec2::from_array(m.adventure.anchor.map(|v| v as f32));
@@ -198,6 +199,16 @@ fn advance(f: &mut Fight, m: &Menu, input: [Pad; 2]) {
         };
         let pos = actor.pos;
         actor.pos = [pos, glam::Vec2::new(pos.x, old.y), glam::Vec2::new(old.x, pos.y)].into_iter().find_map(free).unwrap_or(old);
+    }
+    // (a missile that is new or has changed its list is at most a step from a place in the room)
+    if flown.len() == f.missiles.all().count() {
+        for (p, old) in f.missiles.all_mut().zip(flown) {
+            let open = |x: f32, z: f32| field.valid([origin.x + x, origin.y + z].map(|v| v.round() as i32));
+            if !open(p.pos.x, p.pos.z) && open(old.x, old.z) {
+                let blocked = [!open(p.pos.x, old.z), !open(old.x, p.pos.z)];
+                p.bounce(old, if blocked == [false; 2] { [true; 2] } else { blocked });
+            }
+        }
     }
 }
 

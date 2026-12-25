@@ -8,7 +8,7 @@ use ok_tobal2_converter::{
     blocks::parts,
     font::{self, Fonts},
     geometry::{Dimensions, Geometry},
-    texture,
+    items, texture,
     vram::Vram,
 };
 use std::path::Path;
@@ -44,7 +44,11 @@ pub struct ActorLight<'a> {
     stage: &'a Lights,
     local: [Mat3; 65],
 }
-impl ActorLight<'_> {
+impl<'a> ActorLight<'a> {
+    /// Of something that does not turn.
+    fn still(stage: &'a Lights) -> Self {
+        Self { stage, local: [stage.directions; 65] }
+    }
     fn shade(&self, joint: usize, normal: Vec3) -> Vec3 {
         let intensity = (self.local[joint] * (normal / 4096.)).max(Vec3::ZERO);
         self.stage.ambient + self.stage.colors * intensity
@@ -97,6 +101,16 @@ impl Model {
             })
             .collect();
         Self { vertices, faces, mem: mem.into(), projected }
+    }
+    /// A thing of Quest, about its middle.
+    pub(super) fn thing(m: &items::Model, mem: std::sync::Arc<Vram>) -> Self {
+        let point = |p: [i16; 3]| Vec3::from_array(p.map(f32::from));
+        let vertices: Vec<_> = m.vertices.iter().map(|&p| (0, point(p))).collect();
+        let side = |s: &items::Side| Polygon {
+            corners: s.corners.iter().map(|&(i, c)| Corner { index: i.into(), uv: Vec2::ZERO, color: Vec3::from_array(c.map(f32::from)), normal: s.normal.map(point) }).collect(),
+            page: None,
+        };
+        Self { projected: vec![Vec3::ZERO; vertices.len()], faces: m.sides.iter().map(side).collect(), vertices, mem }
     }
     fn place(&mut self, joints: &[Affine3A; 65], project: impl Fn(Vec3) -> Vec3) {
         for (dst, &(bone, local)) in self.projected.iter_mut().zip(&self.vertices) {
@@ -361,9 +375,9 @@ impl MatchScene {
             body.draw(out, &cam, p, &self.stage.lights);
         }
         self.stage.ground(out, &cam);
-        for spell in f.projectiles.iter().flatten() {
+        for spell in f.missiles.all() {
             let pos = cam.actor(spell.pos);
-            out.spark(&self.hud, raster::SPARK, [pos.x as i32 - 22, pos.y as i32 - 22], 44, if spell.stone { [210, 80, 255] } else { [95, 160, 255] }, pos.z);
+            out.spark(&self.hud, raster::SPARK, [pos.x as i32 - 22, pos.y as i32 - 22], 44, [95, 160, 255], pos.z);
         }
         super::hud::bursts(out, &self.hud, &f.bursts, ACTOR, |p| cam.actor(p));
         if !f.training {

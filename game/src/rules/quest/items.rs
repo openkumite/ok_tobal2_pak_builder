@@ -1,4 +1,5 @@
 //! Items, status and levels of a Quest hero, with the tables of the disc.
+use crate::rules::fight::missile::Thing;
 use ok_tobal2_converter::rules::{Enemy, Item as Row, Rules, Use, COLORS, FILE};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{path::Path, sync::OnceLock};
@@ -467,10 +468,14 @@ impl Pack {
         self.bag.iter().filter(|i| i.id() == Item::STONE).map(|i| i.plus().max(1) as usize).sum()
     }
     /// What is thrown next beside stones: its name, how many there are and their damage.
-    pub fn ready(&self) -> Option<(&'static str, usize, i32)> {
+    pub fn ready(&self) -> Option<(&'static str, usize, Thing)> {
         let row = Item::new(self.hand).row()?;
         let n = self.bag.iter().filter(|i| i.id() == self.hand).count();
-        (n > 0).then_some((&row.name, n, row.amount.into()))
+        let thing = Thing { kind: row.kind, damage: row.damage.into(), blast: row.action == Use::Dynamite };
+        (n > 0).then_some((&row.name, n, thing))
+    }
+    pub fn stone() -> Thing {
+        Thing { kind: Item::new(Item::STONE).row().map_or(0, |r| r.kind), damage: 0, blast: false }
     }
     pub fn hurl(&mut self) {
         if let Some(i) = self.bag.iter().position(|i| i.id() == self.hand) {
@@ -973,7 +978,7 @@ mod tests {
         p.bag = vec![Item::new(Item::BONE), Item::with(Item::STONE, 1)];
         assert_eq!(p.ready(), None);
         p.use_item(0, &mut hp, None);
-        assert_eq!(p.ready(), Some(("Sm Bone", 1, 30)));
+        assert_eq!(p.ready(), Some(("Sm Bone", 1, Thing { kind: 42, damage: 30, blast: false })));
         p.hurl();
         assert_eq!((p.ready(), p.stones()), (None, 1));
         Ok(())
