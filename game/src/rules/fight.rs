@@ -1303,7 +1303,7 @@ impl Fight {
         Ok(Self { reactions, ..Self::new(players) })
     }
     /// All who fight each other, each with the clips the others call.
-    fn fighters(root: &Path, picks: &[Pick]) -> Result<(Vec<Fighter>, Option<Reactions>)> {
+    pub fn fighters(root: &Path, picks: &[Pick]) -> Result<(Vec<Fighter>, Option<Reactions>)> {
         let entries = catalog(root)?;
         let tables = kumite_fs::read(&root.join("parts/actions.bin"))?;
         let shared_dir = kumite_fs::read(&root.join("parts/0004_001.bin"))?;

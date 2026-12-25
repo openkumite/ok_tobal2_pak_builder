@@ -647,6 +647,24 @@ impl Quest {
             }
         }
     }
+    /// Walk a few steps to where nobody is, if the room has such a place.
+    pub fn step_aside(&mut self, field: &Field, taken: &[Point]) {
+        let (pos, height, face, drop) = (self.pos, self.height, self.face, std::mem::take(&mut self.drop));
+        let away = |at: Point| taken.iter().map(|t| distance(at, *t)).min().unwrap_or(i64::MAX);
+        let mut best = (away(pos), pos, height);
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            (self.pos, self.height, self.fell) = (pos, height, false);
+            for _ in 0..5 {
+                self.walk(field, dx, dz);
+            }
+            if !self.fell && away(self.pos) > best.0 {
+                best = (away(self.pos), self.pos, self.height);
+            }
+        }
+        (self.pos, self.height) = (best.1, best.2);
+        (self.face, self.drop, self.fell) = (face, drop, false);
+        (self.moving, self.pushes) = (false, [0; 2]);
+    }
     pub fn visit(&mut self, p: Place) {
         // (back in Tagaro one stands before the door)
         let door = self.place.doorstep().filter(|_| p == Place::Town);
