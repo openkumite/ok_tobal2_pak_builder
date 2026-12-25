@@ -47,6 +47,7 @@ use ok_tobal2_converter::{
 };
 pub mod after;
 pub mod camera;
+mod daze;
 pub mod group;
 pub mod guest;
 pub mod mind;
@@ -307,6 +308,8 @@ struct Touch {
     part: usize,
     /// Something thrown, neither a strike nor a spell.
     thrown: bool,
+    /// All spheres a strike touches, a bit for each.
+    spheres: u32,
 }
 /// Of the disc's spheres, as 0x800c9c50 and 0x800c9b7c have it.
 fn part(sphere: usize) -> usize {
@@ -338,6 +341,7 @@ struct Blow {
     juggled: bool,
     /// The fall, if it is the last one.
     fall: [usize; 2],
+    knock: daze::Knock,
 }
 
 #[derive(Clone)]
@@ -351,6 +355,8 @@ struct Motion {
     startup: usize,
     damage: i32,
     height: u8,
+    /// How strong a blow to the head it is.
+    strength: u8,
     /// Which sound a contact makes.
     kind: u8,
     /// The spheres it hits with.
@@ -413,6 +419,7 @@ impl Motion {
                 _ => None,
             })
         });
+        let strength = disc.sounds.and_then(|t| t.lines(script).find_map(|line| if let [0x2c, n, ..] = *line { Some(n) } else { None })).unwrap_or(0);
         let arc = Arc::read(script);
         let height = |p: &Pose| p.points[0].y;
         let ground = height(&frames[0]) * 0.35;
@@ -431,6 +438,7 @@ impl Motion {
             frames,
             links: play.links()?,
             height: level,
+            strength,
             damage,
             kind,
             strikes: disc.bodies.strike(kind),
@@ -475,6 +483,8 @@ struct Library {
     charges: [u16; 3],
     /// The move of its own that a fighter has beside these (0x8003a240).
     special: Option<u16>,
+    /// How it stands when it is dazed.
+    sway: u16,
     steps: Steps,
     brain: Option<Brain>,
     frame: Frame,
@@ -561,6 +571,8 @@ impl Library {
         pending.extend(charges.iter().filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
         let special = Some(entry(SPECIAL)).filter(|id| *id != 0 && known(id));
         pending.extend(special);
+        let sway = entry(daze::SWAY);
+        pending.extend(Self::swaying(sway).filter(known));
         while let Some(key) = pending.pop() {
             if clips.contains_key(&key) {
                 continue;
@@ -591,7 +603,7 @@ impl Library {
         for id in Deed::ALL.map(Deed::clip).into_iter().chain([field::PULL, field::PUSH]).filter(|id| shared.ids().contains(id)) {
             clips.insert(id, Motion::read(shared, id, skeleton, disc)?.harmless().into());
         }
-        Ok(Self { idle, attacks: rows, directional, clips, guests: Vec::new(), falls, rises, grabs, holds, wrestling, charges, special, steps, brain: None, frame: Frame::default() })
+        Ok(Self { idle, attacks: rows, directional, clips, guests: Vec::new(), falls, rises, grabs, holds, wrestling, charges, special, sway, steps, brain: None, frame: Frame::default() })
     }
 }
 
@@ -691,6 +703,7 @@ pub struct Fighter {
     middle: Vec3,
     pub heard: Vec<Heard>,
     library: std::sync::Arc<Library>,
+    daze: daze::Daze,
     mind: Mind,
 }
 /// The hero of a Quest faces an opponent who is as near as this (0x80037a7c).
@@ -764,6 +777,7 @@ impl Fighter {
             cast: false,
             middle: Vec3::ZERO,
             library,
+            daze: daze::Daze::default(),
             mind: Mind::default(),
         }
     }
@@ -1152,6 +1166,7 @@ impl Fighter {
         let press = p.buttons & !self.prev;
         self.prev = p.buttons;
         self.tap = press;
+        self.suffer(p);
         if self.state == State::Paired {
             return;
         }
@@ -1208,7 +1223,8 @@ impl Fighter {
             self.stun -= 1;
         }
         let lands = self.library.clips[&self.id].lands;
-        if self.state == State::Hit && self.stun == 0 && (last || lands.is_none()) {
+        let sways = self.state == State::Hit && self.dazed() && self.sway(last || self.pose.phase == Phase::Complete);
+        if self.state == State::Hit && !sways && self.stun == 0 && (last || lands.is_none()) {
             self.taken = 0;
             match lands.map(|(_, face)| self.library.rises[usize::from(face)]).filter(|id| self.library.clips.contains_key(id)) {
                 Some(id) => self.begin(id, State::Rise),
@@ -1356,6 +1372,7 @@ impl Fighter {
             up: f32::from(if juggled { impact.juggle.up } else { impact.up[usize::from(counter)] }) / 100.,
             juggled,
             fall: [impact.side(), hit.part],
+            knock: if melee { daze::Knock::new(hit.spheres, motion.strength, counter, motion.height, self.face.dot(enemy.front()) > 0.707) } else { daze::Knock::default() },
         }
     }
     /// Is its strike over?
@@ -1397,6 +1414,7 @@ impl Fighter {
             return 0;
         }
         self.hp = (self.hp - damage).max(0);
+        self.daze.take(b.knock, if falls { damage } else { raw }, falls, b.juggled || self.fallen().is_some());
         self.taken = self.taken.saturating_add(1);
         self.up = b.up;
         let fall = (last && !b.juggled).then_some(self.library.falls[b.fall[0]][b.fall[1]]);
@@ -1406,11 +1424,12 @@ impl Fighter {
         let clip = &self.library.clips[&id];
         let height = |p: &Pose| p.points[0].y;
         let extra = if b.counter { (4 + raw / 10).min(15) } else { 0 };
+        let floors = if falls { self.daze.floors(raw) } else { 0 };
         self.stun = if clip.lands.is_none() && clip.frames.iter().any(|p| height(p) < 0.5 * height(&clip.frames[0])) {
             // (one who sinks to its knees gets up first)
             clip.frames.len().min(255) as u8
         } else if b.drops {
-            (if b.spell { raw } else { raw * 2 / 3 }).clamp(1, 192) as u8
+            (if b.spell { raw } else { floors }).clamp(1, 192) as u8
         } else {
             (raw * 3 / 8 + b.left / 4 + 8 + extra).clamp(0, 192) as u8
         };
@@ -1437,8 +1456,10 @@ impl Fighter {
         if clip.damage == 0 || clip.grab || (clip.height == 0 && guards && enemy.low) {
             return None;
         }
-        let (sphere, point) = self.strikes().into_iter().find_map(|(from, to, r)| body::meet(from, to, r, &enemy.volumes))?;
-        Some(Touch { damage: clip.damage, point, guarded: guards && (enemy.low == (clip.height == 2)), part: part(sphere), thrown: false })
+        let strikes = self.strikes();
+        let (sphere, point) = strikes.iter().find_map(|&(from, to, r)| body::meet(from, to, r, &enemy.volumes))?;
+        let spheres = strikes.iter().fold(0, |all, &(from, to, r)| all | body::touched(from, to, r, &enemy.volumes));
+        Some(Touch { damage: clip.damage, point, guarded: guards && (enemy.low == (clip.height == 2)), part: part(sphere), thrown: false, spheres })
     }
 }
 
@@ -1981,6 +2002,7 @@ mod tests {
                         startup: 0,
                         damage: 12,
                         height: 0,
+                        strength: 0,
                         kind: 1,
                         strikes: 0x88000,
                         thin: None,
@@ -2008,6 +2030,7 @@ mod tests {
                     wrestling: BTreeMap::new(),
                     charges: [0; 3],
                     special: None,
+                    sway: 0,
                     steps: STEPS,
                     brain: None,
                     frame: Frame::default(),
@@ -2102,7 +2125,7 @@ mod tests {
         Ok(())
     }
     fn touch(damage: i32, guarded: bool) -> Touch {
-        Touch { damage, point: Vec3::ZERO, guarded, part: 0, thrown: false }
+        Touch { damage, point: Vec3::ZERO, guarded, part: 0, thrown: false, spheres: 0 }
     }
     #[test]
     fn hits_in_a_row_do_less_and_a_blocked_one_holds_the_guard() -> Result<()> {

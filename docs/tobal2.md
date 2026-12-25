@@ -126,6 +126,10 @@ the touch pad, are the fighter's spell. Every one of the ten has one. Tap a
 direction once or twice and press an attack for a directional move. The single tap window lasts ten ticks
 including the initial press. Some attacks accept a follow-up during the move.
 
+Hard blows to the head, or many of them, leave a fighter dizzy: it sways for two seconds or more and cannot guard.
+Hammering any keys but the guard shortens that. Low blows to the same leg make it limp in the same way. Who hops
+back all the time stumbles, with the word `BACK` below the name, and a blow right after a few hops makes one dizzy.
+
 A spell is made of the caster's own health: 20 points, and one more each tick
 while an attack button is held. It never takes the last point, and one who has
 only that casts nothing. Each point does three of damage before the usual
