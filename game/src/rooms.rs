@@ -25,6 +25,8 @@ pub(super) struct Room {
     meshes: Vec<Model>,
     /// Which mesh is a gate.
     gate: Option<usize>,
+    /// And which are a swinging door, near and far.
+    door: Option<[usize; 2]>,
     /// The things of Quest by their kind.
     things: Vec<Model>,
 }
@@ -73,7 +75,8 @@ impl Room {
         let path = root.join(items::FILE);
         let things = if kumite_fs::exists(&path) { items::read(&kumite_fs::read(&path)?)? } else { Vec::new() };
         let things = things.iter().map(|m| Model::thing(m, mem.clone())).collect();
-        Ok(Self { id, cells: field.cells.clone(), pieces, meshes, gate, things })
+        let door = scene.door().map(|d| d.map(|i| lists[0].start + i)).filter(|d| d.iter().all(|i| lists[0].contains(i)));
+        Ok(Self { id, cells: field.cells.clone(), pieces, meshes, gate, door, things })
     }
     /// Draws what lies on the floor.
     fn litter(&mut self, out: &mut Frame, q: &Quest, field: &quest_field::Field, stage: &Lights, view: &View) {
@@ -98,7 +101,8 @@ impl Room {
             }
         }
     }
-    pub(super) fn draw(&mut self, out: &mut Frame, cam: &View, gates: &quest_ground::Gates) {
+    pub(super) fn draw(&mut self, out: &mut Frame, cam: &View, field: &quest_field::Field) {
+        let gates = field.gates();
         out.fill(0, H, [0; 3]);
         out.clear_depth();
         let eye = cam.eye();
@@ -116,6 +120,17 @@ impl Room {
             let depth = cam.project(world(base)).z / TILE as f32;
             let detail = if depth < 2. { 2 } else { usize::from(depth < 4.) };
             place(&mut self.meshes[piece.meshes[detail]], out, cam, base, piece.turn, Vec3::ZERO);
+        }
+        if let Some(door) = self.door {
+            for swing in &field.swings {
+                let base = raised(swing.at, swing.height as f32);
+                let mesh = &mut self.meshes[door[usize::from(cam.project(base).z > 4. * TILE as f32)]];
+                let (sin, cos) = (swing.angle() as f32 * std::f32::consts::TAU / 4096.).sin_cos();
+                for (dst, &(_, p)) in mesh.projected.iter_mut().zip(&mesh.vertices) {
+                    *dst = cam.project(base + Vec3::new(p.x * cos - p.z * sin, p.y, p.x * sin + p.z * cos));
+                }
+                mesh.draw(out, None, false);
+            }
         }
         if let Some(mesh) = self.gate.filter(|_| gates.height < quest_ground::Gates::UP) {
             for &(tile, turn) in &gates.at {
@@ -211,7 +226,7 @@ impl MatchScene {
         let view = View { center: mid + cam.center, right: cam.right, distance: (cam.distance * 6.5).max(tall * 2.55), pitch: 0.54, lift: ground + tall * 0.47 };
         let out = &mut self.frame;
         if let (Some(room), Some(field)) = (&mut self.room, &m.adventure.field) {
-            room.draw(out, &view, field.gates());
+            room.draw(out, &view, field);
             hud::lights(out, &self.hud, &field.lights, f.ticks, |at, v| view.project(raised(at, 0.) + v));
         }
         out.clear_depth();
@@ -271,7 +286,7 @@ impl MatchScene {
                     _ => 640.,
                 },
         };
-        room.draw(out, &view, field.gates());
+        room.draw(out, &view, field);
         hud::lights(out, &self.hud, &field.lights, tick, |at, v| view.project(raised(at, 0.) + v));
         let side = out.margin() as f32;
         let bodies = &mut self.bodies;
@@ -652,7 +667,7 @@ impl MatchScene {
         if heroes.is_empty() {
             self.stage.sky.draw(out, cam.right.to_angle());
         } else if let (Some(room), Some(field)) = (&mut self.room, heroes.first().and_then(|m| m.adventure.field.as_ref())) {
-            room.draw(out, &view, field.gates());
+            room.draw(out, &view, field);
             hud::lights(out, &self.hud, &field.lights, tick, |at, v| view.project(raised(at, 0.) + v));
         } else {
             out.fill(0, H, [0; 3]);

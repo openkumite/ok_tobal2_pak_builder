@@ -46,6 +46,8 @@ pub struct Adventure {
     pub lines: Vec<String>,
     pub line: usize,
     dialogue: Vec<u8>,
+    /// The door that swings open, where it leads to, and what to say then.
+    opening: Option<(usize, Way, &'static str)>,
 }
 // Preserve explicit line breaks in the converted messages and wrap long
 // lines before pagination. The English prologue uses five rows per page.
@@ -69,6 +71,14 @@ impl Adventure {
         let dialogue = kumite_fs::read(&root.join("raw/1095.bin")).unwrap_or_default();
         let available = !dialogue.is_empty() && kumite_fs::exists(&root.join("raw/1049.bin"));
         Self { root: root.to_owned(), available, dialogue, ..Default::default() }
+    }
+    /// The door that another hero of the party opens.
+    pub fn see_doors(&mut self, other: &Self) {
+        if let (Some((door, ..)), Some(from), Some(field)) = (other.opening, &other.field, &mut self.field)
+            && let (Some(from), Some(swing)) = (from.swings.get(door), field.swings.get_mut(door))
+        {
+            *swing = *from;
+        }
     }
     pub fn panel(&mut self, panel: Panel) {
         self.panel = panel;
@@ -114,6 +124,7 @@ impl Menu {
             a.field = None;
             return Action::None;
         }
+        a.opening = None;
         let old = a.field.take();
         let Ok(mut field) = Field::load(&a.root, q) else {
             a.available = false;
@@ -189,6 +200,11 @@ impl Menu {
             self.home();
             return Action::None;
         }
+        // (the hero waits for the door)
+        if let Some((door, way, said)) = a.opening {
+            q.moving = false;
+            return if field.swings.get(door).is_none_or(|s| s.passes()) { self.arrive(way, said) } else { Action::None };
+        }
         let rest = a.panel == Panel::Rest;
         let walk = a.panel == Panel::Walk;
         q.moving = false;
@@ -227,6 +243,15 @@ impl Menu {
         }
         Action::None
     }
+    fn arrive(&mut self, way: Way, said: &str) -> Action {
+        let Some(q) = &mut self.progress.quest else { return Action::None };
+        q.travel(way);
+        let next = self.explore();
+        if !said.is_empty() {
+            self.adventure.note(said);
+        }
+        next
+    }
     /// Up to a door, which may be shut.
     fn through(&mut self, way: Way) -> Action {
         let a = &mut self.adventure;
@@ -237,12 +262,11 @@ impl Menu {
         a.line = 0;
         match q.gate(&way) {
             Gate::Open(said) => {
-                q.travel(way);
-                let next = self.explore();
-                if !said.is_empty() {
-                    self.adventure.note(said);
+                if let Some(door) = a.field.as_mut().and_then(|f| f.swing(way)) {
+                    a.opening = Some((door, way, said));
+                    return Action::None;
                 }
-                return next;
+                return self.arrive(way, said);
             }
             Gate::Ask(question) => {
                 a.lines = vec![question];
@@ -271,6 +295,9 @@ impl Menu {
             if key == Key::Start {
                 a.timer = 1;
             }
+            return Action::None;
+        }
+        if a.opening.is_some() {
             return Action::None;
         }
         let back = matches!(key, Key::Back | Key::Button(3));
@@ -464,6 +491,23 @@ mod tests {
         assert_eq!((q.pack.gold, q.pack.shop.len()), (40, 1));
         assert!(q.alternate);
         assert_eq!(q.hero, 1);
+        // The door of the shop swings open before the hero goes through.
+        m.progress.quest.as_mut().unwrap().visit(Place::Lobby);
+        m.explore();
+        let field = m.adventure.field.as_ref().unwrap();
+        let (i, _) = field.sites.iter().enumerate().find(|(_, s)| matches!(s.event, Event::Travel(w) if w.place == Place::Town)).context("door")?;
+        let Event::Travel(way) = field.sites[i].event else { unreachable!() };
+        let shut = field.swings[0].angle();
+        m.through(way);
+        let mut waited = 0;
+        while m.progress.quest.as_ref().unwrap().place == Place::Lobby {
+            m.floor_tick();
+            m.field_tick(Default::default());
+            waited += 1;
+            assert!(waited < 60);
+            assert!(m.adventure.field.as_ref().unwrap().swings[0].angle() <= shut || waited > 40);
+        }
+        assert!(waited > 30);
         // The hero starves, and has only what the priest remembers.
         m.progress.quest.as_mut().unwrap().visit(Place::Temple);
         m.explore();
