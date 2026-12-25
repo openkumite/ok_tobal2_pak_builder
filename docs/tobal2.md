@@ -300,7 +300,7 @@ What is our own and may differ from the PS1 game:
   and the damage trail.
 - Quest encounters use the room meshes with provisional camera and bounds.
 
-Packs from before version 1.1 lack the spheres and the sounds. Convert the disc again.
+Packs made with version 0.1.1 or earlier lack the spheres and the sounds. Convert the disc again.
 Options still lacks the original memory card, movie, screen and control menus.
 The reference comparisons below only cover the specified routines.
 

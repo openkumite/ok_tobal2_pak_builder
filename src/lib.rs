@@ -12,7 +12,8 @@ const MUSIC: &str = "music";
 pub const GAME: Game = Game {
     id: "tobal2",
     name: "Tobal 2",
-    version: "1.1",
+    // (the builder's: OpenKumite offers a pak its new logic only when they differ)
+    version: env!("CARGO_PKG_VERSION"),
     data: 1,
     stage: Some("ALPHA"),
     inputs: &[Input {
