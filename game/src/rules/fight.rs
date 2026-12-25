@@ -43,6 +43,7 @@ use ok_tobal2_converter::{
     bodies::{Frame, Neck},
     geometry::Dimensions,
 };
+pub mod camera;
 pub mod group;
 pub mod guest;
 pub mod mind;
@@ -1479,6 +1480,8 @@ impl Duel<'_> {
 }
 
 pub struct Fight {
+    /// The camera.
+    pub eye: camera::Eye,
     pub missiles: Missiles,
     pub players: [Fighter; 2],
     pub ticks: u32,
@@ -1603,6 +1606,7 @@ impl Fight {
     fn new(players: [Fighter; 2]) -> Self {
         Self {
             players,
+            eye: Default::default(),
             missiles: Missiles::new(2),
             ticks: 0,
             limit: 3600,
@@ -1671,7 +1675,14 @@ impl Fight {
         }
         deed.is_some()
     }
-    pub fn step(&mut self, mut pads: [Pad; 2]) {
+    pub fn step(&mut self, pads: [Pad; 2]) {
+        self.go_on(pads);
+        if self.quest.is_none() {
+            let middles = self.players.each_ref().map(|p| rig::skeleton(p, &p.shape.dimensions)[1].translation.into());
+            self.eye.follow(self.players.each_ref().map(|p| p.pos), middles);
+        }
+    }
+    fn go_on(&mut self, mut pads: [Pad; 2]) {
         Burst::go_on(&mut self.bursts);
         self.players.iter_mut().for_each(Fighter::drain);
         self.bursts.extend(self.players.iter().filter_map(|p| p.dust(self.ticks)));

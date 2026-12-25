@@ -700,7 +700,7 @@ impl MatchScene {
         let half = (hi - lo) * 0.5;
         let height = g.players.iter().map(|p| p.target(3).y.max(p.target(0).y)).fold(1750., f32::max);
         let span = ((half.x + 620.) * 2.35 + half.y).max(4100. + half.y).max(height * 2.85);
-        let cam = Camera { center, right: Vec2::X, distance: span * (768. / 4112.) };
+        let cam = Camera { at: Vec3::new(center.x, HEIGHT, center.y + span), right: Vec2::X };
         let offset = heroes.first().filter(|_| !walking).map_or(Vec2::ZERO, |m| coords(m.adventure.anchor));
         // (all in one room, and nearly on one level)
         let ground = heroes.first().map_or(0, |m| match &m.adventure.field {
@@ -709,7 +709,7 @@ impl MatchScene {
         }) as f32;
         let distance = if walking { span.max(7600.).max(half.y * 4.55 + 4700.) } else { span * 1.18 };
         let view = View { center: center + offset, right: Vec2::X, distance, pitch: if walking { 0.87 } else { 0.51 }, lift: ground + 800., reach: distance * 1.6 + 4000. };
-        let project = |p| if heroes.is_empty() { cam.actor(p) } else { view.over(p + world(offset) + Vec3::Y * ground) };
+        let project = |p| if heroes.is_empty() { cam.project(p) } else { view.over(p + world(offset) + Vec3::Y * ground) };
         if heroes.is_empty() {
             self.stage.sky.draw(out, cam.right.to_angle());
         } else if let (Some(room), Some(field)) = (&mut self.room, heroes.first().and_then(|m| m.adventure.field.as_ref())) {
@@ -764,11 +764,11 @@ impl MatchScene {
             Some(room) if !heroes.is_empty() => room.missiles(out, &self.hud, &g.missiles, g.players.iter(), &self.stage.lights, project),
             _ => {
                 for p in g.missiles.seen() {
-                    hud::spell(out, &self.hud, if heroes.is_empty() { ACTOR } else { 1. }, p, project);
+                    hud::spell(out, &self.hud, 1., p, project);
                 }
             }
         }
-        hud::bursts(out, &self.hud, &g.bursts, if heroes.is_empty() { ACTOR } else { 1. }, project);
+        hud::bursts(out, &self.hud, &g.bursts, 1., project);
         Ok(&out.pixels)
     }
 }

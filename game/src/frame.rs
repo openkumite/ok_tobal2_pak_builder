@@ -1,13 +1,17 @@
-//! Native match view. Stage coordinates are one quarter of motion units.
+//! Native match view.
 use super::raster::{self, Frame, Page, Pixel, Vertex};
-use crate::rules::fight::{missile::Missiles, Fight, Fighter, Pick, DEFAULT_MATCH};
+use crate::rules::fight::{
+    camera::{Eye, HEIGHT},
+    missile::Missiles,
+    Fight, Fighter, Pick, DEFAULT_MATCH,
+};
 use crate::rules::rig;
 use anyhow::{ensure, Context, Result};
 use glam::{Affine3A, Mat3, Vec2, Vec3};
 use ok_tobal2_converter::{
     blocks::parts,
     font::{self, Fonts},
-    geometry::{Dimensions, Geometry},
+    geometry::{self, Dimensions, Geometry},
     items, texture,
     vram::Vram,
 };
@@ -198,7 +202,7 @@ impl Body {
         Ok(Self { model: Model::new(g, mem), shadow: Model::new(shadow, Vram::default()), dimensions, hidden: false })
     }
     fn draw(&mut self, out: &mut Frame, camera: &Camera, p: &Fighter, stage: &Lights) {
-        self.draw_pose(out, p, stage, |point| camera.actor(point));
+        self.draw_pose(out, p, stage, |point| camera.project(point));
     }
     pub fn draw_pose(&mut self, out: &mut Frame, p: &Fighter, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
         let joints = rig::solve(p, &self.dimensions);
@@ -216,38 +220,32 @@ impl Body {
     }
 }
 
-/// At the opening shot the actor plane is 4112 motion units away.
-const ACTOR: f32 = 768. / 4112.;
-
+/// It looks straight ahead, over the ground.
 pub struct Camera {
-    pub center: Vec2,
+    pub at: Vec3,
     pub right: Vec2,
-    pub distance: f32,
 }
 impl Camera {
-    fn new(f: &Fight) -> Self {
-        let [a, b] = f.players.each_ref().map(|p| p.pos);
-        let right = (b - a).try_normalize().unwrap_or(Vec2::X);
-        let distance = 768. + ((a - b).length() - 2048.).max(0.) * 0.38;
-        // Keep unusually tall or airborne opponents inside the frame.
-        let height = f.players.iter().filter(|p| p.pick.slot >= 10).map(|p| p.target(3).y.max(p.target(0).y)).fold(0., f32::max);
-        Self { center: (a + b) * 0.5, right, distance: distance.max((height + 480.) * 0.39) }
-    }
-    fn project(&self, p: Vec3, h: f32, v: f32, height: f32) -> Vec3 {
-        let delta = Vec2::new(p.x, p.z) - self.center;
-        let z = self.distance - delta.dot(self.right.perp()) * h;
+    /// To its right, down, and ahead: the picture is 512 wide so far away. (Its pixels are not square: 480 rows are as
+    /// high as 384 columns are wide.)
+    fn project(&self, p: Vec3) -> Vec3 {
+        let d = p - self.at;
+        let ground = Vec2::new(d.x, d.z);
+        let z = -ground.dot(self.right.perp());
         let k = 512. / z.max(1.);
-        Vec3::new((255.999 + k * delta.dot(self.right) * h).floor(), (240. + k * (height - p.y * v)).floor(), z)
-    }
-    fn actor(&self, p: Vec3) -> Vec3 {
-        // (Y includes the pixel aspect correction for a 4:3 display)
-        self.project(p, ACTOR, ACTOR * 1.25, 310.)
+        Vec3::new((256. + k * ground.dot(self.right)).floor(), (240. - k * d.y * 1.25).floor(), z)
     }
 }
+/// What stands around a ring is so much larger than its mesh, and the ring by another third (0x8005c030).
+const SCENERY: f32 = 4.;
+const RING: f32 = SCENERY * 4. / 3.;
 pub struct Stage {
     pub lights: Lights,
     pub mesh: Model,
     pub sky: super::backdrop::Backdrop,
+    scenery: Vec<geometry::Scenery>,
+    /// Scenery is only seen behind here, seen from the camera, in units of its mesh from the middle of the ring.
+    limit: f32,
     /// How far below the ring its ground is.
     pub depth: Option<i32>,
     pub id: usize,
@@ -258,25 +256,34 @@ impl Stage {
         let blocks = parts(&data);
         let header = blocks.first().context("Missing arena settings")?;
         let lights = Lights::read(header)?;
-        let g = Geometry::arena(&blocks).context("Invalid Tobal 2 arena")?;
+        let mut g = Geometry::arena(&blocks).context("Invalid Tobal 2 arena")?;
+        let scenery = std::mem::take(&mut g.scenery);
         let mut mem = Vram::default();
         let maps = texture::scan(blocks.get(3).context("Missing arena textures")?).take(64).map(|(_, tex)| tex).collect::<Vec<_>>();
         for t in &maps {
             mem.tim(t)?;
         }
         let sky = super::backdrop::Backdrop::new(header, blocks[3], &maps)?;
-        let depth = header.get(216..220).and_then(|b| Some(-i32::from_le_bytes(b.try_into().ok()?))).filter(|&d| d > 0);
-        Ok(Self { id, depth, lights, mesh: Model::new(g, mem), sky })
+        let word = |at: usize| header.get(at..at + 4).and_then(|b| Some(i32::from_le_bytes(b.try_into().ok()?)));
+        let depth = word(216).map(|d| -d).filter(|&d| d > 0);
+        // (some have a farther one too, for when there is too much to draw)
+        let limit = word(200).unwrap_or(0) as f32 / SCENERY;
+        Ok(Self { id, depth, lights, mesh: Model::new(g, mem), sky, scenery, limit })
     }
     /// The arena without its sky, behind all fighters drawn since the depth was cleared.
     pub fn ground(&mut self, out: &mut Frame, cam: &Camera) {
         out.behind();
-        for (dst, &(_, p)) in self.mesh.projected.iter_mut().zip(&self.mesh.vertices) {
-            // The spires use a longer camera distance than the ring plane.
-            let spire = p.x.abs().max(p.z.abs()) > 1536.;
-            let offset = if spire { 256. } else { 0. };
-            let view = Camera { center: cam.center * (1536. / crate::rules::fight::EDGE), distance: cam.distance + offset, ..*cam };
-            *dst = if spire { view.project(p, 1., 1.25, 414.) } else { view.project(p, 1., 1., 310.) };
+        let Model { vertices, projected, .. } = &mut self.mesh;
+        for (dst, &(_, p)) in projected.iter_mut().zip(&*vertices) {
+            *dst = cam.project(p * RING);
+        }
+        for s in &self.scenery {
+            let ahead = -Vec2::new(s.center[0] as f32, s.center[2] as f32).dot(cam.right.perp());
+            // (0x8001eb48)
+            let seen = ahead + s.radius as f32 / 4. >= self.limit;
+            for (dst, &(_, p)) in projected[s.vertices.clone()].iter_mut().zip(&vertices[s.vertices.clone()]) {
+                *dst = if seen { cam.project(p * SCENERY) } else { Vec3::ZERO };
+            }
         }
         self.mesh.draw(out, None, false);
     }
@@ -293,17 +300,11 @@ impl MenuStage {
     }
     pub fn draw(&mut self, out: &mut Frame) {
         if self.kept.0 != out.width() {
-            // The central 256-unit floor tile spans 171 pixels on the title
-            // screen and 121 on selection. Each backdrop has its own camera.
-            let (distance, height) = if self.title { (768., 311.) } else { (1088., 250.) };
-            let camera = Camera { center: Vec2::ZERO, right: Vec2::X, distance };
+            // (that of the title is where a fight begins; that of the selection was measured)
+            let at = if self.title { Eye::default().at() } else { Vec3::new(0., 1067., 5803.) };
             out.clear_depth();
             self.stage.sky.draw(out, 0.);
-            let mesh = &mut self.stage.mesh;
-            for (dst, &(_, p)) in mesh.projected.iter_mut().zip(&mesh.vertices) {
-                *dst = camera.project(p, 1., 1.25, height);
-            }
-            mesh.draw(out, None, false);
+            self.stage.ground(out, &Camera { at, right: Vec2::X });
             self.kept = (out.width(), out.pixels.clone());
         }
         out.pixels.copy_from_slice(&self.kept.1);
@@ -363,7 +364,7 @@ impl MatchScene {
         }
         art.draw(&mut self.frame, &self.hud, menu, tick);
         if menu.screen == super::menu::Screen::Select {
-            let camera = Camera { center: Vec2::ZERO, right: Vec2::X, distance: 925. };
+            let camera = Camera { at: Vec3::new(0., HEIGHT, 4953.), right: Vec2::X };
             self.frame.clear_depth();
             for (i, body) in self.bodies.iter_mut().enumerate() {
                 if menu.locked[i] {
@@ -392,7 +393,7 @@ impl MatchScene {
     }
     pub fn render(&mut self, f: &Fight, ready: bool) -> &[Pixel] {
         let out = &mut self.frame;
-        let cam = Camera::new(f);
+        let cam = Camera { at: f.eye.at(), right: f.eye.right() };
         self.stage.sky.draw(out, cam.right.to_angle());
         self.actors(f, ready, cam)
     }
@@ -403,11 +404,11 @@ impl MatchScene {
             body.draw(out, &cam, p, &self.stage.lights);
         }
         self.stage.ground(out, &cam);
-        self.blade.blades(out, &self.stage.lights, &f.missiles, |p| cam.actor(p));
+        self.blade.blades(out, &self.stage.lights, &f.missiles, |p| cam.project(p));
         for spell in f.missiles.seen() {
-            super::hud::spell(out, &self.hud, ACTOR, spell, |p| cam.actor(p));
+            super::hud::spell(out, &self.hud, 1., spell, |p| cam.project(p));
         }
-        super::hud::bursts(out, &self.hud, &f.bursts, ACTOR, |p| cam.actor(p));
+        super::hud::bursts(out, &self.hud, &f.bursts, 1., |p| cam.project(p));
         if !f.training {
             super::hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
         }
@@ -552,14 +553,13 @@ mod tests {
 
     #[test]
     fn opening_projection_and_tracking_share_a_frame_of_reference() {
-        let camera = Camera { center: Vec2::ZERO, right: Vec2::X, distance: 768. };
-        assert_eq!(camera.actor(Vec3::ZERO).truncate(), Vec2::new(255., 446.));
-        let left = camera.actor(Vec3::NEG_X * 1024.);
-        let right = camera.actor(Vec3::X * 1024.);
-        assert_eq!(left.x, 128.);
-        assert_eq!(right.x, 383.);
-        let moved = Camera { center: Vec2::new(342., -701.), right: Vec2::Y, ..camera };
-        assert_eq!(moved.actor(Vec3::new(342., 0., -701. - 1024.)), left);
+        let camera = Camera { at: Eye::default().at(), right: Vec2::X };
+        assert_eq!(camera.project(Vec3::ZERO), Vec3::new(256., 447., 4096.));
+        let left = camera.project(Vec3::NEG_X * 1024.);
+        let right = camera.project(Vec3::X * 1024.);
+        assert_eq!([left.x, right.x], [128., 384.]);
+        let moved = Camera { at: Vec3::new(342. - 4096., HEIGHT, -701.), right: Vec2::Y };
+        assert_eq!(moved.project(Vec3::new(342., 0., -701. - 1024.)), left);
     }
 
     #[test]
