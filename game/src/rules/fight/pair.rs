@@ -10,7 +10,9 @@ use ok_tobal2_converter::bodies::SPHERES;
 /// where the other one is caught (0x800504c8: in front, on two sides, from behind).
 /// (0x80050578: the last one is for one who crouches in front).
 /// The grabs: standing, for one who crouches, and both out of a dash (0x8003a92c).
-pub(super) const GRABS: [usize; 4] = [327, 332, 337, 338];
+pub(super) const GRABS: [usize; 3] = [327, 332, 337];
+/// The row of [`GRABS`] that has those out of a run, for one who stands and one who crouches.
+pub(super) const RUNNING: usize = 2;
 pub(super) const HOLDS: [usize; 5] = [339, 340, 341, 342, 343];
 /// What one who holds can do in each [`Place`]: a throw, and a high and a low strike (0x800c5a78).
 const THROWS: [[usize; 3]; 5] = [[393, 394, 395], [382, 422, 423], [383, 424, 425], [384, 426, 427], [491, 492, 493]];
@@ -110,7 +112,12 @@ impl Pose {
     pub(super) fn level(&mut self) -> f32 {
         let turn = self.angles[0].y;
         self.lean = self.angles[0].x;
-        let back = Mat3::from_rotation_y(-turn);
+        self.swing(-turn);
+        turn
+    }
+    /// Turn the whole pose about the vertical. It looks the same if the front turns back by as much.
+    pub(super) fn swing(&mut self, angle: f32) {
+        let back = Mat3::from_rotation_y(angle);
         for v in &mut self.points {
             *v = back * *v;
         }
@@ -120,7 +127,6 @@ impl Pose {
             let (z, y, x) = (back * Mat3::from_euler(EulerRot::ZYX, a.z, a.y, a.x)).to_euler(EulerRot::ZYX);
             self.angles[i] = Vec3::new(x, y, z);
         }
-        turn
     }
 }
 
@@ -279,8 +285,9 @@ impl Fighter {
         }
         let body: body::Volumes = std::array::from_fn(|i| enemy.volumes[i].filter(|_| i < SPHERES && CAUGHT[usize::from(enemy.low)] >> i & 1 != 0));
         self.strikes().into_iter().find_map(|(from, to, r)| body::meet(from, to, r, &body))?;
-        let way = (self.pos - enemy.pos).normalize_or(enemy.face);
-        let (ahead, aside) = (way.dot(enemy.face), way.dot(enemy.face.perp()));
+        let front = enemy.front();
+        let way = (self.pos - enemy.pos).normalize_or(front);
+        let (ahead, aside) = (way.dot(front), way.dot(front.perp()));
         Some(if aside.abs() > ahead.abs() {
             if aside < 0. {
                 1
@@ -314,7 +321,7 @@ impl Fighter {
     pub(super) fn wrestles(&self, other: &Self) -> bool {
         let library = &self.library;
         let mate = library.clips.get(&library.holds[0]).and_then(|m| m.pair).map(|p| p.mate);
-        library.clips.contains_key(&library.grabs[0]) && other.library.holds[0] != 0 && mate.is_some_and(|id| other.library.clips.contains_key(&id))
+        library.clips.contains_key(&library.grabs[0][0]) && other.library.holds[0] != 0 && mate.is_some_and(|id| other.library.clips.contains_key(&id))
     }
 }
 impl Fight {
@@ -646,7 +653,7 @@ mod tests {
         for (pad, ticks) in [(forward, 4), (NONE, 4), (forward, 60), (Pad { right: true, ..hold(9) }, 1)] {
             (0..ticks).for_each(|_| f.step([pad, NONE]));
         }
-        assert_eq!(f.players[0].id, f.players[0].library.grabs[2]);
+        assert_eq!(f.players[0].id, f.players[0].library.grabs[RUNNING][0]);
         f.players[1].pos = f.players[0].pos + Vec2::X * 1300.;
         assert!((0..40).any(|_| {
             f.step([hold(8), NONE]);

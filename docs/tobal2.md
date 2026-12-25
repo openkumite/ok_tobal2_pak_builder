@@ -292,6 +292,7 @@ What comes from the disc:
 - The ring's edge, the depth beside it on each stage, and the shared [reactions](../game/src/rules/fight.rs) to a hit.
   A hit during startup deals one and a half times the damage, rounded down.
 - [Grabs, holds and throws](../game/src/rules/fight/pair.rs), with their paired clips.
+- Attacks and grabs at an opponent beside or behind the fighter, and how a clip turns the body.
 - [Music, voices and effects](../game/src/sound.rs), with the frames they are played on.
 - [Sparks](../game/src/rules/burst.rs) of a hit, the glow of a guard and the dust of a fall. Only the directions they
   fly in are drawn by lot here as there, and so differ.
