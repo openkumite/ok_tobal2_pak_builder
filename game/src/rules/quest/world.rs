@@ -45,6 +45,9 @@ pub const RELICS: std::ops::RangeInclusive<u8> = FIRST..=117;
 const ROYAL: u8 = 111;
 /// Behind the houses of Tagaro: more life.
 pub(super) const GIFT: u8 = 31;
+pub(super) const GIFT_AT: Point = [34100, 15360];
+/// No more things lie on one map.
+const LITTER: usize = 32;
 const MINE_KEY: u8 = 112;
 const MINE_KEY_2: u8 = 113;
 /// The rock of each dungeon that has one, and where its last opponent leaves it (0x80095dcc, 0x800962c4, 0x800964fc,
@@ -223,6 +226,8 @@ impl Quest {
         let keep = self.face;
         self.visit(way.place);
         if way.place == Place::Dungeon {
+            // (the shops have other things after it, 0x800958dc)
+            self.pack.stocked = 0;
             (self.dungeon, self.floor, self.phase) = (way.dungeon, way.floor, 0);
             self.reset();
             if way.dungeon == 7 {
@@ -241,7 +246,10 @@ impl Quest {
         (self.dungeon, self.floor, self.phase, self.seed) = (other.dungeon, other.floor, other.phase, other.seed);
         (self.entry, self.drop, self.cell, self.pending) = (other.entry, other.drop, other.cell, other.pending);
         (self.pos, self.height, self.face) = (other.pos, other.height, other.face);
-        self.litter.clone_from(&other.litter);
+        // (elsewhere each finds what they put down themselves)
+        if self.place == Place::Dungeon {
+            self.litter.clone_from(&other.litter);
+        }
         self.share(other);
     }
     /// What a party has in common.
@@ -257,11 +265,52 @@ impl Quest {
             }
         }
     }
+    /// Where the things of this map are kept while the hero is away (0x8001b5e8).
+    fn keeps(&self) -> Option<usize> {
+        match self.place {
+            Place::Town => Some(0),
+            Place::Land(27) => Some(1),
+            _ => None,
+        }
+    }
+    /// To another map. On most of them nothing stays where it was put.
+    pub(super) fn leave(&mut self, to: Place) {
+        let mut left = std::mem::take(&mut self.litter);
+        if let Some(i) = self.keeps() {
+            left.retain(|(item, at)| self.story.gifted || (item.id(), *at) != (GIFT, GIFT_AT));
+            self.kept[i] = left;
+        }
+        self.place = to;
+        if let Some(i) = self.keeps() {
+            self.litter = std::mem::take(&mut self.kept[i]);
+        }
+        if let Some(room) = to.room().filter(|_| trades(to)).map(|r| r as u8)
+            && self.pack.stocked != room
+        {
+            self.pack.restock();
+            self.pack.stocked = room;
+        }
+    }
+    /// Put something of the bag on the floor. None in a dungeon, where it is thrown at opponents.
+    pub fn put_down(&mut self, i: usize) -> Option<String> {
+        if matches!(self.place, Place::Dungeon | Place::Palace) {
+            return None;
+        }
+        if i >= self.pack.bag.len() {
+            return Some("Empty".into());
+        }
+        if self.litter.len() >= LITTER {
+            return Some("Too much lies here".into());
+        }
+        let item = self.pack.bag.remove(i);
+        self.litter.push((item, self.pos));
+        Some(format!("Put down {}", self.pack.name(item)))
+    }
     /// What lies about from the start (0x8009ce18, 0x8009cfbc).
     pub(super) fn place_relics(&mut self) {
         let mut lay = |item, at| self.litter.push((Item::new(item), at));
         if self.place == Place::Town && !self.story.gifted {
-            lay(GIFT, [34100, 15360]);
+            lay(GIFT, GIFT_AT);
         }
         if self.place == Place::Dungeon && (self.dungeon, self.floor) == (4, 1) && self.pack.relics & 1 << (MINE_KEY_2 - FIRST) == 0 {
             lay(MINE_KEY_2, [13 * TILE, 6 * TILE]);

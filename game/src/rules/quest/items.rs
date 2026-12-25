@@ -303,6 +303,8 @@ pub struct Pack {
     pub gems: [Option<Item>; 5],
     /// What the shop has today.
     pub shop: Vec<Item>,
+    /// And whose shop it is, by its map.
+    pub(super) stocked: u8,
     /// The number of the item that is thrown next. Without one it is a stone.
     hand: u8,
     pub xp: [u16; 8],
@@ -347,6 +349,7 @@ impl Default for Pack {
             bag: Vec::new(),
             gems: [None; 5],
             shop: Vec::new(),
+            stocked: 0,
             hand: 0,
             xp: [0; 8],
             levels: [1; 8],

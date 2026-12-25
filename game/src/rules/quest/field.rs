@@ -722,12 +722,8 @@ impl Quest {
             Place::Store => [0, 1],
             _ => [0, -1],
         };
-        self.place = p;
+        self.leave(p);
         self.passed = true;
-        if world::trades(p) {
-            self.pack.restock();
-        }
-        self.litter.clear();
         self.place_relics();
         (self.pos, self.height) = ([0; 2], 0);
         self.moving = false;
@@ -764,8 +760,8 @@ impl Quest {
         if !self.pack.insert(item) {
             return Some("BAG IS FULL".into());
         }
-        self.litter.remove(i);
-        self.story.gifted |= self.place == Place::Town && item.id() == world::GIFT;
+        let (_, at) = self.litter.remove(i);
+        self.story.gifted |= self.place == Place::Town && (item.id(), at) == (world::GIFT, world::GIFT_AT);
         Some(format!("Got {}", self.pack.name(item)))
     }
     pub fn throw(&mut self) {

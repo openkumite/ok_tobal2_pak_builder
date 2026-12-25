@@ -214,6 +214,10 @@ Saves made before this update count earlier walking and resting time only.
   potion shows only its color until the hero drinks it, and the colors are other ones in every game. Food fills
   stamina, jellies also protect, heal or strengthen for a while, and rotten food poisons. Double makes the next
   item stronger.
+- Outside of the dungeons, Low (V) in the item list puts a thing on the floor. In the warehouse of Tagaro it
+  stays, 32 things at most, and the priest remembers it too. In the village it stays until a saved quest is
+  loaded, and elsewhere until the hero leaves. In a party each hero has their own things there.
+- A shop has new things after the hero was in a dungeon or in another shop.
 - **Rest** spends stamina to regenerate HP, one point every four ticks. Otherwise a point of HP comes back, and a bit
   of stamina goes, every 120 ticks, or every 240 with full HP, in fights too. Without stamina the hero loses HP every
   30 ticks. Poison stops the healing. After Caffeine the hero cannot rest.
@@ -282,7 +286,7 @@ counts as done.
 
 The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the
 end of those, are drawn as the original makes them. Markers stand in for the other objects. The
-swinging doors, other animated objects, the warehouse that keeps things, and the original camera
+swinging doors, other animated objects and the original camera
 still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
 throw does not fit a hero of another size well. A gem cannot be thrown: the original puts it on whom
 it hits. Nor do things mix that are thrown at each other. The button that mixes is ours. What
