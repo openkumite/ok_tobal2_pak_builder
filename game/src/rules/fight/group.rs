@@ -151,6 +151,7 @@ impl Group {
                     let mut hp = a.hp as u16;
                     q.pack.clock(&mut hp, false, true);
                     a.hp = hp.into();
+                    a.hyper = q.pack.status.hyper > 0;
                     if q.pack.status.out > 0 {
                         pad = Pad::default();
                     }

@@ -526,6 +526,8 @@ pub struct Fighter {
     below: f32,
     /// In a room of Quest: there is no ring to fall from.
     pub indoors: bool,
+    /// Its strikes have no recovery (0x80031fe4).
+    pub hyper: bool,
     pub low: bool,
     side: f32,
     prev: u8,
@@ -588,6 +590,7 @@ impl Fighter {
             fall_ticks: 0,
             below: BELOW,
             indoors: false,
+            hyper: false,
             blend: 0,
             source: pose,
             queued: None,
@@ -833,7 +836,7 @@ impl Fighter {
             }
             if let Some((id, _)) = self.queued.filter(|(_, n)| *n <= self.frame) {
                 self.begin(id, State::Strike);
-            } else if last || self.pose.phase == Phase::Complete {
+            } else if last || self.spent() {
                 self.state = State::Idle
             }
         }
@@ -962,6 +965,10 @@ impl Fighter {
             push: f32::from(impact.push) / 30.,
             fall: [impact.side(), hit.part],
         }
+    }
+    /// Is its strike over?
+    fn spent(&self) -> bool {
+        self.pose.phase == Phase::Complete || self.hyper && self.pose.phase == Phase::Recovery
     }
     /// Is it further out than this, on a ring?
     fn beyond(&self, edge: f32) -> bool {
@@ -1283,6 +1290,7 @@ impl Fight {
             let mut hp = hero.hp as u16;
             stats.clock(&mut hp, false, true);
             hero.hp = hp.into();
+            hero.hyper = stats.status.hyper > 0;
             if stats.status.out > 0 {
                 pads[0] = Pad::default();
             }
@@ -1701,6 +1709,30 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn hyper_strikes_end_with_their_active_frames() -> Result<()> {
+        let mut f = exported()?;
+        let id = f.players[0].library.attacks[0][0][0];
+        let frames = &f.players[0].library.clips[&id].frames;
+        let first = |phase| frames.iter().position(|p| p.phase == phase).unwrap_or(frames.len());
+        let (recovery, end) = (first(Phase::Recovery), first(Phase::Complete));
+        assert!(recovery + 3 < end);
+        let mut takes = |hyper| {
+            f.players[1].pos = Vec2::splat(5000.);
+            f.players[0].hyper = hyper;
+            f.players[0].begin(id, State::Strike);
+            (0..200)
+                .take_while(|_| {
+                    f.step([Pad::default(); 2]);
+                    f.players[0].state == State::Strike
+                })
+                .count()
+        };
+        let (usual, fast) = (takes(false), takes(true));
+        assert_eq!(usual - fast, end - recovery);
+        Ok(())
+    }
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
     fn cpu_can_end_round() -> Result<()> {

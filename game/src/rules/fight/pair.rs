@@ -174,7 +174,7 @@ impl Fighter {
     }
     /// Its clip lets it do something else.
     pub(super) fn loose(&self) -> bool {
-        self.library.clips[&self.id].flags & BUSY == 0 || self.pose.phase == Phase::Complete
+        self.library.clips[&self.id].flags & BUSY == 0 || self.spent()
     }
     /// One who is beaten falls.
     fn drop(&mut self) {

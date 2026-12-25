@@ -121,7 +121,7 @@ use super::super::{
 };
 use crate::rules::quest::{
     field::{Event, Place},
-    items::{rules, Item, Pack, SHELF, STATS},
+    items::{rules, Item, Pack, Status, SHELF, STATS},
     DUNGEONS,
 };
 const GOLD: [u8; 3] = [255, 200, 35];
@@ -177,6 +177,17 @@ impl MatchScene {
         }
         hud::bursts(out, &self.hud, &f.bursts, 1., project);
         hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
+        if f.capture_hp.is_some() {
+            line(out, 256 - 17 * 8 / 2, 300, "CAPTURED", GOLD);
+        }
+        if let Some(q) = m.progress.quest.as_ref().filter(|_| f.ended == 0) {
+            if let Some((name, n)) = q.pack.ready().map(|r| (r.0, r.1)).or_else(|| Some(("Capture", q.stones())).filter(|s| s.1 > 0)) {
+                line(out, 28, 440, &format!("Guard+Low {name} x{n}"), WHITE);
+            }
+            effects(out, 26, 94, &q.pack.status, f.ticks);
+            let hp = format!("HP {}", f.players[1].hp);
+            line(out, 486 - 17 * hp.len(), 94, &hp, WHITE);
+        }
         &out.pixels
     }
     pub(crate) fn exploration(&mut self, m: &Menu, f: &Fight, tick: u32) {
@@ -247,6 +258,7 @@ impl MatchScene {
         }
         let bag = &q.pack;
         hud::name(out, &self.hud, &player.name, 16, 42, false, [255, 116, 17]);
+        effects(out, 120, 44, &bag.status, tick);
         out.rect([10, 65, 196, 17], [165, 170, 186]);
         out.rect([12, 67, 192, 13], [23, 16, 23]);
         out.rect([14, 69, 188, 9], [140, 12, 24]);
@@ -404,6 +416,16 @@ fn status(out: &mut Frame, bag: &Pack, choice: usize, note: Option<&str>) {
         small(out, 342, y + 6, label, BLUE);
         small(out, 500 - 9 * value.len(), y + 6, &value, WHITE);
     }
+}
+/// Text over the room of a fight.
+fn line(out: &mut Frame, x: usize, y: usize, s: &str, color: [u8; 3]) {
+    text(out, x + 1, y + 2, s, [8; 3]);
+    text(out, x, y, s, color);
+}
+/// What works on the hero now, in changing colors.
+fn effects(out: &mut Frame, x: usize, y: usize, status: &Status, tick: u32) {
+    let color = [[255, 80, 80], [255, 255, 80], [80, 255, 255], WHITE][tick as usize / 8 % 4];
+    small(out, x, y, &status.labels(), color);
 }
 /// The color of a gem or a potion.
 fn shade(bag: &Pack, item: Item) -> [u8; 3] {
