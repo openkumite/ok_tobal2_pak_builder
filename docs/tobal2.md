@@ -320,8 +320,8 @@ A quest from before these maps goes on where it was. What the hero must have don
 counts as done.
 
 The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the
-end of those, are drawn as the original makes them. Markers stand in for the other objects. The houses have their doors, which swing open as the
-original's do while the hero waits, but he has no motion of his own for it and a shut one is no wall. Other animated
+end of those, are drawn as the original makes them. Markers stand in for the other objects. The houses have their doors, which the hero
+opens with his hand and walks through as in the original; a shut one is a wall. Heroes of a party wait while it swings open. Other animated
 objects still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
 throw does not fit a hero of another size well, and the original has nothing for that either: its scale changes the body, not the way of a motion. The button that mixes in the bag is ours. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
