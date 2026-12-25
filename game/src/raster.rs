@@ -43,7 +43,7 @@ const EDGE: f32 = 0.0001;
 /// Twice the pixels from which on [`Shades`] are worth it.
 const LARGE: f32 = 4000.;
 /// Steps of a corner's place between two pixels.
-const GRID: i64 = 16;
+const GRID: i64 = 128;
 fn expand(c: u32) -> u8 {
     let c = c.min(31) as u8;
     c << 3 | c >> 2
@@ -217,10 +217,11 @@ impl Frame {
     #[inline(always)]
     fn fill_triangle<const FLAT: bool>(&mut self, corners: [Vertex; 3], color: impl Fn(u8, u8, [u8; 3], [usize; 2]) -> Option<Pixel>) {
         let (width, margin) = (self.width(), self.margin as f32);
-        // (corners are on whole pixels nearly always, and otherwise on sixteenths of them)
+        // (those in rooms of a Quest are between pixels, nearly all others on whole ones)
         let grid = |v: f32| (v.clamp(-1e6, 1e6) * GRID as f32) as i64;
         let [a, b, c] = corners.map(|v| [grid(v.pos.x + margin), grid(v.pos.y)]);
-        let ends = |i: usize, size: usize| (a[i].min(b[i]).min(c[i]).max(0) / GRID, (a[i].max(b[i]).max(c[i]) / GRID).min(size as i64));
+        // (the last whole row and column are those of the next triangle, a part of one is its own)
+        let ends = |i: usize, size: usize| (a[i].min(b[i]).min(c[i]).max(0) / GRID, ((a[i].max(b[i]).max(c[i]) + GRID - 1) / GRID).min(size as i64));
         let ((left, right), (top, bottom)) = (ends(0, width), ends(1, H));
         // How much the shares of b and c change along a row and from row to row; `area` is a whole one.
         let mut area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -233,9 +234,9 @@ impl Frame {
         let near = (area as f32 * EDGE) as i64;
         let start = [0, 1].map(|i| (dx[i] * (left * GRID - a[0]) + dy[i] * (top * GRID - a[1])) / GRID);
         // (above none of these its pixel is in the triangle)
-        let mut sides = [start[0] + near, start[1] + near, area - start[0] - start[1] + near];
         let along = [dx[0], dx[1], -dx[0] - dx[1]];
         let down = [dy[0], dy[1], -dy[0] - dy[1]];
+        let mut sides = [start[0] + near, start[1] + near, area - start[0] - start[1] + near];
         // All that changes over the triangle: texel, color, depth. (Too large a step for a few pixels is right again
         // after all of them, as whole numbers go round.)
         let values = |v: &Vertex| [v.uv.x, v.uv.y, v.color.x, v.color.y, v.color.z, v.pos.z * DEEP];
@@ -368,6 +369,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn triangles_that_meet_between_pixels_leave_no_gap() {
+        let mut frame = Frame::new();
+        let corner = |[x, y]: [f32; 2]| Vertex { pos: Vec3::new(x, y, 1.), color: Vec3::splat(255.), uv: Vec2::ZERO };
+        // Two large ones on the left of a side, and four small ones on its right.
+        let side = |t: f32| [20.3 + 9.9 * t, 4.6 + 31.7 * t];
+        let mut draw = |all: [[f32; 2]; 3]| frame.triangle(&Vram::default(), None, all.map(corner));
+        draw([[2.7, 4.6], side(0.), side(1.)]);
+        draw([[2.7, 4.6], side(1.), [2.7, 36.3]]);
+        for i in 0..4 {
+            let [from, to] = [i, i + 1].map(|v| v as f32 / 4.);
+            draw([side(from), [45.2, side(from)[1]], side(to)]);
+            draw([[45.2, side(from)[1]], side(to), [45.2, side(to)[1]]]);
+        }
+        let empty: Vec<_> = (5..=36).flat_map(|y| (3..=45).map(move |x| [x, y])).filter(|[x, y]| frame.pixels[y * W + x][0] == 0).collect();
+        assert!(empty.is_empty(), "{empty:?}");
+        assert!([[2, 10], [46, 10], [10, 4], [10, 37]].iter().all(|[x, y]| frame.pixels[y * W + x][0] == 0));
     }
 
     #[test]
