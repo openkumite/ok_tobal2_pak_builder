@@ -226,7 +226,10 @@ wander, chase the hero or flee by the original's rules, and fight whom they meet
 menu is open. The random numbers are not those of the original,
 and it puts late opponents only where the hero has not been, which ours does not check.
 The walls, the turns of the floor meshes and their three levels of detail are
-those of the disc, and the hero cannot walk through a wall. Doors stay open.
+those of the disc, and the hero cannot walk through a wall. When a fight begins, gates fall in the ways out of its
+room, or on all open sides of a tile between two rooms, and rise again after it. The map says which mesh they have. On a
+map that is not made anew, its own doors about that part of the floor do this. The original reads from a script which of
+these close, and keeps some shut until the story opens them, which ours does not.
 The shapes that stop and carry the hero are those of the disc too: beds, houses,
 counters and cut corners push a body away, a step of up to 512 units is climbed,
 and grass, paths and platforms have their height. The same walls hold the

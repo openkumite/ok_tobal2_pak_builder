@@ -1,7 +1,7 @@
 //! Runtime Quest positions are saved in PS1 motion units. Rebuild the
 //! terrain from the pack when entering a room or loading a save.
 use super::{
-    ground::{self, Ground},
+    ground::{self, Gates, Ground},
     items,
     maze::{self, Maze, SHAFT},
     walker::{self, Around, Walker, WAYS},
@@ -323,11 +323,70 @@ impl Field {
         let p = self.ground.free(p, y);
         self.walkable.contains(&p.map(|v| (v + TILE / 2) / TILE)) && self.ground.shaft(p)
     }
+    /// The gates of the room that a tile is in, or of a tile between two rooms: where one could leave it
+    /// (0x8008bf1c, 0x8008c19c).
+    fn ways_out(&self, tile: Point) -> Vec<(Point, u8)> {
+        if !self.ground.has_gates() {
+            return Vec::new();
+        }
+        if !self.made {
+            return self.doors_around(tile);
+        }
+        let sides = if tile.iter().all(|v| v % 4 < 3) {
+            let [x, y] = tile.map(|v| v / 4 * 4 + 1);
+            WAYS.map(|[dx, dy]| [x + dx, y + dy])
+        } else {
+            [tile; 4]
+        };
+        let open = |&([x, y], side): &(Point, u8)| {
+            let cell = (y as usize * self.width + x as usize) * 17;
+            self.walkable.contains(&[x, y]) && self.cells.get(cell + 1 + usize::from(side)) == Some(&0)
+        };
+        sides.into_iter().zip(0..).filter(open).collect()
+    }
+    /// A map that is not made anew says itself where its doors are. These are the ones about the part of it with a
+    /// tile, all seen from there.
+    fn doors_around(&self, tile: Point) -> Vec<(Point, u8)> {
+        let beyond = |[x, y]: Point, side: u8| {
+            let [dx, dy] = WAYS[usize::from(side)];
+            [x + dx, y + dy]
+        };
+        let door = |&([x, y], side): &(Point, u8)| {
+            let cell = (y as usize * self.width + x as usize) * 17;
+            self.cells.get(cell + 6 + usize::from(side)).is_some_and(|&n| n != 0)
+        };
+        let doors: BTreeSet<Edge> = self.walkable.iter().flat_map(|&t| (0..4).map(move |side| (t, side))).filter(door).map(|(t, side)| edge(t, beyond(t, side))).collect();
+        let shut = &self.walls | &doors;
+        let inside: BTreeSet<_> = component(&self.walkable, &shut, tile).into_iter().collect();
+        inside.into_iter().flat_map(|t| (0..4).map(move |side| (t, side))).filter(|&(t, side)| doors.contains(&edge(t, beyond(t, side)))).collect()
+    }
+    /// The room of a fight closes.
+    pub fn shut(&mut self, at: Point) {
+        self.ground.gates = Gates::close(self.ways_out(walker::tile(at)));
+    }
+    pub fn gates(&self) -> &Gates {
+        &self.ground.gates
+    }
+    pub fn unshut(&mut self) {
+        self.ground.gates.open();
+    }
+    /// Where a fight is: about the middle of a tile between two rooms, so that both fit between the gates.
+    pub fn stage(&self, at: Point) -> Point {
+        let tile = walker::tile(at);
+        let narrow = self.made && tile.iter().any(|v| v % 4 == 3);
+        let to = if narrow { center(tile) } else { at };
+        self.settle(to, 0).map_or(at, |s| s.0)
+    }
+    /// One tick of what moves by itself.
+    pub fn step(&mut self) {
+        self.ground.gates.step();
+    }
     /// The same floor after a fight: those who walk about are where they were.
     pub fn go_on(&mut self, old: &Self) {
         if self.of == old.of && self.sites.len() == old.sites.len() {
             self.sites.clone_from(&old.sites);
             self.dice = old.dice;
+            self.ground.gates.clone_from(&old.ground.gates);
         }
     }
     /// One tick of the opponents, who look for the nearest of the heroes.
@@ -630,6 +689,68 @@ mod tests {
             }
             assert_eq!(q.drop, 0);
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn gates_keep_a_fight_in_its_room_and_open_after_it() -> Result<()> {
+        let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        for dungeon in 0..DEPTH.len() as u8 {
+            let mut q = Quest::new(0, 40 + u32::from(dungeon));
+            q.visit(Place::Dungeon);
+            (q.dungeon, q.floor) = (usize::from(dungeon), 1);
+            let mut field = Field::load(&path, &q)?;
+            if !field.made {
+                continue;
+            }
+            // Of each room, and of each tile between two rooms.
+            for at in field.walkable.clone() {
+                let Some((from, height)) = field.settle(field.stage(center(at)), 0) else { continue };
+                let room = |p: Point| {
+                    let t = walker::tile(p);
+                    if at.iter().all(|v| v % 4 < 3) {
+                        t.map(|v| if v % 4 < 3 { v / 4 } else { -1 })
+                    } else {
+                        t
+                    }
+                };
+                // How many ways lead out, for one who tries every place.
+                let left = |field: &Field| {
+                    let mut seen = BTreeSet::new();
+                    let mut out = BTreeSet::new();
+                    let mut todo = vec![(from, height)];
+                    while let Some((pos, height)) = todo.pop() {
+                        if room(pos) != room(from) {
+                            out.insert(walker::tile(pos));
+                        } else if seen.insert(pos.map(|v| v / 200)) {
+                            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                                let mut hero = q.clone();
+                                (hero.pos, hero.height, hero.drop) = (pos, height, 0);
+                                hero.walk(field, dx, dz);
+                                hero.walk(field, dx, dz);
+                                todo.push((hero.pos, hero.height));
+                            }
+                        }
+                    }
+                    out.len()
+                };
+                field.shut(from);
+                assert!(!field.gates().at.is_empty(), "{dungeon} {at:?}");
+                assert_eq!(left(&field), 0, "{dungeon} {at:?}");
+                field.unshut();
+                (0..200).for_each(|_| field.step());
+                assert!(field.gates().at.is_empty());
+                assert!(left(&field) > 0, "{dungeon} {at:?}");
+            }
+        }
+        // The room in the middle of the first floor of Practice has two doors.
+        let mut q = Quest::new(0, 3);
+        q.visit(Place::Dungeon);
+        let mut field = Field::load(&path, &q)?;
+        assert!(!field.made);
+        let fight = field.sites.iter().find(|s| matches!(s.event, Event::Encounter(_))).context("fight")?.at;
+        field.shut(fight);
+        assert_eq!(field.gates().at, [([5, 4], 0), ([5, 6], 2)]);
         Ok(())
     }
     #[test]

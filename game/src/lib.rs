@@ -276,6 +276,9 @@ impl Play {
             }
             return Ok(());
         }
+        if !self.paused {
+            self.menu.floor_tick();
+        }
         if self.menu.screen == Screen::Explore {
             if self.menu.walking()
                 && let Some(at) = self.menu.progress.quest.as_ref().map(|q| q.pos)

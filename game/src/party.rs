@@ -488,6 +488,7 @@ impl Party {
         let pressed: [u16; 4] = std::array::from_fn(|i| edge(pads[i], self.last[i]));
         self.last = pads.map(bits);
         self.tick = self.tick.wrapping_add(1);
+        self.heroes.iter_mut().for_each(Menu::floor_tick);
         match self.phase {
             Phase::Setup => self.setup(root, menu, pressed[0], seed)?,
             Phase::Waiting => {}
