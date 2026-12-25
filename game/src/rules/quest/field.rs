@@ -4,6 +4,7 @@ use super::items::Item;
 use super::{
     ground::{self, Gates, Ground},
     items,
+    light::Light,
     maze::{self, Maze, SHAFT},
     walker::{self, Around, Walker, WAYS},
     Quest,
@@ -154,6 +155,8 @@ pub struct Field {
     walls: BTreeSet<Edge>,
     ground: Ground,
     pub villager: Option<Villager>,
+    /// The flames of the map.
+    pub lights: Vec<Light>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -263,7 +266,15 @@ impl Field {
             ground,
             cells,
             villager: q.place.villager(),
+            lights: Vec::new(),
         };
+        if !made {
+            let lights = events.iter().filter_map(|event| match *event {
+                quest::Event::Light { at, height, size, sprite } => Some(Light { at, height, size, sprite }),
+                _ => None,
+            });
+            field.lights = lights.collect();
+        }
         let beside = |tile| field.beside(tile).with_context(|| format!("No room on {tile:?} of Quest room {room}"));
         let mut sites = Vec::new();
         let mut spawn = beside(entry)?;

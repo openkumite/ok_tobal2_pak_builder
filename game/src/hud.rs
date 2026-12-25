@@ -8,7 +8,7 @@ use crate::rules::fight::missile::Projectile;
 use crate::rules::{
     burst::{Burst, Kind, Spark, Width},
     fight::{Fight, HEALTH},
-    quest::walker::Walker,
+    quest::{light::Light, walker::Walker},
 };
 use glam::Vec3;
 use kumite_sdk::Align;
@@ -202,10 +202,30 @@ fn flash(out: &mut Frame, mem: &Vram, look: [usize; 3], spark: &Spark, unit: f32
     };
     out.spark(mem, look, [at.x as i32 - size / 2, at.y as i32 - size / 2], size, [spark.light; 3], at.z);
 }
-/// What a spell looks like (sprites 53 to 58 of file 1089).
+/// A sprite of the effects in file 1089: its colours and where it is.
+fn look(sprite: usize) -> [usize; 3] {
+    match sprite {
+        54 => raster::EMBER,
+        55 => [297, 48, 0],
+        56 => raster::GLOW,
+        57 => [300, 96, 0],
+        58 => raster::SPARK,
+        60 => [285, 192, 0],
+        68 => [289, 16, 16],
+        _ => [295, 64, 0],
+    }
+}
+/// The flames of a map of Quest.
+pub fn lights(out: &mut Frame, mem: &Vram, lights: &[Light], tick: u32, project: impl Fn([i32; 2], Vec3) -> Vec3) {
+    for (light, seed) in lights.iter().zip(1..) {
+        for spark in light.sparks(tick, seed) {
+            flash(out, mem, look(light.sprite.into()), &spark, 1., project(light.at, spark.at + Vec3::Y * light.height as f32));
+        }
+    }
+}
+/// What a spell looks like.
 pub fn spell(out: &mut Frame, mem: &Vram, unit: f32, p: &Projectile, project: impl Fn(Vec3) -> Vec3) {
-    let look = [[295, 64, 0], raster::EMBER, [297, 48, 0], raster::GLOW, [300, 96, 0], [302, 0, 16]];
-    let look = look[p.look.saturating_sub(53).min(5)];
+    let look = look(p.look);
     for (at, thick) in p.lights() {
         let at = project(at);
         if at.z > 1. {

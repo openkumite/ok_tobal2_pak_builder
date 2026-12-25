@@ -20,7 +20,7 @@ const FLEE: [[u8; 4]; 4] = [[2, 1, 3, 4], [2, 4, 3, 1], [3, 1, 2, 4], [3, 4, 2, 
 pub fn tile(p: Point) -> Point {
     p.map(|v| (v + TILE / 2).div_euclid(TILE))
 }
-fn random(state: &mut u32) -> u32 {
+pub(super) fn random(state: &mut u32) -> u32 {
     *state ^= *state << 13;
     *state ^= *state >> 17;
     *state ^= *state << 5;
