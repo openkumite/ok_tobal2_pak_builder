@@ -249,7 +249,7 @@ Saves made before this update count earlier walking and resting time only.
   `X2` for Double, `MUTEKI` (no damage), `HYPER` with the time left, `TETSUJIN` (no guard helps) and `GUARD X2`.
 - Opponents have the life and levels of the disc, and leave what they do on the disc: food, potions, gems, stones or
   Mol, the money. Some wear a gem of their own, which works for them and which they leave too. The heroes of a party share those. It lies where they fell, like what was thrown and missed, until the hero takes it with the Mid button or leaves
-  the floor. What a boss leaves, and all loot of a party, goes into the bag at once. The three shops have six things from the disc's list each.
+  the floor. Mol, keys and rocks need only a touch. What a boss leaves, and all loot of a party, goes into the bag at once. The three shops have six things from the disc's list each.
 - The difference between the level of an attack and that of the defence scales the damage. A hit earns one point of
   experience for its part of the body, or four when it is the last, if the opponent is not five levels
   weaker. Throws train Grab. Guard learns from stopped blows of better opponents. A level takes ten points more than

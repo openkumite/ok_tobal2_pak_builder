@@ -437,8 +437,6 @@ impl Menu {
                             return self.explore();
                         }
                     }
-                } else {
-                    a.note("MOVE CLOSER");
                 }
             }
             Talk => {
