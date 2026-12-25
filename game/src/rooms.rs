@@ -284,6 +284,7 @@ impl MatchScene {
             }
             Panel::Talk => dialogue(out, a.lines.get(a.line).map(String::as_str), tick),
             Panel::Rest => bar(out, "RESTING"),
+            Panel::Over => hud::game_over(out, &self.hud, &self.fonts),
             Panel::Status => {
                 status(out, bag, a.row, (a.timer > 0).then_some(a.note.as_str()));
                 // Keep the equipment figure in its own small viewport.

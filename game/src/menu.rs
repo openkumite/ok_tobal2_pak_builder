@@ -205,6 +205,10 @@ impl Menu {
                 return Action::None;
             }
             Mode::Training => return self.battle(),
+            Mode::Quest if winner != Some(0) => {
+                self.home();
+                return Action::None;
+            }
             Mode::Quest => return self.explore(),
             _ => {}
         }

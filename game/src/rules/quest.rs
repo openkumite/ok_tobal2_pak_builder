@@ -114,7 +114,19 @@ impl Progress {
                 q.pending = None;
             }
         }
-        if self.quest.as_ref().is_some_and(|q| !q.valid()) {
+        if let Some(q) = &mut self.quest {
+            if !q.valid() {
+                q.fail();
+            }
+            if let Some(saved) = &mut q.saved {
+                saved.pack.sanitize();
+                saved.saved = None;
+            } else {
+                // (saved before the priest did it)
+                q.save();
+            }
+        }
+        if self.quest.as_ref().is_some_and(|q| !q.valid() || !q.saved.as_ref().is_some_and(|s| s.valid())) {
             self.quest = None;
         }
         if self
@@ -293,10 +305,16 @@ pub struct Quest {
     /// What the last opponent left.
     #[serde(skip)]
     pub found: Option<Item>,
+    /// What the priest remembers.
+    #[serde(default)]
+    saved: Option<Box<Quest>>,
+    /// The priest was asked right now.
+    #[serde(skip)]
+    pub told: bool,
 }
 impl Quest {
     pub fn new(hero: usize, seed: u32) -> Self {
-        Self {
+        let mut new = Self {
             hero,
             dungeon: 0,
             floor: 0,
@@ -321,7 +339,24 @@ impl Quest {
             fell: false,
             drop: 0,
             found: None,
-        }
+            saved: None,
+            told: false,
+        };
+        new.save();
+        new
+    }
+    /// The priest keeps all but what works on the hero for a time.
+    pub fn save(&mut self) {
+        self.saved = None;
+        let mut kept = self.clone();
+        kept.pack.calm();
+        self.saved = Some(Box::new(kept));
+    }
+    /// The hero lost, and the quest goes on from where it was saved (0x80014b4c).
+    pub fn fail(&mut self) {
+        let Some(saved) = self.saved.take() else { return };
+        let alternate = self.alternate;
+        *self = Self { saved: Some(saved.clone()), alternate, told: false, ..*saved };
     }
     fn valid(&self) -> bool {
         self.hero < 10
@@ -365,17 +400,6 @@ impl Quest {
         self.fell = false;
         self.drop = 0;
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
-    }
-    pub fn retry(&mut self) {
-        self.floor = 0;
-        self.phase = 0;
-        self.stones = 0;
-        self.place = Place::Inn;
-        self.pack.calm();
-        self.pack.rested();
-        self.pack.bag.clear();
-        self.hp = self.pack.max_hp;
-        self.reset();
     }
     pub fn enemy(&self) -> Option<usize> {
         if self.finished() || self.place != Place::Dungeon {
@@ -491,4 +515,32 @@ fn old_quest_health_is_converted_once() {
         p.sanitize();
         assert_eq!(p.quest.as_ref().map(|q| q.hp), Some(128));
     }
+}
+#[test]
+fn a_lost_quest_goes_on_from_the_last_save() -> serde_json::Result<()> {
+    let mut q = Quest::new(2, 9);
+    q.visit(Place::Temple);
+    q.pack.gold = 50;
+    q.save();
+    q.visit(Place::Dungeon);
+    q.pack.gold = 900;
+    q.hp = 0;
+    // The game was left before it said so.
+    let mut p: Progress = serde_json::from_slice(&serde_json::to_vec(&Progress { quest: Some(q), ..Default::default() })?)?;
+    p.sanitize();
+    for _ in 0..2 {
+        let q = p.quest.as_mut().expect("quest");
+        assert_eq!((q.place, q.pack.gold, q.hp), (Place::Temple, 50, HEALTH as u16));
+        q.pack.gold = 1;
+        q.fail();
+    }
+    // A save from before the priest did it.
+    let q = p.quest.as_mut().expect("quest");
+    q.saved = None;
+    q.pack.gold = 77;
+    p.sanitize();
+    let q = p.quest.as_mut().expect("quest");
+    q.fail();
+    assert_eq!(q.pack.gold, 77);
+    Ok(())
 }

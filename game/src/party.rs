@@ -371,7 +371,16 @@ impl Party {
             if m.screen == Screen::Explore {
                 m.field_tick(pads[i]);
             }
-            let q = m.progress.quest.as_ref().context("Missing hero")?;
+            if m.adventure.panel == Panel::Over {
+                // One hero who starves ends the quest of all.
+                for m in &mut self.heroes {
+                    m.progress.quest.as_mut().context("Missing hero")?.fail();
+                    m.explore();
+                }
+                return self.field(root);
+            }
+            let q = m.progress.quest.as_mut().context("Missing hero")?;
+            let told = std::mem::take(&mut q.told);
             let transition = (q.place, q.floor, q.dungeon, q.seed, q.pending) != before;
             let defeated = q.defeated;
             let (a, b) = self.heroes.split_at_mut(i);
@@ -382,6 +391,9 @@ impl Party {
                 // Share world events only. Inventory, health and learned
                 // techniques remain attached to the hero who earned them.
                 peer.defeated = defeated;
+                if told {
+                    peer.save();
+                }
                 if transition {
                     peer.visit(source.place);
                     peer.floor = source.floor;
@@ -424,7 +436,7 @@ impl Party {
                     m.progress.victory(slot, hp);
                 }
             } else {
-                m.progress.quest.as_mut().context("Missing hero")?.retry();
+                m.progress.quest.as_mut().context("Missing hero")?.fail();
             }
             m.explore();
         }

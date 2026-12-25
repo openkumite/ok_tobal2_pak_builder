@@ -58,6 +58,7 @@ pub struct Captions {
     /// Matches won in a row; in versus all of this meeting, zero too.
     wins: [Option<u16>; 2],
     versus: bool,
+    quest: bool,
     bottom: &'static str,
     paused: bool,
     lit: bool,
@@ -69,6 +70,7 @@ impl Captions {
             stage: (m.mode == Mode::Tournament).then_some(m.round + 1),
             wins: m.victories.map(|n| (versus || n > 0).then_some(n)),
             versus,
+            quest: m.mode == Mode::Quest,
             bottom: match m.mode {
                 Mode::Replay => "REPLAY",
                 Mode::Demo => "PUSH START BUTTON",
@@ -106,6 +108,8 @@ impl Captions {
             }
         } else if (1..=VERDICT).contains(&f.ended) {
             text(Size::Big, (At::Center, 256, 216), f.verdict(), CAPTION);
+        } else if f.ended > VERDICT && self.quest && f.winner != Some(0) {
+            text(Size::Big, (At::Center, 256, 220), "GAME OVER", CAPTION);
         } else if f.ended > VERDICT {
             let who = match f.winner {
                 None => "DRAW".to_string(),
@@ -116,6 +120,10 @@ impl Captions {
             text(Size::Big, (At::Center, 256, 360), &who, CAPTION);
         }
     }
+}
+/// The hero lost, not in a fight.
+pub fn game_over(out: &mut Frame, mem: &Vram, fonts: &Fonts) {
+    write(out, mem, fonts, Size::Big, (At::Center, 256, 220), "GAME OVER", CAPTION);
 }
 /// So long is it said how a round ended, before who won it.
 pub const VERDICT: u16 = 64;
