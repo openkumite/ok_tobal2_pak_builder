@@ -67,11 +67,27 @@ impl Round {
         for (p, hp) in f.players.iter_mut().zip(hp) {
             (p.hp, p.trail) = (hp, hp);
         }
+        // Both begin where they are on the floor, and the hero goes on with what he does (0x8008d2a4).
+        if let (Mode::Quest, Some(q), Some(field)) = (m.mode, &m.progress.quest, &m.adventure.field)
+            && let Some(site) = field.sites.get(usize::from(q.cell))
+        {
+            let from = |at: [i32; 2]| glam::Vec2::from_array([0, 1].map(|i| (at[i] - m.adventure.anchor[i]) as f32));
+            let [hero, foe] = &mut f.players;
+            (hero.pos, foe.pos) = (from(q.pos), from(site.at));
+            hero.face = glam::Vec2::from_array(q.face.map(|v| v as f32)).normalize_or(glam::Vec2::NEG_Y);
+            foe.face = (hero.pos - foe.pos).normalize_or(-hero.face);
+            hero.free = Some(m.adventure.eye.yaw);
+        }
     }
     pub fn step(&mut self, f: &mut Fight, m: &mut Menu, mut input: [Pad; 2]) {
         if f.ended != 0 {
             // (the last blow throws no one through a wall)
-            advance(f, m, [Pad::default(); 2]);
+            let hero = &f.players[0];
+            let pad = if m.mode == Mode::Quest { hero.steer(input[0], m.adventure.eye.yaw) } else { Pad::default() };
+            advance(f, m, [pad, Pad::default()]);
+            if m.mode == Mode::Quest && f.winner == Some(0) {
+                leave(f, m);
+            }
             return;
         }
         let difficulty = m.progress.difficulty;
@@ -102,7 +118,12 @@ impl Round {
                 }
                 // (one who guards already throws a moment later)
                 self.held &= throwing;
-                input[0] = f.players[0].steer(input[0], m.adventure.eye.yaw);
+                let (hero, yaw) = (&mut f.players[0], m.adventure.eye.yaw);
+                if hero.free.is_some() {
+                    hero.free = Some(yaw);
+                } else {
+                    input[0] = hero.steer(input[0], yaw);
+                }
             }
             Mode::Training => {
                 input[1] = match m.dummy {
@@ -210,6 +231,18 @@ impl Round {
             _ => return,
         }
         m.dirty = true;
+    }
+}
+/// Where the hero goes on after a fight: where he is then.
+fn leave(f: &Fight, m: &mut Menu) {
+    let hero = &f.players[0];
+    let Some(q) = m.progress.quest.as_mut().filter(|q| !q.boss()) else { return };
+    let at = [0, 1].map(|i| m.adventure.anchor[i] + hero.pos[i].round() as i32);
+    if let Some(field) = &m.adventure.field
+        && let Some((at, _)) = field.settle(at, field.height(m.adventure.anchor))
+    {
+        q.pos = at;
+        q.face = (hero.face * 4096.).to_array().map(|v| v.round() as i32);
     }
 }
 /// One tick of a fight. The walls of a Quest room push fighters too (0x8009e898).
@@ -326,6 +359,72 @@ mod match_tests {
         assert_eq!((f.winner, f.hits, f.ticks, f.players.each_ref().map(|a| a.hp)), expected);
         assert_eq!(m.progress.watched, 1);
         assert_eq!(m.progress.replays, 1);
+        Ok(())
+    }
+    /// A hero just inside the room of an opponent, in a dungeon.
+    fn met(root: &std::path::Path) -> Result<Menu> {
+        use crate::rules::quest::field::{Event, Place};
+        let mut m = Menu::new(false);
+        m.roster = catalog(root)?;
+        m.adventure = super::super::menu::adventure::Adventure::open(root);
+        for k in [Key::Down, Key::Down, Key::Start, Key::Start, Key::Start, Key::Back] {
+            m.input(0, k);
+        }
+        let q = m.progress.quest.as_mut().context("Quest")?;
+        q.visit(Place::Dungeon);
+        // (the floors of the first dungeon are not made anew)
+        (q.dungeon, q.floor, q.seed) = (1, 1, 40);
+        m.explore();
+        let field = m.adventure.field.as_ref().context("field")?;
+        let (i, slot, at) = field.sites.iter().enumerate().find_map(|(i, s)| if let Event::Encounter(slot) = s.event { Some((i, slot, s.at)) } else { None }).context("opponent")?;
+        let door = [[4800, 0], [-4800, 0], [0, 4800], [0, -4800]].into_iter().map(|d| [at[0] + d[0], at[1] + d[1]]).find(|&at| field.valid(at)).context("way in")?;
+        let q = m.progress.quest.as_mut().context("Quest")?;
+        (q.pos, q.cell, q.pending) = (door, i as u8, Some(slot));
+        q.face = [0, 1].map(|i| (at[i] - door[i]).signum() * 4096);
+        m.explore();
+        assert_eq!(m.screen, Screen::Battle);
+        Ok(m)
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn a_quest_fight_begins_and_ends_where_they_stand() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("Tobal 2")?);
+        let mut m = met(&root)?;
+        let floor = |m: &Menu, f: &Fight, i: usize| [0, 1].map(|a| m.adventure.anchor[a] + f.players[i].pos[a].round() as i32);
+        let mut f = Fight::matchup(&root, m.picks)?;
+        let mut r = Round::default();
+        r.start(&mut f, &m);
+        let (from, foe) = (m.progress.quest.as_ref().context("Quest")?.pos, m.adventure.field.as_ref().context("field")?.sites[usize::from(m.progress.quest.as_ref().context("Quest")?.cell)].at);
+        assert_eq!([floor(&m, &f, 0), floor(&m, &f, 1)], [from, foe]);
+        // The hero looks where he likes, until the opponent is near.
+        let up = Pad { up: true, ..Pad::default() };
+        let mut free = 0;
+        for _ in 0..600 {
+            f.players.iter_mut().for_each(|p| p.hp = 200);
+            let hero = &f.players[0];
+            m.look(Some((hero.pos.to_array(), hero.face.to_array())));
+            r.step(&mut f, &mut m, [up, Pad::default()]);
+            let far = f.players[0].pos.distance(f.players[1].pos);
+            if f.players[0].free.is_none() {
+                break;
+            }
+            assert!(far > 2900., "{far}");
+            free += 1;
+        }
+        assert!(free > 5 && f.players[0].free.is_none(), "{free}");
+        // He goes on from where he is when it is over, and may walk before.
+        f.players[1].hp = 0;
+        r.step(&mut f, &mut m, Default::default());
+        assert_eq!((f.ended, f.winner), (1, Some(0)));
+        for _ in 0..64 {
+            r.step(&mut f, &mut m, [Pad { down: true, ..Pad::default() }, Pad::default()]);
+        }
+        let at = floor(&m, &f, 0);
+        m.result(f.winner, [200, 0]);
+        assert_eq!(m.screen, Screen::Explore);
+        let q = m.progress.quest.as_ref().context("Quest")?;
+        assert!((0..2).all(|i| (q.pos[i] - at[i]).abs() <= 1), "{:?} {at:?}", q.pos);
+        assert!((glam::Vec2::from_array(q.face.map(|v| v as f32 / 4096.)) - f.players[0].face).length() < 0.01);
         Ok(())
     }
     #[test]

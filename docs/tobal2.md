@@ -100,7 +100,7 @@ fighter, the second to confirm gets the costume that is left. Confirm with Start
 attack. On the title and select screens, Back or the guard button goes back
 one step. Back on the title returns to Game data.
 
-During a fight, Start skips READY, pauses or resumes. Escape or Back leaves the match. M toggles sound on a keyboard.
+During a fight, Start skips READY (there is none in Quest), pauses or resumes. Escape or Back leaves the match. M toggles sound on a keyboard.
 
 | Action | Player 1 | Player 2 |
 | --- | --- | --- |
@@ -272,7 +272,10 @@ in a room that is won, but not where someone still stands. Those who chase or
 flee do not go into such a room either, and those who wander turn only at walls. The random numbers
 are not those of the original.
 The walls, the turns of the floor meshes and their three levels of detail are
-those of the disc, and the hero cannot walk through a wall. When a fight begins, gates fall in the ways out of its
+those of the disc, and the hero cannot walk through a wall. A fight begins without a break: the opponent
+stands where its flame was, and the hero goes on with his step. He faces the opponent once it is within 3072 units,
+and until then he goes where he likes. When it is beaten he walks on, and 64 ticks later the fight is over. There is no
+READY and no word on how it ended, unless the hero loses. When a fight begins, gates fall in the ways out of its
 room, or on all open sides of a tile between two rooms, and rise again after it. The map says which mesh they have. On a
 map that is not made anew, its own doors about that part of the floor do this. The original reads from a script which of
 these close, and keeps some shut until the story opens them, which ours does not.

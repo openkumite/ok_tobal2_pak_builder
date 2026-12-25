@@ -107,6 +107,8 @@ impl Captions {
             if self.lit {
                 text(Size::Small, (At::Center, 256, 200), "PAUSE", PLAIN);
             }
+        } else if self.quest && f.winner == Some(0) {
+            // (the hero just goes on)
         } else if (1..=VERDICT).contains(&f.ended) {
             text(Size::Big, (At::Center, 256, 216), f.verdict(), CAPTION);
         } else if f.ended > VERDICT && self.quest && f.winner != Some(0) {
