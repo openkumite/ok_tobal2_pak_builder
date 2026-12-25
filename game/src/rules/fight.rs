@@ -192,19 +192,24 @@ impl Pose {
 #[derive(Clone, Copy, Default)]
 struct Impact {
     rows: [u8; 2],
+    /// Whether it throws one off its feet who is still alive, too (0x8004eb58).
+    drops: [bool; 2],
     angle: u16,
-    /// How far it throws, of 30.
-    push: u8,
+    /// How far it throws, of 30, and how far one who is knocked out.
+    push: [u8; 2],
+    last: u8,
 }
+/// That of a spell, and of what is thrown (0x800c9ab0).
+const SPELL: Impact = Impact { rows: [14; 2], drops: [true; 2], angle: 0, push: [30; 2], last: 30 };
 impl Impact {
     fn read(script: &[u8]) -> Self {
-        if let [4, height, _, _, lo, hi, _, _, 0x20, _, _, _, ordinary, _, counter, _, _, _, _, _, _, _, _, _, _, push, ..] = script {
-            // Zero on a body blow delegates to a contextual response.
-            // Use a standing recoil until airborne responses are decoded.
-            let row = |id: u8| if id == 0 && *height == 1 { 14 } else { id };
-            Self { rows: [row(*ordinary), row(*counter)], angle: u16::from_le_bytes([*lo, *hi]), push: *push }
+        if let [4, _, _, _, lo, hi, _, _, 0x20, _, _, _, ordinary, falls, counter, trips, far, further, _, _, _, _, _, _, _, push, ..] = script {
+            // (without a reaction it is the next byte's, with the force of a last blow)
+            let row = |id: u8, fall: u8, far: u8| if id == 0 { (fall, far) } else { (id, *push) };
+            let [a, b] = [row(*ordinary, *falls, *far), row(*counter, *trips, *further)];
+            Self { rows: [a.0, b.0], drops: [*ordinary == 0, *counter == 0], angle: u16::from_le_bytes([*lo, *hi]), push: [a.1, b.1], last: *far }
         } else {
-            Self { push: 30, ..Self::default() }
+            Self { push: [30; 2], last: 30, ..Self::default() }
         }
     }
     fn quadrant(self, from: Vec2, to: Vec2) -> u8 {
@@ -249,17 +254,23 @@ struct Blow {
     guarded: bool,
     kind: u8,
     counter: bool,
+    /// It throws one off its feet who is still alive, too.
+    drops: bool,
+    /// It flew.
+    spell: bool,
     reaction: Option<u16>,
     /// Ticks until the attacker's move is over.
     left: i32,
     way: Vec2,
-    push: f32,
+    push: [f32; 2],
     /// The fall, if it is the last one.
     fall: [usize; 2],
 }
 
 #[derive(Clone)]
 struct Motion {
+    /// When one who falls leaves the ground.
+    leaves: usize,
     impact: Impact,
     cast: Option<Cast>,
     frames: Vec<Pose>,
@@ -331,6 +342,7 @@ impl Motion {
                 _ => None,
             })
         });
+        let leaves = if let [0x0b, leaves, ..] = script { usize::from(*leaves) } else { 0 };
         let height = |p: &Pose| p.points[0].y;
         let ground = height(&frames[0]) * 0.35;
         let lands = (height(&frames[frames.len() - 1]) < ground).then(|| {
@@ -342,6 +354,7 @@ impl Motion {
         });
         Ok(Self {
             impact: Impact::read(play.action().script),
+            leaves,
             cast: Cast::read(play.action().script),
             startup: frames.iter().position(|p| p.phase == Phase::Active).unwrap_or(0),
             frames,
@@ -753,6 +766,10 @@ impl Fighter {
     }
     /// Go on with a push. Nothing slows it down in the air.
     fn glide(&mut self) {
+        // (0x8002e6d8: not before it has left the ground)
+        if matches!(self.state, State::Hit | State::Down) && self.frame < self.library.clips[&self.id].leaves {
+            return;
+        }
         self.pos += self.slide;
         let taken = match self.fallen() {
             Some(false) => return,
@@ -995,18 +1012,20 @@ impl Fighter {
     /// What a contact of this fighter's move does, before either side reacts.
     fn blow(&self, enemy: &Self, hit: Touch, melee: bool, counter: bool, reactions: Option<&Reactions>) -> Blow {
         let motion = &self.library.clips[&self.id];
-        let reaction = reactions.filter(|_| melee).and_then(|t| t.action(motion.impact.rows[usize::from(counter)], enemy.low, motion.impact.quadrant(self.face, enemy.front())));
+        let impact = if melee { motion.impact } else { SPELL };
+        let reaction = reactions.and_then(|t| t.action(impact.rows[usize::from(counter)], enemy.low, impact.quadrant(self.face, enemy.front())));
         let left = motion.frames.len().saturating_sub(self.frame).min(24) as i32;
-        let impact = if melee { motion.impact } else { Impact { push: 30, ..Impact::default() } };
         Blow {
             damage: hit.damage,
             guarded: hit.guarded,
             kind: if melee { motion.kind } else { 1 },
             counter: melee && counter,
             reaction,
+            drops: impact.drops[usize::from(counter)],
+            spell: !melee,
             left,
             way: impact.way(self.face),
-            push: f32::from(impact.push) / 30.,
+            push: [impact.push[usize::from(counter)], impact.last].map(|v| f32::from(v) / 30.),
             fall: [impact.side(), hit.part],
         }
     }
@@ -1035,9 +1054,10 @@ impl Fighter {
         let force = match (b.guarded, last) {
             (true, _) => 786,
             (_, true) => 1638,
+            _ if b.drops => 1638,
             _ => 983,
         };
-        let part = if b.guarded { 1. } else { b.push } * if self.low { 0.5 } else { 1. };
+        let part = if b.guarded { 1. } else { b.push[usize::from(last)] } * if self.low { 0.5 } else { 1. };
         self.slide = b.way * part * 4. * ((2 * raw * force) as f32 / weight).sqrt();
         if b.guarded {
             self.taken = 0;
@@ -1056,6 +1076,8 @@ impl Fighter {
         self.stun = if clip.lands.is_none() && clip.frames.iter().any(|p| height(p) < 0.5 * height(&clip.frames[0])) {
             // (one who sinks to its knees gets up first)
             clip.frames.len().min(255) as u8
+        } else if b.drops {
+            (if b.spell { raw } else { raw * 2 / 3 }).clamp(1, 192) as u8
         } else {
             (raw * 3 / 8 + b.left / 4 + 8 + extra).clamp(0, 192) as u8
         };
@@ -1204,7 +1226,7 @@ impl Fight {
         // Only decode the responses the other fighters can actually call.
         for (i, j) in pairs {
             let Some(table) = &table else { break };
-            let rows = players[i].library.clips.values().filter(|m| m.damage > 0).flat_map(|m| m.impact.rows).collect::<std::collections::BTreeSet<_>>();
+            let rows = players[i].library.clips.values().filter(|m| m.damage > 0).flat_map(|m| m.impact.rows).chain(SPELL.rows).collect::<std::collections::BTreeSet<_>>();
             let shape = players[j].shape.clone();
             let clips = &mut std::sync::Arc::get_mut(&mut players[j].library).context("reaction table already shared")?.clips;
             for id in rows.into_iter().flat_map(|row| [false, true].into_iter().flat_map(move |low| (0..4).filter_map(move |quadrant| table.action(row, low, quadrant)))) {
@@ -1441,7 +1463,8 @@ mod tests {
                 clips.insert(
                     id,
                     Motion {
-                        impact: Impact { push: 30, ..Impact::default() },
+                        leaves: 0,
+                        impact: Impact { push: [30; 2], last: 30, ..Impact::default() },
                         cast: None,
                         frames: vec![pose; 4],
                         links: Links::read(&[], 4)?,
@@ -1853,11 +1876,11 @@ mod roster_tests {
         for (slot, entry) in entries.iter().enumerate() {
             let mut hits = [false; 2];
             // (the biggest creatures can shove one who only stands there out of the ring before they hit: then it plays)
-            for (side, level) in (0..2).flat_map(|side| (1..=4).map(move |level| (side, level))) {
+            for (side, level, foe) in (0..2).flat_map(|side| (1..=4).map(move |level| (side, level, 0)).chain([(side, 2, 1), (side, 2, 2)])) {
                 if hits[side] {
                     continue;
                 }
-                let mut picks = [Pick::default(); 2];
+                let mut picks = [Pick::first(foe); 2];
                 picks[side] = Pick::first(slot);
                 let mut f = Fight::matchup(root, picks)?;
                 assert_eq!(f.players[side].name, entry.name);
@@ -1885,6 +1908,37 @@ mod roster_tests {
             }
         }
         assert!(missed.is_empty(), "{missed:?}");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_blow_without_a_reaction_throws_one_off_its_feet() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        for a in 0..10 {
+            let f = Fight::matchup(&root, [Pick::first(a), Pick::first(3)])?;
+            let table = f.reactions.as_ref().context("reactions")?;
+            let strikes = f.players[0].library.clips.values().filter(|m| m.damage > 0).map(|m| m.impact).chain([SPELL]);
+            let falls = strikes.flat_map(|m| [0, 1].map(|i| (m.drops[i], m.rows[i]))).filter(|v| v.0).map(|v| v.1).collect::<Vec<_>>();
+            assert!(falls.len() > 4, "{a}: {falls:?}");
+            for id in falls.iter().flat_map(|&row| [false, true].into_iter().flat_map(move |low| (0..4).map(move |q| (row, low, q)))).filter_map(|(row, low, q)| table.action(row, low, q)) {
+                assert!(f.players[1].library.clips[&id].lands.is_some(), "{a}: {id}");
+            }
+        }
+        // Someone struck by a spell flies, lies and gets up.
+        let mut f = Fight::matchup(&root, [Pick::first(0), Pick::first(3)])?;
+        f.step([Pad::default(); 2]);
+        f.step([Pad { buttons: 3, ..Pad::default() }, Pad::default()]);
+        let mut seen = Vec::new();
+        for _ in 0..300 {
+            f.step([Pad::default(); 2]);
+            let p = &f.players[1];
+            let now = (p.state, p.fallen());
+            if p.hp < HEALTH && seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        assert!(seen.starts_with(&[(State::Hit, Some(false)), (State::Hit, Some(true))]), "{seen:?}");
+        assert!(matches!(seen[2].0, State::Rise | State::Falling), "{seen:?}");
         Ok(())
     }
 }
