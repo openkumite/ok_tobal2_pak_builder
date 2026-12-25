@@ -85,6 +85,9 @@ const GRAVITY: f32 = 677. / 64.;
 const THROWN: f32 = 853. / 4096. * std::f32::consts::TAU;
 /// How far one turns to its opponent per tick (0x80036154).
 const TURN: f32 = 32. / 4096. * std::f32::consts::TAU;
+/// How deep two bodies are in each other for a strike to go after the opponent, and how far off its aim it may be.
+const CLOSE: f32 = 52.;
+const STEERS: f32 = 284. / 4096. * std::f32::consts::TAU;
 /// An angle of the disc, which counts the other way round.
 fn angle(units: u16) -> f32 {
     -f32::from(units as i16) * std::f32::consts::TAU / 4096.
@@ -568,6 +571,8 @@ pub struct Fighter {
     offset: f32,
     /// What is left of an extra turn to one who is not ahead, over the startup of an attack.
     wheel: f32,
+    /// Whether its body is in that of the opponent.
+    close: bool,
     pub pose: Pose,
     pub bearing: Bearing,
     pub hp: i32,
@@ -649,6 +654,7 @@ impl Fighter {
             face: -START[i].normalize(),
             offset: 0.,
             wheel: 0.,
+            close: false,
             pose,
             bearing: Bearing::default(),
             hp: HEALTH,
@@ -785,7 +791,11 @@ impl Fighter {
     /// Two bodies do not go through each other.
     fn part(a: &mut Self, b: &mut Self) {
         if a.state != State::Falling && b.state != State::Falling {
-            let [x, y] = body::push((a.pos, &a.volumes, a.solid(), a.stats.weight), (b.pos, &b.volumes, b.solid(), b.stats.weight));
+            let deep = body::depth((&a.volumes, a.solid()), (&b.volumes, b.solid()));
+            let [x, y] = body::push((a.pos, a.stats.weight), (b.pos, b.stats.weight), deep);
+            // (nothing goes after one who is thrown off its feet)
+            let close = deep.is_some_and(|v| v >= CLOSE);
+            (a.close, b.close) = (a.close || close && b.fallen().is_none(), b.close || close && a.fallen().is_none());
             a.shift(x);
             b.shift(y);
         }
@@ -799,13 +809,19 @@ impl Fighter {
     fn safe(&self) -> bool {
         matches!(self.state, State::Down | State::Rise | State::Falling | State::Paired) || self.fallen() == Some(true)
     }
-    fn turn(&mut self) {
+    /// Turn to its aim, or first take a new one: this way.
+    fn turn(&mut self, new: Option<Vec2>) {
         let motion = &self.library.clips[&self.id];
         // An extra turn is over when the strike begins, or after five frames if there is none (0x80036364, 0x800364c8).
         let left = if motion.flags & 0x200 != 0 { motion.startup } else { 5 }.saturating_sub(self.frame);
         let more = if left > 0 { self.wheel / left as f32 } else { 0. };
         self.wheel -= more;
-        let (most, angle) = (TURN + more, self.front().angle_to(self.aim));
+        // (a strike follows an opponent it is in touch with, unless that one is too far to the side: 0x80036404)
+        let mut most = TURN + more;
+        if let Some(aim) = new.filter(|_| self.front().angle_to(self.aim).abs() < STEERS) {
+            (self.aim, most) = (aim, 4. * TURN + more);
+        }
+        let angle = self.front().angle_to(self.aim);
         if angle.is_finite() {
             self.face = Vec2::from_angle(angle.clamp(-most, most)).rotate(self.face).normalize_or(self.face);
         }
@@ -949,6 +965,7 @@ impl Fighter {
             return;
         }
         self.mark = other;
+        let close = std::mem::take(&mut self.close);
         let again = self.conjure(p.buttons & 7 != 0);
         let dir = (other - self.pos).normalize_or_zero();
         let attack = if press & 2 != 0 {
@@ -1057,7 +1074,8 @@ impl Fighter {
         }
         // (a strike goes where the opponent was when it began)
         if matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike) && !held {
-            self.turn();
+            let steers = self.state == State::Strike && matches!(self.pose.phase, Phase::Startup | Phase::Active);
+            self.turn(Some(dir).filter(|v| close && steers && v.length_squared() > 0.5));
         }
         let next = self.fly();
         let motion = &self.library.clips[&self.id];
@@ -2105,6 +2123,29 @@ mod roster_tests {
             }
         }
         assert!((800. ..3000.).contains(&far) && !f.ring_out, "{far}");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_strike_goes_after_an_opponent_it_touches() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        // How far off a strike is after a few ticks, when the opponent has moved by an angle since it began.
+        let off = |degrees: f32, close: bool| -> Result<f32> {
+            let mut f = Fight::matchup(&root, [Pick::first(0), Pick::first(3)])?;
+            let a = &mut f.players[0];
+            let ahead = |a: &Fighter, turn: f32| a.pos + Vec2::from_angle(turn.to_radians()).rotate(a.face) * 700.;
+            let to = ahead(a, 0.);
+            a.advance(Pad::default(), to);
+            a.advance(Pad { buttons: 1, ..Pad::default() }, to);
+            assert_eq!(a.state, State::Strike);
+            let to = ahead(a, degrees);
+            for _ in 0..4 {
+                a.close = close;
+                a.advance(Pad::default(), to);
+            }
+            Ok(a.front().angle_to(to - a.pos).to_degrees().abs())
+        };
+        assert!(off(20., true)? < 4. && off(20., false)? > 15.);
         Ok(())
     }
 }

@@ -352,6 +352,7 @@ What comes from the disc:
   force and distance. So does a spell. The rest make one flinch.
 - Falls: a body in the air goes up and down by its weight and the blow, its clip waits for the ground, and landing costs
   a little health but never the last. A hit in the air has a reaction, height and distance of its own.
+- A strike goes where the opponent was when it began. If the bodies touch, it follows an opponent who is not too far to the side.
 - Knockback: its force, the friction of one who stands or lies, falls by the side
   and the part that was hit, getting up, and less damage for hits in a row.
 - Of two strikes that meet in one tick, the stronger counts, then the earlier one.
