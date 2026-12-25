@@ -266,8 +266,8 @@ The innkeeper, the shopkeeper, the priest and the elder stand where the original
 words, and stop the hero. The doors of Tagaro are where its table of doors has them, and the hero comes out of the
 one taken before. One walks through a door as in the original, but how near is
 our estimate, and one who still holds the direction does not go back at once. The list of destinations, the bed
-that heals and the marker that lifts curses are ours too. What villagers say after a dungeon is won is
-not used. The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the end of
+that heals and the marker that lifts curses are ours too. They know when Practice and
+the Castle are won, and the quest keeps how far they have talked. The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the end of
 those, are drawn as the original makes them. Markers stand in for the other objects. The complete
 village, the crossroads between the mines, story branches, animated objects and original camera
 still require further work. The Food gem has no effect that we found, and no opponent leaves one. A throw does not fit a hero of another size well. Food and potions cannot be
