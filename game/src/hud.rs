@@ -240,6 +240,17 @@ pub fn spell(out: &mut Frame, mem: &Vram, unit: f32, p: &Projectile, project: im
     for (at, width) in p.puffs() {
         flash(out, mem, look, &Spark { at, width: Width::World(width), light: 128 }, unit, project(at));
     }
+    if let Some(beam) = p.beam() {
+        let from = project(beam.from);
+        flash(out, mem, look, &Spark { at: beam.from, width: Width::World(beam.glow), light: 128 }, unit, from);
+        // (as far as it can be on the screen)
+        let mut ends = (1..=16).rev().map(|i| project(beam.from.lerp(beam.to, i as f32 / 16.)));
+        let end = ends.find(|p| p.z > 1. && p.x.abs() < 1024.).filter(|_| beam.half > 0. && from.z > 1.);
+        if let Some(to) = end {
+            let near = from.z.min(to.z);
+            out.band(from.truncate(), to.truncate(), ((beam.half * unit * 512. / near) as i32).max(1), near);
+        }
+    }
     for (at, thick) in p.lights() {
         let at = project(at);
         if at.z > 1. {

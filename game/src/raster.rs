@@ -306,6 +306,27 @@ impl Frame {
 }
 
 impl Frame {
+    /// Light from one point to another, added to the picture: yellow along the middle, and none `half` above and below it.
+    pub fn band(&mut self, from: Vec2, to: Vec2, half: i32, depth: f32) {
+        let depth = (depth * DEEP * ONE as f32) as i32;
+        let (left, right) = if from.x <= to.x { (from, to) } else { (to, from) };
+        let (margin, width) = (self.margin(), self.width());
+        for x in (left.x as i32).max(-margin)..(right.x as i32).min(W as i32 + margin) {
+            let part = (x as f32 - left.x) / (right.x - left.x).max(1.);
+            let y = left.lerp(right, part.clamp(0., 1.)).y as i32;
+            let Some(([_, rows], to)) = self.clip([x, y - half], [1, 2 * half]) else { continue };
+            for (i, row) in rows.enumerate() {
+                let at = to + i * width;
+                if depth <= self.z[at] {
+                    let light = 255 - 255 * (row - half).abs() / half;
+                    let light = quantize(light, DITHER[(y - half + row) as usize & 3][x as usize & 3]);
+                    for dst in &mut self.pixels[at][..2] {
+                        *dst = dst.saturating_add(light);
+                    }
+                }
+            }
+        }
+    }
     /// A square of 16 texels, stretched and added to the picture where nothing is nearer than `depth`.
     pub fn spark(&mut self, mem: &Vram, [clut, u, v]: [usize; 3], at: [i32; 2], size: i32, tint: [u8; 3], depth: f32) {
         let Some(([columns, rows], mut to)) = self.clip(at, [size; 2]) else { return };

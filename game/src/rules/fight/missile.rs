@@ -51,6 +51,9 @@ const LOB: [f32; 4] = [113., 224., 20., 96.];
 /// The ticks before a beam leaves the hand, and what it grows by.
 const WAITS: u8 = 5;
 const GROWS: f32 = 240.;
+/// A beam gets this much wider in a tick, up to about so much, and narrower at its end (0x80086188).
+const WIDENS: f32 = 20.;
+const WIDEST: f32 = 102.;
 
 /// What a spell sends out, by the fifth byte of its command (0x80099cf4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +104,7 @@ impl Spell {
     }
     /// It also hits in the hand, and is there with it.
     fn handy(self) -> bool {
-        matches!(self, Self::Orb | Self::Lob | Self::Beam | Self::Breath)
+        matches!(self, Self::Orb | Self::Lob | Self::Breath)
     }
     /// It is gone when its caster leaves the move.
     fn bound(self) -> bool {
@@ -204,6 +207,19 @@ pub struct Projectile {
     /// Which sprite of file 1089 a spell shows.
     pub look: usize,
     cloud: Option<Cloud>,
+    /// How wide a beam is, or the glow in the hand before it.
+    wide: f32,
+    /// It has hit, and is only light now.
+    spent: bool,
+}
+/// How a beam looks (0x80082d20).
+pub struct Beam {
+    pub from: Vec3,
+    pub to: Vec3,
+    /// How far its light goes up and down. None in the hand.
+    pub half: f32,
+    /// How wide the light is where it comes from.
+    pub glow: f32,
 }
 /// What a missile did.
 #[derive(Clone, Copy)]
@@ -226,13 +242,13 @@ impl Strike {
 }
 impl Projectile {
     fn thrown(thing: Thing, pos: Vec3, velocity: Vec3) -> Self {
-        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None }
+        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None, wide: 0., spent: false }
     }
     /// A spell that is still with its caster.
     fn conjure(spell: Spell, by: &Fighter, pos: Vec3) -> Self {
         // (0x80085310)
         let look = [55, 54, 57, 58, 58, 58, 53].get(roster::disc_id(by.pick.slot)).copied().unwrap_or(58);
-        Self { pos, velocity: Vec3::ZERO, damage: by.charge * POWER, life: spell.life(), thing: None, magic: Some((spell, by.id, pos)), held: true, look, cloud: None }
+        Self { pos, velocity: Vec3::ZERO, damage: by.charge * POWER, life: spell.life(), thing: None, magic: Some((spell, by.id, pos)), held: true, look, cloud: None, wide: 0., spent: false }
     }
     /// How thick a spell is now.
     fn thick(&self) -> f32 {
@@ -247,8 +263,8 @@ impl Projectile {
     pub fn lights(&self) -> impl Iterator<Item = (Vec3, f32)> {
         let (n, from, to, thick) = match self.magic {
             Some((Spell::Disc | Spell::Wave | Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
-            Some((Spell::Beam | Spell::Bolt, _, from)) if !self.held => ((from.distance(self.pos) / 150.).min(120.) as u8, from, self.pos, 150.),
-            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst, ..)) => (0, self.pos, self.pos, 0.),
+            Some((Spell::Bolt, _, from)) if !self.held => ((from.distance(self.pos) / 150.).min(120.) as u8, from, self.pos, 150.),
+            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst | Spell::Beam, ..)) => (0, self.pos, self.pos, 0.),
             Some((Spell::Wave, ..)) => (4, self.pos.with_y(1000.), self.pos.with_y(100.), 200.),
             _ => (0, self.pos, self.pos, self.thick()),
         };
@@ -270,12 +286,33 @@ impl Projectile {
     }
     /// What is left of it to see when it is over.
     fn fades(&self) -> Option<Self> {
-        self.cloud.map(|_| Self { life: 0, damage: 0, ..*self })
+        (self.cloud.is_some() || self.shines()).then_some(Self { life: 0, damage: 0, ..*self })
+    }
+    /// One tick of that. False when nothing is left.
+    fn fade(&mut self) -> bool {
+        if self.shines() {
+            self.wide -= WIDENS;
+            return self.wide > 0.;
+        }
+        self.cloud.as_mut().is_some_and(|c| (c.step(None), c.there().next().is_some()).1)
+    }
+    /// A beam that has left the hand.
+    fn shines(&self) -> bool {
+        !self.held && self.life < Spell::Beam.life() - WAITS && matches!(self.magic, Some((Spell::Beam, ..)))
+    }
+    pub fn beam(&self) -> Option<Beam> {
+        let (_, _, from) = self.magic.filter(|m| m.0 == Spell::Beam)?;
+        if !self.shines() {
+            return Some(Beam { from: self.pos, to: self.pos, half: 0., glow: 4. * self.wide });
+        }
+        // (it flickers: another width in each tick, 0x80082f48)
+        let seed = (u32::from(self.life) * 64 + self.wide as u32).wrapping_mul(0x9e37_79b9) >> 20;
+        Some(Beam { from, to: self.pos, half: self.wide, glow: 8. * self.wide * (seed as f32 / 4096. + 0.5) })
     }
     /// One tick of a spell.
     fn conjured(&mut self, spell: Spell, opponent: &Fighter) -> Option<Touch> {
         let (from, to) = self.glide(spell)?;
-        self.touch(from, to, opponent)
+        self.touch(from, to, opponent).filter(|_| !self.spent)
     }
     /// The way of a spell in this tick, if it can hit something there.
     fn glide(&mut self, spell: Spell) -> Option<(Vec3, Vec3)> {
@@ -290,7 +327,12 @@ impl Projectile {
         if ball || spell == Spell::Burst {
             self.cloud.get_or_insert(Cloud::NONE).step(ball.then_some((old, Vec3::ZERO)));
         }
-        if spell != Spell::Beam || self.life < Spell::Beam.life() - WAITS {
+        if spell == Spell::Beam && self.shines() {
+            let begins = self.life + 1 == Spell::Beam.life() - WAITS;
+            let wide = if begins { 0. } else { self.wide };
+            self.wide = if wide < WIDEST { wide + WIDENS } else { wide };
+        }
+        if spell != Spell::Beam || self.shines() {
             self.pos += self.velocity;
         }
         match spell {
@@ -309,8 +351,14 @@ impl Projectile {
             }
             _ => {}
         }
-        if (self.held && !spell.handy()) || (old == self.pos && spell == Spell::Beam && !self.held) {
+        if self.held && !spell.handy() {
             return None;
+        }
+        if spell == Spell::Beam {
+            // (in one tick where it begins, in the next where it ended, 0x80082c10)
+            let age = Spell::Beam.life() - WAITS - self.life.min(Spell::Beam.life() - WAITS);
+            let at = if age % 2 == 1 { self.magic?.2 } else { old };
+            return (age > 0).then_some((at, at));
         }
         Some((old, self.pos))
     }
@@ -412,7 +460,7 @@ impl Missiles {
         self.all().chain(&self.fading)
     }
     fn fade(&mut self) {
-        self.fading.retain_mut(|p| p.cloud.as_mut().is_some_and(|c| (c.step(None), c.there().next().is_some()).1));
+        self.fading.retain_mut(Projectile::fade);
     }
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Projectile> {
         self.flying.iter_mut().flatten().chain(&mut self.fallen)
@@ -424,7 +472,11 @@ impl Missiles {
     /// One tick of the spells where nobody fights. Points are about the hero, who has gone so far.
     pub fn roam(&mut self, by: Vec3, open: impl Fn(f32, f32) -> bool) {
         self.fade();
-        self.fading.iter_mut().filter_map(|p| p.cloud.as_mut()).for_each(|c| c.shift(-by));
+        for p in &mut self.fading {
+            p.pos -= by;
+            p.magic.iter_mut().for_each(|m| m.2 -= by);
+            p.cloud.iter_mut().for_each(|c| c.shift(-by));
+        }
         for flying in &mut self.flying {
             let Some(p) = flying else { continue };
             if let Some(cloud) = &mut p.cloud {
@@ -477,7 +529,11 @@ impl Missiles {
             Some((thing, false)) => self.fallen.push(thing),
             None => {}
         }
+        let before = self.flying[i];
         actor.hold(&mut self.flying[i]);
+        if self.flying[i].is_none() {
+            self.fading.extend(before.and_then(|p| p.fades()));
+        }
     }
     /// One tick of the missile of a fighter. A stone catches one who is weak. It does nothing to others, and no guard helps
     /// against it.
@@ -490,6 +546,11 @@ impl Missiles {
             Some(item) if item.gem() => rival.is_some_and(|r| r.accepts(item, foe.hp)),
             _ => !stone || foe.hp <= Progress::weak(rival.map(|r| &r.enemy)),
         });
+        if hit.is_some() && p.shines() {
+            // (the light stays as long as its caster)
+            p.spent = true;
+            return hit.map(|touch| Strike { touch, thing });
+        }
         if hit.is_some() {
             if thing.is_some_and(|t| t.food()) {
                 let back = p.velocity * Vec3::new(-0.5, 0.5, -0.5);
@@ -656,7 +717,10 @@ impl Fighter {
             Spell::Ball => ahead * 288. - Vec3::Y * 128.,
             _ => ahead * SPEED,
         };
-        *orb = Some(Projectile { velocity, held, cloud: before.and_then(|p| p.cloud), ..Projectile::conjure(cast.spell, self, pos) });
+        // (the glow of a beam grows in the hand, a quarter as fast)
+        let wide = before.map_or(0., |p| p.wide);
+        let wide = if wide < WIDEST { wide + WIDENS / 4. } else { wide };
+        *orb = Some(Projectile { velocity, held, wide, cloud: before.and_then(|p| p.cloud), ..Projectile::conjure(cast.spell, self, pos) });
     }
 }
 impl Motion {
@@ -760,6 +824,42 @@ mod tests {
             assert!(hit.is_some(), "{slot} {id}");
             assert_eq!((f.players[0].charge, HEALTH - f.players[0].hp), (COST, cost), "{slot} {id}");
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_beam_widens_stays_after_its_hit_and_narrows() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut f = Fight::matchup(&root, [Pick::first(3), Pick::first(3)])?;
+        f.players[1].pos = Vec2::new(3000., 0.);
+        f.step([Pad::default(); 2]);
+        f.step([Pad { buttons: 3, ..Pad::default() }, Pad::default()]);
+        let (mut halves, mut glows, mut hits) = (Vec::new(), Vec::new(), 0);
+        for _ in 0..400 {
+            let life = f.players[1].hp;
+            f.step([Pad::default(); 2]);
+            // (what the landing costs is not of the beam)
+            hits += u32::from(life - f.players[1].hp == POWER * (COST + 1));
+            if let Some(beam) = f.missiles.seen().find_map(Projectile::beam) {
+                if beam.half > 0. {
+                    halves.push(beam.half)
+                } else {
+                    glows.push(beam.glow)
+                }
+            }
+        }
+        assert_eq!((halves[..7].to_vec(), hits), (vec![20., 40., 60., 80., 100., 120., 120.], 1));
+        assert_eq!(halves[halves.len() - 6..], [120., 100., 80., 60., 40., 20.]);
+        // Not out of the hand, but right before it as soon as it flies.
+        f = Fight::matchup(&root, [Pick::first(3), Pick::first(3)])?;
+        f.players[1].pos = Vec2::new(f.players[0].pos.x + 900., 0.);
+        f.step([Pad::default(); 2]);
+        f.step([Pad { buttons: 3, ..Pad::default() }, Pad::default()]);
+        while f.players[1].hp == HEALTH {
+            f.step([Pad::default(); 2]);
+        }
+        assert!(f.missiles.flying[0].is_some_and(|p| p.spent && p.shines()));
+        assert!(halves.len() > 20 && glows.windows(2).all(|w| w[0] <= w[1]));
         Ok(())
     }
     #[test]
