@@ -212,6 +212,7 @@ impl MatchScene {
         let out = &mut self.frame;
         if let (Some(room), Some(field)) = (&mut self.room, &m.adventure.field) {
             room.draw(out, &view, field.gates());
+            hud::lights(out, &self.hud, &field.lights, f.ticks, |at, v| view.project(raised(at, 0.) + v));
         }
         out.clear_depth();
         let project = |p| view.project(p + offset);
@@ -270,6 +271,7 @@ impl MatchScene {
                 },
         };
         room.draw(out, &view, field.gates());
+        hud::lights(out, &self.hud, &field.lights, tick, |at, v| view.project(raised(at, 0.) + v));
         let side = out.margin() as f32;
         let bodies = &mut self.bodies;
         out.clear_depth();
@@ -644,6 +646,7 @@ impl MatchScene {
             self.stage.sky.draw(out, cam.right.to_angle());
         } else if let (Some(room), Some(field)) = (&mut self.room, heroes.first().and_then(|m| m.adventure.field.as_ref())) {
             room.draw(out, &view, field.gates());
+            hud::lights(out, &self.hud, &field.lights, tick, |at, v| view.project(raised(at, 0.) + v));
         } else {
             out.fill(0, H, [0; 3]);
         }

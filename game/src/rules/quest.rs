@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub mod field;
 pub mod ground;
 pub mod items;
+pub mod light;
 mod maze;
 pub mod walker;
 use field::{Place, Point};
