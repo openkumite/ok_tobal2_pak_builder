@@ -2,6 +2,7 @@
 //! terrain from the pack when entering a room or loading a save.
 use super::items::Item;
 use super::{
+    board,
     eye::Stand,
     ground::{self, Gates, Ground},
     items,
@@ -880,15 +881,22 @@ impl Quest {
         let near = self.litter.iter().enumerate().map(|(i, &(item, at))| (distance(self.pos, at), i, item));
         near.filter(|n| n.0 < REACH * REACH).min_by_key(|n| n.0).map(|(_, i, item)| (i, item))
     }
-    /// Pick it up, and what to say about it (0x80093c24).
-    pub fn pick_up(&mut self) -> Option<String> {
-        let (i, item) = self.at_feet()?;
+    /// Pick it up, if there is something (0x80093c24).
+    pub fn pick_up(&mut self) -> bool {
+        let Some((i, item)) = self.at_feet() else { return false };
         if !self.pack.insert(item) {
-            return Some("BAG IS FULL".into());
+            self.pack.said.both(board::REFUSED, "Bag is full");
+            return true;
         }
         let (_, at) = self.litter.remove(i);
         self.story.gifted |= self.place == Place::Town && (item.id(), at) == (world::GIFT, world::GIFT_AT);
-        Some(format!("Got {}", self.pack.name(item)))
+        self.got(item);
+        true
+    }
+    /// Money and what opens doors have a sound of their own.
+    pub fn got(&mut self, item: Item) {
+        let special = item.id() == Item::MONEY || world::RELICS.contains(&item.id());
+        self.pack.said.both(if special { board::GOT } else { board::PICK_UP }, format!("Got {}", self.pack.title(item)));
     }
     pub fn throw(&mut self) {
         if self.pack.ready().is_some() {
@@ -917,15 +925,17 @@ mod tests {
         let stone = Item::with(Item::STONE, 2);
         q.litter = vec![(stone, [5000, 6100]), (Item::new(1), [5600, 5000]), (stone, [5300, 5000])];
         assert_eq!(q.at_feet(), Some((2, stone)));
-        assert!(q.pick_up().is_some());
+        assert!(q.pick_up());
+        assert_eq!(std::mem::take(&mut q.pack.said).noises, [board::PICK_UP]);
         assert_eq!((q.stones(), q.litter.len()), (2, 2));
         // A full bag takes nothing but what it has already, and the thing stays.
         while q.pack.insert(Item::new(2)) {}
-        assert_eq!(q.pick_up().as_deref(), Some("BAG IS FULL"));
+        assert!(q.pick_up());
+        assert_eq!(q.pack.said.lines, ["Bag is full"]);
         assert_eq!(q.litter.len(), 2);
         // The rest is out of reach, and gone on another floor.
         q.pos = [5000, 1000];
-        assert_eq!(q.pick_up(), None);
+        assert!(!q.pick_up());
         let kept: Quest = serde_json::from_str(&serde_json::to_string(&q).unwrap()).unwrap();
         assert_eq!(kept.litter, q.litter);
         q.descend([5000, 1000]);

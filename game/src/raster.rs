@@ -149,6 +149,14 @@ impl Frame {
             to += self.width();
         }
     }
+    /// Half as bright as before.
+    pub fn dim(&mut self, [x, y, w, h]: [usize; 4]) {
+        for y in y..(y + h).min(H) {
+            for px in self.row(x, y).iter_mut().take(w) {
+                px[..3].iter_mut().for_each(|c| *c /= 2);
+            }
+        }
+    }
     pub fn clear_depth(&mut self) {
         self.behind = false;
         self.z.fill(FAR)

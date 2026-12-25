@@ -178,15 +178,28 @@ fn selection(out: &mut Frame, mem: &Vram, m: &Menu, tick: u32) {
 }
 // Small monospaced labels keep the same advance on every host. The
 // English patch uses a different alphabet from the fighter-name atlas.
-pub(super) fn text(out: &mut Frame, x: usize, y: usize, s: &str, color: [u8; 3]) {
-    label(out, x, y, s, color, 17);
+/// The color of a text at its top and at its bottom.
+#[derive(Clone, Copy)]
+pub(super) struct Ink([[u8; 3]; 2]);
+impl Ink {
+    /// The line of a menu that is chosen (0x800c5000).
+    pub const CHOSEN: Self = Self([[255; 3], [255, 0, 0]]);
+}
+impl From<[u8; 3]> for Ink {
+    /// (0x800c4f50: one and a half times as bright at the top, half as bright at the bottom)
+    fn from(color: [u8; 3]) -> Self {
+        Self([color.map(|c| (u16::from(c) * 3 / 2).min(255) as u8), color.map(|c| c / 2)])
+    }
+}
+pub(super) fn text(out: &mut Frame, x: usize, y: usize, s: &str, color: impl Into<Ink>) {
+    label(out, x, y, s, color.into(), 17);
 }
 
 pub(super) fn small(out: &mut Frame, x: usize, y: usize, s: &str, color: [u8; 3]) {
-    label(out, x, y, s, color, 9);
+    label(out, x, y, s, Ink([color; 2]), 9);
 }
 
-fn label(out: &mut Frame, x: usize, y: usize, s: &str, color: [u8; 3], step: usize) {
+fn label(out: &mut Frame, x: usize, y: usize, s: &str, Ink([top, bottom]): Ink, step: usize) {
     let width = step / 8;
     for (i, c) in s.chars().enumerate() {
         if x + step * i + width * 7 > W {
@@ -269,6 +282,7 @@ fn label(out: &mut Frame, x: usize, y: usize, s: &str, color: [u8; 3], step: usi
             _ => [0; 7],
         };
         for (j, row) in rows.into_iter().enumerate() {
+            let color = std::array::from_fn(|c| ((usize::from(top[c]) * (6 - j) + usize::from(bottom[c]) * j) / 6) as u8);
             for k in 0..7 {
                 if row & (64 >> k) != 0 {
                     let x = x + step * i + width * k;

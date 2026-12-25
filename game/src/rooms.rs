@@ -1,5 +1,5 @@
 //! Native Quest tile rendering in local motion coordinates.
-use super::super::raster::H;
+use super::super::raster::{H, W};
 use super::*;
 use crate::rules::fight::missile::{self, Missiles};
 use crate::rules::quest::{field as quest_field, ground as quest_ground};
@@ -209,11 +209,12 @@ impl View {
 }
 
 use super::super::{
-    art::{small, text},
+    art::{small, text, Ink},
     hud,
     menu::{adventure::Panel, Menu, Mode},
 };
 use crate::rules::quest::{
+    board::{Board, TALL},
     eye::{self, Eye},
     field::{Event, Place, Plot, Side},
     items::{rules, Item, Pack, Status, SHELF, STATS},
@@ -282,6 +283,7 @@ impl MatchScene {
             let hp = format!("HP {}", f.players[1].hp);
             line(out, 486 - 17 * hp.len(), 94, &hp, WHITE);
         }
+        said(out, &m.adventure.board);
         &out.pixels
     }
     pub(crate) fn exploration(&mut self, m: &Menu, f: &Fight, tick: u32) {
@@ -368,8 +370,7 @@ impl MatchScene {
         }
         match a.panel {
             Panel::Walk => {
-                if a.timer > 0 {
-                    bar(out, &a.note);
+                if a.board.shown().is_some() {
                 } else if let Some((_, item)) = q.at_feet() {
                     bar(out, &format!("TAKE {}", bag.name(item)));
                 } else if let Some((_, event)) = field.near(q) {
@@ -380,7 +381,7 @@ impl MatchScene {
             Panel::Rest => bar(out, "RESTING"),
             Panel::Over => hud::game_over(out, &self.hud, &self.fonts),
             Panel::Status => {
-                status(out, bag, a.row, (a.timer > 0).then_some(a.note.as_str()));
+                status(out, bag, a.row);
                 // Keep the equipment figure in its own small viewport.
                 out.clear_depth();
                 bodies[0].hidden = false;
@@ -440,9 +441,7 @@ impl MatchScene {
                     Panel::Buy => bag.shop.get(a.row).copied(),
                     _ => bag.bag.get(a.row).copied(),
                 };
-                if a.timer > 0 {
-                    bar(out, &a.note);
-                } else if let Some(item) = item {
+                if let Some(item) = item {
                     bar(out, &bag.note(item));
                 }
                 if matches!(state, Panel::Sell | Panel::Buy) {
@@ -450,6 +449,7 @@ impl MatchScene {
                 }
             }
         }
+        said(out, &a.board);
     }
 }
 fn dialogue(out: &mut Frame, page: Option<&str>, tick: u32) {
@@ -467,11 +467,10 @@ fn dialogue(out: &mut Frame, page: Option<&str>, tick: u32) {
     }
 }
 
-fn status(out: &mut Frame, bag: &Pack, choice: usize, note: Option<&str>) {
+fn status(out: &mut Frame, bag: &Pack, choice: usize) {
     list_with_width(out, &["Item", "Rest", "Equip"], choice, 158, 132);
     window(out, 12, 302, 488, 34);
-    let hint = ["Manage items in the bag.", "Rest to recover HP.", "Change your equipment."];
-    text(out, 27, 312, note.unwrap_or(hint[choice]), WHITE);
+    text(out, 27, 312, ["Manage items in bag.", "Rest to recover life", "Equip stones."][choice], WHITE);
     out.rect([0, 338, 512, 116], [0, 0, 6]);
     const LINES: [u8; 3] = [28, 70, 174];
     // The left and right sides of the body use separate experience counters.
@@ -560,7 +559,7 @@ fn bar(out: &mut Frame, s: &str) {
 }
 fn bar_in(out: &mut Frame, width: usize, s: &str) {
     window(out, 34, 411, width, 37);
-    text(out, 34 + width / 2 - 17 * s.len().min(width / 17 - 2) / 2, 422, s, GOLD);
+    text(out, 34 + width / 2 - 17 * s.len().min(width / 17 - 2) / 2, 422, s, WHITE);
 }
 /// The map of a floor, and on it the hero as an arrow (0x8006ac04).
 fn map(out: &mut Frame, mem: &Vram, plots: &[Plot], width: usize, q: &Quest, tick: u32) {
@@ -590,18 +589,56 @@ fn map(out: &mut Frame, mem: &Vram, plots: &[Plot], width: usize, q: &Quest, tic
     out.clear_depth();
     out.triangle(mem, None, [corner(ahead * 9., Vec3::new(pulse, 255., 255.)), corner((-ahead + ahead.perp()) * 5., back), corner((-ahead - ahead.perp()) * 5., back)]);
 }
+/// The corners of a window: at the top on the left and on the right, then below (0x800f8ea6, 0x800a2d34).
+const BLUES: [[u8; 3]; 4] = [[0, 0, 200], [0, 0, 159], [0, 0, 80], [0, 0, 68]];
+const REDS: [[u8; 3]; 4] = [[229, 0, 63], [132, 33, 40], [80, 0, 26], [225, 0, 58]];
 fn window(out: &mut Frame, x: usize, y: usize, w: usize, h: usize) {
-    out.rect([x, y, w, h], [204, 208, 221]);
-    for i in 2..h - 2 {
-        let c = 1. - i as f32 / h as f32;
-        out.rect([x + 2, y + i, w - 4, 1], [(10. + c * 18.) as u8, (10. + c * 42.) as u8, (52. + c * 103.) as u8]);
+    pane(out, [x, y, w, h], BLUES);
+}
+/// A window with its shadow and its frame, which is around it (0x800a2a20, 0x800a2190).
+fn pane(out: &mut Frame, [x, y, w, h]: [usize; 4], [a, b, c, d]: [[u8; 3]; 4]) {
+    const SHADOW: usize = 12;
+    out.dim([x + w, y + SHADOW, SHADOW, h.saturating_sub(SHADOW)]);
+    out.dim([x + SHADOW, y + h, w, SHADOW]);
+    let mix = |a: [u8; 3], b: [u8; 3], i: usize, n: usize| -> [u8; 3] { std::array::from_fn(|k| ((usize::from(a[k]) * (n - i) + usize::from(b[k]) * i) / n) as u8) };
+    for j in 0..h {
+        let (from, to) = (mix(a, c, j, h), mix(b, d, j, h));
+        for i in 0..w {
+            out.rect([x + i, y + j, 1, 1], mix(from, to, i, w));
+        }
+    }
+    for (color, out_by, wide, tall) in [([128; 3], 3, 3, 4), ([255; 3], 2, 1, 2)] {
+        let (up, down) = (y - tall - usize::from(tall == 2), y + h + usize::from(tall == 2));
+        for y in [up, down] {
+            out.rect([x + 1, y, w - 2, tall], color);
+        }
+        for x in [x - out_by, x + w + out_by - wide] {
+            out.rect([x, y, wide, h], color);
+        }
+    }
+    // (the corners are cut)
+    for x in [x - 2, x + w - 1] {
+        for y in [y - 2, y + h - 1] {
+            out.rect([x, y, 3, 3], [192; 3]);
+        }
+    }
+}
+/// What there is to say, over all else (0x800a44dc).
+fn said(out: &mut Frame, board: &Board) {
+    let Some((line, foe, tall)) = board.shown() else { return };
+    let line: String = line.chars().take(27).collect();
+    let (w, h) = (line.len() * 17 + 36, usize::from(tall));
+    let x = (W - w) / 2;
+    pane(out, [x, 152 + (usize::from(TALL) - h) / 2, w, h], if foe { REDS } else { BLUES });
+    if tall == TALL {
+        text(out, x + 18, 163, &line, WHITE);
     }
 }
 fn row(out: &mut Frame, x: usize, y: usize, s: &str, on: bool) {
     if on {
         text(out, x, y, ">", [255, 64, 32]);
     }
-    text(out, x + 27, y, s, if on { GOLD } else { WHITE });
+    text(out, x + 27, y, s, if on { Ink::CHOSEN } else { WHITE.into() });
 }
 fn list(out: &mut Frame, items: &[&str], active: usize, y: usize) {
     list_with_width(out, items, active, y, 270);

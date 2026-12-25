@@ -1,5 +1,8 @@
 //! Items, status and levels of a Quest hero, with the tables of the disc.
-use super::world::RELICS;
+use super::{
+    board::{self, Said},
+    world::RELICS,
+};
 use crate::rules::fight::missile::Thing;
 use ok_tobal2_converter::rules::{Enemy, Item as Row, Rules, Use, COLORS, FILE};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -58,7 +61,7 @@ impl Item {
     const EMPTY: u8 = 39;
     const FULL: u8 = 40;
     pub const STONE: u8 = 41;
-    const MONEY: u8 = 56;
+    pub const MONEY: u8 = 56;
     const BONE: u8 = 59;
     pub const fn new(id: u8) -> Self {
         Self(id as u32)
@@ -285,6 +288,7 @@ impl Rival {
         }
         let gem = if gem.id() == Item::EMPTY {
             *hp = 1;
+            self.pack.said.both(board::GOOD, "Life Gem absorbed Life");
             gem.filled()
         } else {
             gem
@@ -292,6 +296,8 @@ impl Rival {
         if let Some(slot) = self.pack.gems.iter_mut().find(|g| g.is_none()) {
             *slot = Some(gem);
         }
+        let name = self.pack.name(Item(gem.0 & !Item::UNKNOWN));
+        self.pack.said.both(board::WORN, format!("{name} equipped"));
         self.measure();
         *hp = (*hp).min(self.enemy.life.into());
     }
@@ -303,6 +309,9 @@ impl Rival {
     }
     pub fn status(&self) -> &Status {
         &self.pack.status
+    }
+    pub fn said(&mut self) -> &mut Said {
+        &mut self.pack.said
     }
     /// One tick of what works on it.
     pub fn tick(&mut self, hp: &mut i32) {
@@ -319,29 +328,48 @@ impl Rival {
     fn apply(&mut self, id: u8, amount: i32, hp: &mut i32) {
         let much = amount * i32::from(self.pack.dose());
         let life = i32::from(self.life);
+        let whole = i32::from(self.enemy.life);
         // (the last ones are for the defence, 9 against throws)
-        let levels = &mut self.enemy.levels;
-        let train = |levels: &mut [u8], by: i32| levels.iter_mut().for_each(|l| *l = (i32::from(*l) + by).clamp(1, TOP.into()) as u8);
+        let (attack, defence) = self.enemy.levels.split_at_mut(9);
+        let by = match id {
+            1 => (life + much).min(LIFE.max(life)) - life,
+            2 => (life - much).max(20.min(life)) - life,
+            6 => train(attack, much),
+            7 => train(attack, -much),
+            8 => train(defence, much),
+            9 => train(defence, -much),
+            11 => much.min(whole - *hp),
+            12 => -much,
+            13 => whole - *hp,
+            _ => 1,
+        };
         match id {
-            1 => self.life = (life + much).min(LIFE.max(life)) as u16,
-            2 => self.life = (life - much).max(20.min(life)) as u16,
-            6 => train(&mut levels[..9], much),
-            7 => train(&mut levels[..9], -much),
-            8 => train(&mut levels[9..], much),
-            9 => train(&mut levels[9..], -much),
-            11 => *hp += much,
-            12 if self.pack.status.safe == 0 => *hp -= much,
-            13 => *hp = self.enemy.life.into(),
+            1 | 2 => self.life = (life + by) as u16,
+            6..=9 => {}
+            12 if self.pack.status.safe > 0 => {}
+            11..=13 => *hp += by,
+            // (it has no bag and no map)
+            19 | 28 => return self.pack.said.say("No effect"),
             30 => {
-                self.pack.status.poison = 0;
+                self.pack.cure();
                 let id = 1 + self.pack.random(7) as u8;
-                self.apply(id, rules().item(id).map_or(0, |r| r.amount.into()), hp);
+                return self.apply(id, rules().item(id).map_or(0, |r| r.amount.into()), hp);
             }
-            12 => {}
-            _ => self.pack.drink(id, amount, &mut 0),
+            _ => return self.pack.drink(id, amount, &mut 0),
         }
+        self.pack.report(id, by);
     }
 }
+/// Change levels, and by how much the one that changed most.
+fn train(levels: &mut [u8], by: i32) -> i32 {
+    let changes = levels.iter_mut().map(|l| {
+        let to = (i32::from(*l) + by).clamp(1, TOP.into());
+        to - i32::from(std::mem::replace(l, to as u8))
+    });
+    changes.max_by_key(|c| c.abs()).unwrap_or(0)
+}
+/// How long a new size lasts.
+const RESIZED: u32 = 2560;
 /// The longest time of Hyper.
 const HYPER: u32 = 63936;
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -375,6 +403,9 @@ pub struct Pack {
     /// The whole floor is to come on the map.
     #[serde(skip)]
     pub reveals: bool,
+    /// What is to be said and heard about the items.
+    #[serde(skip)]
+    pub said: Said,
     /// Ticks during which stamina and poison advance.
     pub time: u32,
     /// Dialogue and inventory ticks count towards play time only.
@@ -397,6 +428,7 @@ impl Default for Pack {
     fn default() -> Self {
         Self {
             version: 1,
+            said: Said::default(),
             bag: Vec::new(),
             gems: [None; 5],
             shop: Vec::new(),
@@ -587,6 +619,14 @@ impl Pack {
             n => format!("{} x{n}", row.name),
         }
     }
+    /// Its name in a message, which leaves out the plus.
+    pub fn title(&self, item: Item) -> String {
+        match item.id() {
+            Item::MONEY => format!("{} Mol", item.plus() as u8),
+            _ if item.gem() => self.name(Item::new(item.id())),
+            _ => self.name(Item(item.0 & 0xff_ffff)),
+        }
+    }
     /// What an item does, as far as the hero knows.
     pub fn note(&self, item: Item) -> String {
         let Some(row) = item.row() else { return String::new() };
@@ -625,14 +665,14 @@ impl Pack {
         self.bag.iter().filter(|i| i.id() == Item::STONE).map(|i| i.plus().max(1) as usize).sum()
     }
     /// Choose what is thrown next.
-    pub fn arm(&mut self, i: usize) -> &'static str {
-        let Some(&item) = self.bag.get(i) else { return "Empty" };
+    pub fn arm(&mut self, i: usize) {
+        let Some(&item) = self.bag.get(i) else { return self.said.hear(board::REFUSED) };
         // (the first one of a kind is thrown first)
         if let Some(first) = self.bag.iter().position(|other| other.id() == item.id()) {
             self.bag.swap(first, i);
         }
         self.hand = if item.id() == Item::STONE { 0 } else { item.id() };
-        "Guard + Low in a fight"
+        self.said.both(board::HAND, "Guard + Low in a fight");
     }
     /// The hero saw what a potion does.
     pub fn learned(&mut self, id: u8) {
@@ -660,12 +700,12 @@ impl Pack {
         }
     }
     /// Mix two potions to the one with the nearest color, or add the plus of a gem to another one (0x80093e8c).
-    pub fn mix(&mut self, first: usize, second: usize) -> String {
-        let (Some(&a), Some(&b)) = (self.bag.get(first), self.bag.get(second)) else { return "Empty".into() };
-        let Some(mixed) = self.blend(a, b).filter(|_| first != second) else { return "These do not mix".into() };
+    pub fn mix(&mut self, first: usize, second: usize) {
+        let pair = self.bag.get(first).zip(self.bag.get(second)).filter(|_| first != second);
+        let Some(mixed) = pair.and_then(|(&a, &b)| self.blend(a, b)) else { return self.said.both(board::REFUSED, "These do not mix") };
         self.bag[first] = mixed;
         self.bag.remove(second);
-        self.name(mixed)
+        self.said.both(board::MIXED, format!("{} combined", self.title(mixed)));
     }
     /// What becomes of the first one with the second one in it.
     pub fn blend(&self, a: Item, b: Item) -> Option<Item> {
@@ -762,35 +802,46 @@ impl Pack {
         let stock = &rules().stock;
         self.shop = (0..SHELF).filter_map(|_| stock.get(self.random(stock.len()))).map(|&id| if id == Item::STONE { Item::with(id, 1) } else { Item::new(id) }).collect();
     }
-    pub fn buy(&mut self, index: usize) -> String {
-        let Some(&item) = self.shop.get(index) else { return "No item".into() };
+    pub fn buy(&mut self, index: usize) {
+        let Some(&item) = self.shop.get(index) else { return self.said.hear(board::REFUSED) };
         if self.gold < item.price() {
-            return "Not enough Mol".into();
+            return self.said.both(board::REFUSED, "Not enough Mol");
         }
         if !self.insert(item) {
-            return "Bag is full".into();
+            return self.said.both(board::REFUSED, "Bag is full");
         }
         self.gold -= item.price();
         self.shop.remove(index);
-        format!("Bought {}", self.name(item))
+        self.said.both(board::DONE, format!("Got {}", self.title(item)));
     }
-    pub fn sell(&mut self, index: usize) -> String {
-        let Some(&item) = self.bag.get(index) else { return "No item".into() };
+    pub fn sell(&mut self, index: usize) {
+        let Some(&item) = self.bag.get(index) else { return self.said.hear(board::REFUSED) };
         self.bag.remove(index);
         self.gold = (self.gold + item.worth()).min(MONEY);
-        format!("Sold for {}", item.worth())
+        self.said.both(board::DONE, format!("Got {} Mol", item.worth()));
     }
-    pub fn remove(&mut self, slot: usize) -> String {
-        let Some(Some(item)) = self.gems.get(slot).copied() else { return "Empty".into() };
+    pub fn remove(&mut self, slot: usize) {
+        let Some(Some(item)) = self.gems.get(slot).copied() else { return self.said.hear(board::REFUSED) };
         if item.cursed() {
-            return "It is cursed".into();
+            return self.said.both(board::REFUSED, "Can't remove");
         }
         if !self.insert(item) {
-            return "Bag is full".into();
+            return self.said.both(board::REFUSED, "Bag is full");
         }
         self.gems[slot] = None;
         self.measure();
-        "Removed".into()
+        self.said.hear(board::WORN);
+    }
+    /// A White potion, before it does something else (0x80092c44).
+    fn cure(&mut self) {
+        self.said.hear(board::GOOD);
+        if self.gems.iter().flatten().any(|g| g.cursed()) {
+            self.said.say("Equipped cursed gem");
+        }
+        if self.status.poison > 0 {
+            self.said.say("Cured");
+        }
+        self.bless();
     }
     /// The priest, or a White potion, makes cursed gems usual ones.
     pub fn bless(&mut self) {
@@ -808,9 +859,56 @@ impl Pack {
         self.stamina = self.max_stamina;
         self.status.poison = 0;
     }
-    fn feed(&mut self, amount: i32) {
+    /// By how much the stamina changes, as the game shows it.
+    fn feed(&mut self, amount: i32) -> i32 {
         let to = i32::from(self.stamina) + amount * i32::from(self.dose());
-        self.stamina = to.clamp(0, i32::from(self.max_stamina)) as u16;
+        let old = std::mem::replace(&mut self.stamina, to.clamp(0, i32::from(self.max_stamina)) as u16);
+        i32::from(self.stamina.div_ceil(4)) - i32::from(old.div_ceil(4))
+    }
+    /// "Life +5", say.
+    fn count(&mut self, name: &str, by: i32) {
+        self.said.say(if by == 0 { "No effect".into() } else { format!("{name} {by:+}") });
+    }
+    /// What a potion did is said and heard (the functions of the table at 0x800d4d54).
+    fn report(&mut self, id: u8, by: i32) {
+        use board::{BAD, GOOD, STRANGE};
+        self.said.hear(match id {
+            2 | 4 | 7 | 9 | 10 | 12 | 15..=18 | 25..=27 => BAD,
+            21..=23 | 29 => STRANGE,
+            _ => GOOD,
+        });
+        match id {
+            1 | 2 => self.count("Max Life", by),
+            3 | 4 => self.count("Max Stamina", by),
+            6 | 7 => self.count("Atk LV", by),
+            8 | 9 => self.count("Def LV", by),
+            11..=13 => self.count("Life", by),
+            15 => self.count("Stamina", by),
+            _ if by == 0 => self.said.say("No effect"),
+            // (more of the same only makes it last longer)
+            22 | 23 if self.status.size != 0 && self.status.sized != RESIZED => {}
+            _ => self.said.say(match id {
+                5 => "Hyper",
+                10 => "Object was cursed.",
+                14 => "Invincible",
+                16 => "Dizzy",
+                17 => "Sleep",
+                18 => "Awake",
+                19 => "ID Items",
+                20 => "Unblockable Attacks",
+                21 => "Invisible",
+                22 | 23 => match self.status.size {
+                    0 => "Normal Size",
+                    1.. => "Grow",
+                    _ => "Shrink",
+                },
+                25 => "Equipped gem level down",
+                26 => "Poisoned",
+                27 => "Great Poisoned",
+                28 => "See current floor map",
+                _ => "Double next potion effect",
+            }),
+        }
     }
     fn poison(&mut self, level: u8, ticks: u32) {
         let s = &mut self.status;
@@ -828,36 +926,48 @@ impl Pack {
         if s.size == -by {
             (s.size, s.sized) = (0, 0);
         } else {
-            s.sized = if s.size == 0 { 2560 } else { s.sized + 640 };
+            s.sized = if s.size == 0 { RESIZED } else { (s.sized + 640).min(RESIZED) };
             s.size = by;
         }
     }
     /// Change all levels of the attacks, or that of the defence.
-    fn train(&mut self, attack: bool, by: i32) {
-        for part in if attack { 0..DEFENCE } else { DEFENCE..8 } {
-            self.levels[part] = (i32::from(self.levels[part]) + by).clamp(1, TOP.into()) as u8;
-            self.xp[part] = 0;
-        }
+    fn train(&mut self, attack: bool, by: i32) -> i32 {
+        let parts = if attack { 0..DEFENCE } else { DEFENCE..8 };
+        self.xp[parts.clone()].fill(0);
+        train(&mut self.levels[parts], by)
     }
-    /// The plus of a gem of the hero, or of all of them.
-    fn polish(&mut self, all: bool, by: i32) {
+    /// The plus of a gem of the hero, or of all of them. The name of the last one.
+    fn polish(&mut self, all: bool, by: i32) -> Option<String> {
         let gems: Vec<_> = (0..self.gems.len()).filter(|&i| self.gems[i].is_some()).collect();
         let one = gems.get(self.random(gems.len())).copied();
+        let mut name = None;
         for i in gems {
             if (all || Some(i) == one)
                 && let Some(gem) = &mut self.gems[i]
             {
                 let plus = (i32::from(gem.plus()) + by).clamp(-99, 99) as i8;
                 gem.0 = gem.0 & 0xff_ffff | u32::from(plus as u8) << 24;
+                name = Some(*gem);
             }
         }
+        name.map(|gem| self.title(gem))
     }
     fn drink(&mut self, id: u8, amount: i32, hp: &mut u16) {
         let dose = i32::from(self.dose());
         let much = amount * dose;
         let ticks = (amount * 64) as u32;
         let long = ticks * dose as u32;
-        let life = |hp: &mut u16, by: i32, top: u16| *hp = (i32::from(*hp) + by).clamp(0, top.into()) as u16;
+        let (old, whole, bar) = (i32::from(*hp), self.max_hp, self.max_stamina);
+        let by = match id {
+            6 | 7 => self.train(true, if id == 6 { much } else { -much }),
+            8 | 9 => self.train(false, if id == 8 { much } else { -much }),
+            10 => self.gems.iter().flatten().count() as i32,
+            11 => much.min(i32::from(whole) - old),
+            12 => -much,
+            13 => i32::from(whole) - old,
+            15 => self.feed(-amount * 4),
+            _ => 1,
+        };
         match id {
             1 => self.base_hp = (i32::from(self.base_hp) + much).min(LIFE) as u16,
             2 => self.base_hp = (i32::from(self.base_hp) - much).max(20) as u16,
@@ -865,16 +975,10 @@ impl Pack {
             4 => self.base_stamina = (i32::from(self.base_stamina) - much * 4).max(4) as u16,
             // (the time adds up)
             5 => self.status.hyper = (self.status.hyper + long).min(HYPER),
-            6 => self.train(true, much),
-            7 => self.train(true, -much),
-            8 => self.train(false, much),
-            9 => self.train(false, -much),
             10 => self.gems.iter_mut().flatten().for_each(|g| g.0 |= Item::CURSED),
-            11 => life(hp, much, self.max_hp),
-            12 if self.status.safe == 0 => life(hp, -much, self.max_hp),
-            13 => life(hp, LIFE, self.max_hp),
+            12 if self.status.safe > 0 => {}
+            11..=13 => *hp = (old + by).max(0) as u16,
             14 => self.status.safe = long,
-            15 => self.feed(-amount * 4),
             16 => self.status.out = long,
             // (coffee helps)
             17 => self.status.out = if self.status.awake { 60 } else { long },
@@ -891,78 +995,98 @@ impl Pack {
             21 => self.status.hidden = long,
             22 => self.resize(1),
             23 => self.resize(-1),
-            24 => self.polish(false, dose),
-            25 => self.polish(true, -1),
+            24 => {
+                let name = self.polish(false, dose);
+                return self.said.both(board::GOOD, name.map_or("No effect".into(), |name| format!("{name} level up")));
+            }
+            25 => {
+                self.polish(true, -1);
+            }
             26 => self.poison(dose as u8 - 1, ticks),
             27 => self.poison(dose as u8, ticks),
             28 => self.reveals = true,
             30 => {
-                self.bless();
+                self.cure();
                 let id = 1 + self.random(7) as u8;
                 let amount = rules().item(id).map_or(0, |r| r.amount);
-                self.drink(id, amount.into(), hp);
+                return self.drink(id, amount.into(), hp);
             }
             _ => {}
         }
         self.measure();
         *hp = (*hp).min(self.max_hp);
+        let changed = |new: u16, old: u16| i32::from(new) - i32::from(old);
+        self.report(
+            id,
+            match id {
+                1 | 2 => changed(self.max_hp, whole),
+                3 | 4 => changed(self.max_stamina, bar) / 4,
+                _ => by,
+            },
+        );
     }
     /// Use an item of the bag, or put a gem into a slot.
-    pub fn use_item(&mut self, i: usize, hp: &mut u16, slot: Option<usize>) -> String {
-        let Some(&item) = self.bag.get(i) else { return "Empty".into() };
+    pub fn use_item(&mut self, i: usize, hp: &mut u16, slot: Option<usize>) {
+        let Some(&item) = self.bag.get(i) else { return self.said.hear(board::REFUSED) };
         if item.gem() {
-            let Some(index) = slot.or_else(|| self.gems.iter().position(Option::is_none)) else { return "No free slot".into() };
-            if !self.gems.get(index).is_some_and(Option::is_none) {
-                return "Slot is full".into();
-            }
+            let index = slot.or_else(|| self.gems.iter().position(Option::is_none)).filter(|&i| self.gems.get(i).is_some_and(Option::is_none));
+            // (0x80095154: an empty one takes all but one point of a full life)
+            let ready = item.id() != Item::EMPTY || *hp >= self.max_hp;
+            let Some(index) = index.filter(|_| ready) else { return self.said.hear(board::REFUSED) };
             let mut gem = Item(item.0 & !Item::UNKNOWN);
             if gem.id() == Item::EMPTY {
-                // (0x80095154: it takes all but one point of a full life)
-                if *hp < self.max_hp {
-                    return "Only with full life".into();
-                }
                 gem = gem.filled();
                 *hp = 1;
+                self.said.both(board::GOOD, "Life Gem absorbed Life");
             }
             self.gems[index] = Some(gem);
             self.bag.remove(i);
             self.measure();
             *hp = (*hp).min(self.max_hp);
-            return if gem.cursed() { "It is cursed".into() } else { self.note(gem) };
+            return self.said.hear(if gem.cursed() { board::CURSED } else { board::WORN });
         }
-        if slot.is_some() {
-            return "Select a gem".into();
-        }
-        if item.id() == Item::STONE {
-            self.hand = 0;
-            return "Guard + Low in a fight".into();
-        }
-        let Some(row) = item.row() else { return "Empty".into() };
+        let Some(row) = item.row().filter(|_| slot.is_none()) else { return self.said.hear(board::REFUSED) };
         let amount = i32::from(row.amount);
         let dose = self.dose();
         match row.action {
-            Use::Nothing => return "Not now".into(),
-            Use::Throw | Use::Dynamite => {
-                self.hand = item.id();
-                return "Guard + Low in a fight".into();
-            }
+            _ if item.id() == Item::STONE => return self.arm(i),
+            Use::Nothing => return self.said.hear(board::REFUSED),
+            Use::Throw | Use::Dynamite => return self.arm(i),
             Use::Potion => {
                 self.drink(item.id(), amount, hp);
                 self.learned(item.id());
             }
-            Use::Food | Use::Chicken => self.feed(amount * 4),
+            Use::Food | Use::Chicken => self.eat(amount * 4),
             Use::Rotten | Use::BadChicken => {
-                self.feed(amount * 4);
+                self.eat(amount * 4);
                 self.poison(dose as u8 - 1, amount as u32 / 2 * 64);
+                self.said.both(board::BAD, "Poisoned");
             }
             Use::BlueJelly | Use::GreenJelly | Use::YellowJelly | Use::RedJelly | Use::BlackJelly => {
-                self.feed(40);
+                self.said.hear(board::GOOD);
+                self.eat(40);
                 match row.action {
-                    Use::BlueJelly => (self.status.armor, self.status.armored) = (2 * dose as u8, 1280),
-                    Use::GreenJelly => *hp = (*hp + 50 * dose).min(self.max_hp),
-                    Use::YellowJelly => self.status.thrift = 640 * u32::from(dose),
-                    Use::RedJelly => self.status.unblocked = 960 * u32::from(dose),
-                    _ => self.status.safe = 960 * u32::from(dose),
+                    Use::BlueJelly => {
+                        (self.status.armor, self.status.armored) = (2 * dose as u8, 1280);
+                        self.said.say(format!("Temp Def x{}", self.status.armor));
+                    }
+                    Use::GreenJelly => {
+                        let by = (50 * dose).min(self.max_hp - *hp);
+                        *hp += by;
+                        self.count("Life", by.into());
+                    }
+                    Use::YellowJelly => {
+                        self.status.thrift = 640 * u32::from(dose);
+                        self.said.say("Consume less Stamina");
+                    }
+                    Use::RedJelly => {
+                        self.status.unblocked = 960 * u32::from(dose);
+                        self.said.say("Unblockable Attacks");
+                    }
+                    _ => {
+                        self.status.safe = 960 * u32::from(dose);
+                        self.said.say("Invincible");
+                    }
                 }
             }
         }
@@ -972,7 +1096,10 @@ impl Pack {
             self.bag.remove(i);
         }
         self.status.double(item.id());
-        self.note(item)
+    }
+    fn eat(&mut self, amount: i32) {
+        let by = self.feed(amount);
+        self.count("Stamina", by);
     }
     pub fn elapsed_seconds(&self) -> u32 {
         self.time.saturating_add(self.other_ticks) / 60
@@ -985,6 +1112,7 @@ impl Pack {
     pub fn revive(&mut self) -> bool {
         let Some(slot) = self.gems.iter_mut().find(|g| g.is_some_and(|g| g.id() == Item::FULL)) else { return false };
         *slot = None;
+        self.said.both(board::STRANGE, "Life Gem released Life");
         true
     }
     /// A tick: what works for a time, then stamina (0x800389e4) and poison (0x80038998).
@@ -1031,6 +1159,11 @@ impl Pack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn said(p: &mut Pack, go: impl FnOnce(&mut Pack)) -> Vec<String> {
+        p.said = Said::default();
+        go(p);
+        std::mem::take(&mut p.said).lines
+    }
     #[test]
     fn levels_scale_damage_and_take_more_experience() {
         assert_eq!(Pack::scale(20, 5, 1), 40);
@@ -1146,16 +1279,43 @@ mod tests {
         let (red, blue) = (0, 1);
         let find = |p: &Pack, color| (1..=30).map(Item::new).find(|&i| p.color(i) == color).unwrap();
         p.bag = vec![find(&p, red), Item::new(75), find(&p, blue)];
-        assert_eq!(p.mix(0, 1), "These do not mix");
-        assert_eq!(p.mix(0, 0), "These do not mix");
+        assert_eq!(said(&mut p, |p| p.mix(0, 1)), ["These do not mix"]);
+        assert_eq!(said(&mut p, |p| p.mix(0, 0)), ["These do not mix"]);
         // (191, 25, 25) + (25, 51, 204) = (216, 76, 229) is nearest to pink.
         p.mix(0, 2);
         assert_eq!((p.bag.len(), rules().colors[p.color(p.bag[0])].0.as_str()), (2, "Pink"));
         assert_eq!((p.kind(p.bag[0]), p.kind(Item::new(Item::BONE))), (p.color(p.bag[0]), 42));
         p.bag = vec![Item::with(Item::HAND, 2), Item::with(Item::FOOT, -3), Item::with(Item::STONE, 2), Item::new(Item::LIFE)];
-        assert_eq!(p.mix(0, 2), "These do not mix");
-        assert_eq!(p.mix(0, 3), "These do not mix");
-        assert_eq!(p.mix(0, 1), "Hand -1");
+        assert_eq!(said(&mut p, |p| p.mix(0, 2)), ["These do not mix"]);
+        assert_eq!(said(&mut p, |p| p.mix(0, 3)), ["These do not mix"]);
+        assert_eq!(said(&mut p, |p| p.mix(0, 1)), ["Hand combined"]);
+        assert_eq!(p.name(p.bag[0]), "Hand -1");
+        // What a potion does is said, and by how much. The rest of what one moment has to say comes after it.
+        let mut hp = 200;
+        let mut drunk = |p: &mut Pack, item, dose| {
+            p.bag = vec![item];
+            p.status.dose = dose;
+            let lines = said(p, |p| p.use_item(0, &mut hp, None));
+            assert!(p.bag.is_empty() || item.row().is_some_and(|r| r.action == Use::Chicken));
+            lines
+        };
+        assert_eq!(drunk(&mut p, Item::new(11), 0), ["Life +56"]);
+        assert_eq!(drunk(&mut p, Item::new(11), 0), ["No effect"]);
+        assert_eq!(drunk(&mut p, Item::new(6), 2), ["Atk LV +2"]);
+        assert_eq!(drunk(&mut p, Item::new(6), 0), ["Atk LV +1"]);
+        assert_eq!(drunk(&mut p, Item::new(7), 9), ["Atk LV -3"]);
+        assert_eq!(drunk(&mut p, Item::new(22), 0), ["Grow"]);
+        assert_eq!(drunk(&mut p, Item::new(23), 0), ["Normal Size"]);
+        assert_eq!(drunk(&mut p, Item::new(24), 0), ["No effect"]);
+        assert_eq!(drunk(&mut p, Item::new(52), 0), ["No effect", "Temp Def x2"]);
+        p.gems[0] = Some(Item::with(Item::HAND, 1));
+        assert_eq!(drunk(&mut p, Item::new(24), 0), ["Hand level up"]);
+        assert_eq!(drunk(&mut p, Item::new(10), 0), ["Object was cursed."]);
+        assert_eq!(said(&mut p, |p| p.remove(0)), ["Can't remove"]);
+        assert_eq!(drunk(&mut p, Item::new(26), 0), ["Poisoned"]);
+        assert_eq!(drunk(&mut p, Item::new(30), 0)[..2], ["Equipped cursed gem", "Cured"]);
+        p.gems[0] = None;
+        p.calm();
         // A bone is thrown when it was chosen, and stones otherwise.
         let mut hp = 100;
         p.bag = vec![Item::new(Item::BONE), Item::with(Item::STONE, 1)];

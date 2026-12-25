@@ -1,7 +1,7 @@
 //! The maps between the dungeons: who lives there, what they say as the story goes on, and which doors it shuts.
 use super::field::{distance, Event, Place, Point, Villager};
 use super::items::{self, Item};
-use super::{ground, Quest, DUNGEONS};
+use super::{board, ground, Quest, DUNGEONS};
 use ok_tobal2_converter::{
     quest::{self, TILE},
     rules::Door,
@@ -291,20 +291,19 @@ impl Quest {
             self.pack.stocked = room;
         }
     }
-    /// Put something of the bag on the floor. None in a dungeon, where it is thrown at opponents.
-    pub fn put_down(&mut self, i: usize) -> Option<String> {
+    /// Put something of the bag on the floor. False in a dungeon, where it is thrown at opponents.
+    pub fn put_down(&mut self, i: usize) -> bool {
         if matches!(self.place, Place::Dungeon | Place::Palace) {
-            return None;
+            return false;
         }
-        if i >= self.pack.bag.len() {
-            return Some("Empty".into());
-        }
-        if self.litter.len() >= LITTER {
-            return Some("Too much lies here".into());
+        if i >= self.pack.bag.len() || self.litter.len() >= LITTER {
+            self.pack.said.hear(board::REFUSED);
+            return true;
         }
         let item = self.pack.bag.remove(i);
         self.litter.push((item, self.pos));
-        Some(format!("Put down {}", self.pack.name(item)))
+        self.pack.said.hear(board::HAND);
+        true
     }
     /// What lies about from the start (0x8009ce18, 0x8009cfbc).
     pub(super) fn place_relics(&mut self) {
