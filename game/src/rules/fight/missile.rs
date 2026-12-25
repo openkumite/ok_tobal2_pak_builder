@@ -2,6 +2,7 @@
 use super::*;
 use crate::rules::burst::{Spark, Width};
 use crate::rules::quest::items::{Item, Pack};
+use glam::Mat3;
 
 /// What the hands do with a thing, each in a clip of its own (0x8002e230).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,6 +220,8 @@ pub struct Projectile {
     spent: bool,
     /// For how long it has flown, or what is left of it has been there.
     age: u8,
+    /// How a blade lies in the hand, and spins from then on.
+    turn: Mat3,
     /// How long ago a ball leapt from the ground.
     leapt: Option<u8>,
 }
@@ -269,7 +272,7 @@ impl Strike {
 }
 impl Projectile {
     fn thrown(thing: Thing, pos: Vec3, velocity: Vec3) -> Self {
-        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None, wide: 0., spent: false, age: 0, leapt: None }
+        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None, wide: 0., spent: false, age: 0, turn: Mat3::IDENTITY, leapt: None }
     }
     /// A spell that is still with its caster.
     fn conjure(spell: Spell, by: &Fighter, pos: Vec3) -> Self {
@@ -288,6 +291,7 @@ impl Projectile {
             wide: 0.,
             spent: false,
             age: 0,
+            turn: Mat3::IDENTITY,
             leapt: None,
         }
     }
@@ -303,9 +307,9 @@ impl Projectile {
     /// Where the lights of a spell are, and how thick.
     pub fn lights(&self) -> impl Iterator<Item = (Vec3, f32)> {
         let (n, from, to, thick) = match self.magic {
-            Some((Spell::Disc | Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
+            Some((Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
             Some((Spell::Bolt, _, from)) if !self.held => ((from.distance(self.pos) / 150.).min(120.) as u8, from, self.pos, 150.),
-            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst | Spell::Beam | Spell::Wave | Spell::Ball, ..)) => (0, self.pos, self.pos, 0.),
+            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst | Spell::Beam | Spell::Wave | Spell::Ball | Spell::Disc, ..)) => (0, self.pos, self.pos, 0.),
             _ => (0, self.pos, self.pos, self.thick()),
         };
         (0..=n).filter(move |_| thick > 0.).map(move |i| (to.lerp(from, f32::from(i) / f32::from(n.max(1))), thick))
@@ -372,6 +376,14 @@ impl Projectile {
                 height: 1536. * if age <= 4 { f32::from(age) / 4. } else { f32::from(20 - age) / 16. },
                 age,
             })
+        })
+    }
+    /// Where the blade of Oliems is and how it lies, and the same for the two ticks before (0x8009a6e8).
+    pub fn blades(&self) -> impl Iterator<Item = (Vec3, Mat3)> + '_ {
+        let flies = !self.held && matches!(self.magic, Some((Spell::Disc, ..)));
+        (0..3).filter(move |ago| flies && *ago < self.age).map(|ago| {
+            let spun = f32::from(self.age - ago) * -256. * PART;
+            (self.pos - self.velocity * f32::from(ago), self.turn * Mat3::from_rotation_x(spun))
         })
     }
     fn pass(&mut self) {
@@ -472,6 +484,7 @@ impl Projectile {
                     self.magic = self.magic.map(|(_, id, from)| (Spell::Burst, id, from));
                 }
             }
+            Spell::Disc if !self.held => self.pass(),
             Spell::Ball if !self.held => {
                 self.pass();
                 if self.pos.y < BALL / 2. && self.velocity.y < 0. {
@@ -857,11 +870,14 @@ impl Fighter {
         };
         // (the glow of a beam grows in the hand, a quarter as fast)
         let wide = before.map_or(0., |p| p.wide);
+        // (as the arm is when the clip gets it, and flat, 0x8009a640)
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let turn = before.map_or_else(|| Mat3::from(joint.matrix3) * self.grown.recip() * Mat3::from_rotation_x(quarter) * Mat3::from_rotation_y(-quarter), |p| p.turn);
         let ball = cast.spell == Spell::Ball;
         let (most, more) = if ball { (BALL, SWELLS) } else { (WIDEST, WIDENS / 4.) };
         let wide = if wide < most { wide + more } else { wide };
         let age = before.filter(|_| ball).map_or(0, |p| p.age.wrapping_add(1));
-        *orb = Some(Projectile { velocity, held, wide, age, cloud: before.and_then(|p| p.cloud), ..Projectile::conjure(cast.spell, self, pos) });
+        *orb = Some(Projectile { velocity, held, wide, age, turn, cloud: before.and_then(|p| p.cloud), ..Projectile::conjure(cast.spell, self, pos) });
     }
 }
 impl Motion {
@@ -1058,6 +1074,31 @@ mod tests {
         dust.retain(|n| *n > 0);
         assert_eq!(dust, [8; 8]);
         assert!(f.missiles.fading.is_empty());
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_blade_spins_with_two_behind_it() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut f = Fight::matchup(&root, [Pick::first(2), Pick::first(3)])?;
+        f.players[1].pos = Vec2::new(4000., 0.);
+        f.step([Pad::default(); 2]);
+        f.step([Pad { buttons: 3, ..Pad::default() }, Pad::default()]);
+        let mut flown = 0;
+        while f.players[1].hp == HEALTH {
+            f.step([Pad::default(); 2]);
+            let Some(p) = f.missiles.flying[0] else { continue };
+            let blades: Vec<_> = p.blades().collect();
+            // Not in the hand.
+            flown += usize::from(!p.held);
+            assert_eq!(blades.len(), flown.min(3));
+            for pair in blades.windows(2) {
+                assert!((pair[0].0.distance(pair[1].0) - SPEED).abs() < 0.1);
+                let by = pair[1].1.transpose() * pair[0].1;
+                assert!(by.abs_diff_eq(Mat3::from_rotation_x(-256. * PART), 0.01), "{by}");
+            }
+        }
+        assert!(flown > 10);
         Ok(())
     }
     #[test]

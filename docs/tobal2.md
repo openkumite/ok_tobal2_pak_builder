@@ -150,7 +150,8 @@ have a tail of 32 such lights, and one that bursts a ring of 16. The beam is a b
 light that gets wider and narrower, with a glow that flickers where it begins. It hits at
 its two ends in turn, and stays after that. The wave is a row of
 transparent spikes, one more every 4 ticks, and the last one hits. The leaping ball is a dark one with
-a small light in it and lightning around it, and throws up 8 lights where it leaps. The flat one and the bolt have fewer lights than the PS1's.
+a small light in it and lightning around it, and throws up 8 lights where it leaps. What Oliems
+throws is a red blade that spins (file 1087). The bolt has fewer lights than the PS1's.
 
 On desktop you can also open a current full gallery export or a match pack
 directly, or a game pak. `--frames N --shot FILE.png` saves the picture after N frames.
