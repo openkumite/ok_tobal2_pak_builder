@@ -19,14 +19,12 @@ fn panel(m: &Menu) -> String {
     let desc = match a.panel {
         Panel::Walk => return a.field.as_ref().and_then(|f| f.near(q)).map_or(q.place.name().to_owned(), |(_, e)| e.label().to_owned()),
         Panel::Talk => return a.lines.get(a.line).cloned().unwrap_or_default(),
-        Panel::Ask(_) => format!("{} {}", a.lines.first().map_or(String::new(), |l| l.replace('\n', " ")), ["YES", "NO"][n]),
-        Panel::Shop => ["BUY", "SELL", "TALK"][n].to_owned(),
+        Panel::Ask(_) | Panel::Deal(_) => format!("{} {}", a.lines.first().map_or(String::new(), |l| l.replace('\n', " ")), ["YES", "NO"][n]),
         Panel::Status => ["BAG", "REST", "EQUIPMENT"][n].to_owned(),
         Panel::Rest => return "RESTING".into(),
         Panel::Over => return "GAME OVER".into(),
-        Panel::Buy => bag.shop.get(n).map_or("SOLD OUT".into(), |&i| format!("{}   {} Mol", bag.name(i), i.price())),
         Panel::Equip => format!("SLOT {}   {}", n + 1, bag.gems[n].map_or("EMPTY".into(), |i| bag.name(i))),
-        Panel::Bag | Panel::Sell | Panel::Choose(_) | Panel::Mix(_) => format!("{}/8   {}", n + 1, bag.bag.get(n).map_or("EMPTY".into(), |&i| bag.name(i))),
+        Panel::Bag | Panel::Choose(_) | Panel::Mix(_) => format!("{}/8   {}", n + 1, bag.bag.get(n).map_or("EMPTY".into(), |&i| bag.name(i))),
     };
     format!("‹  {desc}  ›")
 }

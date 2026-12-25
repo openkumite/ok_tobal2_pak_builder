@@ -1,6 +1,6 @@
 //! The maps between the dungeons: who lives there, what they say as the story goes on, and which doors it shuts.
 use super::field::{distance, Event, Place, Point, Villager};
-use super::items::{self, Item};
+use super::items::{self, Item, SHELF};
 use super::{board, ground, Quest, DUNGEONS};
 use ok_tobal2_converter::{
     quest::{self, TILE},
@@ -48,6 +48,8 @@ pub(super) const GIFT: u8 = 31;
 pub(super) const GIFT_AT: Point = [34100, 15360];
 /// No more things lie on one map.
 const LITTER: usize = 32;
+/// Where the first thing of a shop lies, by its map, and how far the others are from it: three rows of two (0x80094a68).
+const SHELVES: [(u8, Point, i32); 3] = [(11, [8704, 5632], 1536), (12, [922, 1536], 1638), (18, [16384, 13824], 1536)];
 const MINE_KEY: u8 = 112;
 const MINE_KEY_2: u8 = 113;
 /// The rock of each dungeon that has one, and where its last opponent leaves it (0x80095dcc, 0x800962c4, 0x800964fc,
@@ -276,6 +278,10 @@ impl Quest {
     /// To another map. On most of them nothing stays where it was put.
     pub(super) fn leave(&mut self, to: Place) {
         let mut left = std::mem::take(&mut self.litter);
+        if trades(self.place) {
+            self.pack.shop = left.iter().map(|l| l.0).filter(|i| i.unpaid()).take(SHELF).collect();
+            self.pack.give_back();
+        }
         if let Some(i) = self.keeps() {
             left.retain(|(item, at)| self.story.gifted || (item.id(), *at) != (GIFT, GIFT_AT));
             self.kept[i] = left;
@@ -290,6 +296,27 @@ impl Quest {
             self.pack.restock();
             self.pack.stocked = room;
         }
+        self.lay_out();
+    }
+    /// The things of a shop lie on its floor.
+    pub fn lay_out(&mut self) {
+        let shelf = self.place.room().filter(|_| trades(self.place)).and_then(|room| SHELVES.iter().find(|s| usize::from(s.0) == room));
+        let Some(&(_, [x, z], step)) = shelf else { return };
+        for (i, item) in (0..).zip(std::mem::take(&mut self.pack.shop)) {
+            self.litter.push((item.owned(true), [x + i / 2 * step, z + i % 2 * step]));
+        }
+    }
+    /// What the shop would pay for the things that the hero laid on its floor (0x80094db4).
+    pub fn offer(&self) -> u32 {
+        self.litter.iter().filter(|l| trades(self.place) && !l.0.unpaid()).map(|l| l.0.worth()).sum()
+    }
+    /// They are the shop's then.
+    pub fn sell(&mut self) {
+        self.pack.earn(self.offer());
+        for (item, _) in self.litter.iter_mut().filter(|l| l.0.worth() > 0) {
+            *item = item.owned(true);
+        }
+        self.pack.said.hear(board::DONE);
     }
     /// Put something of the bag on the floor. False in a dungeon, where it is thrown at opponents.
     pub fn put_down(&mut self, i: usize) -> bool {
@@ -339,6 +366,10 @@ impl Quest {
             Gate::Open(says[1])
         };
         let to = way.place;
+        if self.pack.owes() > 0 {
+            // (0x8009fc7c: the door stays shut)
+            return Gate::Shut(Words::None);
+        }
         match (self.place, to) {
             (Place::Dungeon, _) if self.boss() => match rock(self.dungeon) {
                 Some((relic, _)) if !self.holds(relic) => Gate::Shut(Words::None),

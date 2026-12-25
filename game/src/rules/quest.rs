@@ -711,17 +711,22 @@ mod tests {
         // A shop has the same things until the hero was in another one or in a dungeon.
         let stock = |q: &mut Quest, place| {
             q.visit(place);
-            q.pack.shop.clone()
+            q.litter.iter().map(|l| l.0.owned(false)).collect::<Vec<_>>()
         };
         q.visit(Place::Store);
-        q.pack.shop = vec![gem];
+        q.litter = vec![(gem.owned(true), [0; 2]), (meat, [0; 2])];
         q.visit(Place::Town);
         assert_eq!(stock(&mut q, Place::Store), [gem]);
         assert_ne!(stock(&mut q, Place::Land(18)), [gem]);
-        q.pack.shop = vec![gem];
+        q.litter = vec![(gem.owned(true), [0; 2]), (meat, [0; 2])];
         q.visit(Place::Town);
         q.travel(Way { place: Place::Dungeon, dungeon: 0, floor: 0, at: [0; 2], height: 0 });
         assert_ne!(stock(&mut q, Place::Land(18)), [gem]);
+        // What is not paid stays there, wherever the hero wakes up.
+        q.pack.bag = vec![gem.owned(true), meat];
+        q.pack.gems[0] = Some(gem.owned(true));
+        q.visit(Place::Town);
+        assert_eq!((q.pack.bag, q.pack.gems[0]), (vec![meat], None));
     }
     #[test]
     fn an_older_quest_finds_its_doors_open() -> Result<()> {

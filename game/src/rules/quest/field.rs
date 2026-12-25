@@ -135,7 +135,7 @@ impl Event {
         match self {
             Self::Travel(way) => way.name(),
             Self::Talk => "TALK",
-            Self::Shop => "TRADE",
+            Self::Shop => "TALK",
             Self::Rest => "REST",
             Self::Purify => "LIFT CURSE",
             Self::Stairs => "DESCEND",
