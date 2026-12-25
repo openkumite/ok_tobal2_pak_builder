@@ -167,8 +167,9 @@ entrance and individual encounter and pickup positions reset once.
    the green stairs. Press Start after a battle to resume the expedition.
    The marker at the entrance leads back to town.
 5. For a capture, throw a purple stone while standing still with Guard
-   and Low together (B and V). It must land the final hit on a living
-   monster with 1–9 HP. Misses and blocks cost a stone. In the Options
+   and Low together (B and V). It catches a monster that has a quarter of
+   its life or less, even through its guard, and does nothing to others.
+   Every throw costs a stone. In the Options
    monster list, F marks a fought opponent and C marks one you can play.
    Defeat sends you to the inn and resets the current dungeon and bag.
 
@@ -192,6 +193,9 @@ Saves made before this update count earlier walking and resting time only.
   and stamina by percents, or the levels of hands, feet, throws, all attacks or the defence. A cursed one stays
   until the priest or a White potion lifts the curse. An empty Life gem takes the life of a healthy hero and gives it
   back in need.
+- To mix two things of the bag, press high on the first one and choose the second. Two potions become the one whose
+  color is nearest to the sum of both. Two gems add up their plus, and the first one stays; stones only go with stones.
+- Bones, bolts and dynamite are thrown with Guard and Low, like stones, once they are chosen in the bag.
 - Opponents have the life and levels of the disc, and leave what they do on the disc: food, potions, gems, stones or
   Mol, the money. The shop has six things from the disc's list, new ones with every visit, and buys for half the price.
 - The difference between the level of an attack and that of the defence scales the damage. A hit earns one point of
@@ -220,9 +224,9 @@ fighters in an encounter, and there is no ring to fall from. The original change
 into the shaft of the stairs; here the hero stops at its rim and needs the key.
 Interaction markers stand in for many objects and NPCs. The complete
 village, story branches, animated objects, generated dungeons, failure rules and original camera
-still require further work. The Food gem has no effect that we found. Hyper, Invisible and Super (which shows a map)
-do nothing yet, a changed size changes damage but not the picture, and bones, bolts and dynamite cannot be
-thrown. Potions cannot be mixed. What opponents carry beside what they leave is not used. The route tests exercise the native progression
+still require further work. The Food gem has no effect that we found. Hyper and Super (which shows a map)
+do nothing yet, and a changed size changes damage but not the picture. Things that are thrown fly straight at the
+opponent, look alike, and dynamite has no blast. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
 ### Other unlocks

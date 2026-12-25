@@ -16,6 +16,8 @@ pub enum Panel {
     Talk,
     Status,
     Bag,
+    /// Which one goes with this one of the bag?
+    Mix(usize),
     Equip,
     Choose(usize),
     Shop,
@@ -202,6 +204,7 @@ impl Menu {
                 }
                 Bag | Equip => a.panel(Status),
                 Choose(_) => a.panel(Equip),
+                Mix(_) => a.panel(Bag),
                 Buy | Sell => a.panel(Shop),
                 _ => a.panel(Walk),
             }
@@ -209,7 +212,7 @@ impl Menu {
         }
         if !confirm {
             let n = match a.panel {
-                Bag | Sell | Choose(_) => items::BAG,
+                Bag | Sell | Choose(_) | Mix(_) => items::BAG,
                 Buy => items::SHELF,
                 Equip => 5,
                 Shop => 2,
@@ -291,7 +294,18 @@ impl Menu {
                 1 => a.note("CANNOT REST"),
                 _ => a.panel(Equip),
             },
+            Bag if key == Key::Button(1) => {
+                if q.pack.bag.get(row).is_some() {
+                    a.panel(Mix(row));
+                    a.row = row;
+                }
+            }
             Bag => a.note(q.pack.use_item(row, &mut q.hp, None)),
+            Mix(first) => {
+                let result = q.pack.mix(first, row);
+                a.panel(Bag);
+                a.note(result);
+            }
             Rest => a.panel(Walk),
             Equip if q.pack.gems[row].is_some() => a.note(q.pack.remove(row)),
             Equip => a.panel(Choose(row)),

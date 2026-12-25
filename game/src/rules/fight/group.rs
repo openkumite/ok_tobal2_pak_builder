@@ -82,6 +82,7 @@ impl Group {
                 980.
             };
             a.pos = Vec2::new(-a.side * offset, z);
+            a.indoors = rule == Rule::Quest;
         }
         Self {
             rule,
@@ -160,15 +161,17 @@ impl Group {
                 let held = pad.buttons & 12 == 12 && a.state != State::Paired;
                 if held {
                     pad.buttons = 0;
-                    if !self.throwing[i] && q.stones() > 0 && a.state == State::Idle && self.missiles[i].is_none() {
+                    if !self.throwing[i]
+                        && let Some(damage) = q.missile()
+                        && a.state == State::Idle
+                        && self.missiles[i].is_none()
+                    {
                         q.throw();
-                        let mut stone = Projectile::cast(a, 9);
-                        stone.stone = true;
-                        stone.velocity = (self.players[j].target(0) - stone.pos).normalize_or_zero() * 128.;
-                        self.missiles[i] = Some(stone);
+                        self.throwing[i] = true;
+                        self.missiles[i] = Some(Projectile::hurl(&self.players[i], &self.players[j], damage));
                     }
                 }
-                self.throwing[i] = held;
+                self.throwing[i] &= held;
             }
             self.players[i].grabs = self.players[i].wrestles(&self.players[j]);
             self.players[i].advance(pad, pos[j]);
@@ -207,12 +210,14 @@ impl Group {
                 *missile = Some(Projectile::cast(a, damage));
             }
             let mut contact = a.hit(b);
-            let mut melee = true;
+            let (mut melee, mut thrown) = (true, false);
             if let Some(p) = missile {
-                if let Some(hit) = p.step(b) {
-                    if p.stone && !hit.guarded && b.hp <= p.damage && self.capture.is_none() {
+                let hit = p.step(b);
+                if let Some(hit) = p.catch(hit, b, self.rival) {
+                    if p.stone && self.capture.is_none() {
                         self.capture = Some((i, b.hp));
                     }
+                    thrown = p.thrown;
                     contact = Some(hit);
                     melee = false;
                 }
@@ -224,7 +229,7 @@ impl Group {
                 let point = touch.point;
                 for (k, offensive) in [(i, true), (j, false)] {
                     if let Some(q) = heroes.get_mut(k).filter(|q| q.levels())
-                        && !(offensive && self.capture.is_some())
+                        && !(offensive && thrown)
                     {
                         touch.guarded &= !offensive || q.pack.status.unblocked == 0;
                         let duel = Duel { foe: self.rival, offensive, guard: touch.guarded, life: b.hp };
@@ -233,7 +238,7 @@ impl Group {
                 }
                 let blow = a.blow(b, touch, melee, startup[j], self.reactions.as_ref());
                 if let Some(q) = heroes.get_mut(i).filter(|q| q.levels())
-                    && self.capture.is_none()
+                    && !thrown
                 {
                     Duel { foe: self.rival, offensive: true, guard: touch.guarded, life: b.hp }.learn(&mut q.pack, limb(a, point), b.harm(&blow).1);
                 }
@@ -250,6 +255,9 @@ impl Group {
             (quiet[i], quiet[j]) = (false, false);
             self.bursts.push(blow.burst(point, self.ticks));
             self.players[j].take(&blow);
+            if self.capture.is_some_and(|(by, _)| by == i) {
+                self.players[j].hp = 0;
+            }
             self.hits[i] = self.hits[i].saturating_add(u16::from(!blow.guarded));
         }
         for k in 0..n {
@@ -273,7 +281,7 @@ impl Group {
         for (i, a) in self.players.iter_mut().enumerate() {
             if a.state == State::Paired {
                 // (a throw is played to its end)
-            } else if a.pos.abs().max_element() > OUT && a.hp > 0 {
+            } else if a.beyond(OUT) && a.hp > 0 {
                 a.hp = 0;
                 a.begin(if a.pos.dot(a.face) > 0. { 265 } else { 264 }, State::Falling);
             } else if a.hp == 0 && !matches!(a.state, State::Down | State::Falling) {

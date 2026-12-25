@@ -25,7 +25,7 @@ fn panel(m: &Menu) -> String {
         Panel::Rest => return "RESTING".into(),
         Panel::Buy => bag.shop.get(n).map_or("SOLD OUT".into(), |&i| format!("{}   {} Mol", bag.name(i), i.price())),
         Panel::Equip => format!("SLOT {}   {}", n + 1, bag.gems[n].map_or("EMPTY".into(), |i| bag.name(i))),
-        Panel::Bag | Panel::Sell | Panel::Choose(_) => format!("{}/8   {}", n + 1, bag.bag.get(n).map_or("EMPTY".into(), |&i| bag.name(i))),
+        Panel::Bag | Panel::Sell | Panel::Choose(_) | Panel::Mix(_) => format!("{}/8   {}", n + 1, bag.bag.get(n).map_or("EMPTY".into(), |&i| bag.name(i))),
     };
     format!("‹  {desc}  ›")
 }
