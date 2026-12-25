@@ -145,7 +145,9 @@ analog controllers can do it there; the chord is ours.
 Creatures have the same, a bolt (Silver Wizard) and a breath (Wyvern). The computer
 never casts the spells of the table: the pads that the disc has for it lack the button. The
 breath is 32 lights that come out one after the other and slow down, and only the oldest
-one hits. The other spells have fewer lights than the PS1's.
+one hits. Balls
+have a tail of 32 such lights, and one that bursts a ring of 16. The beam, the wave, the leaping ball, the
+flat one and the bolt have fewer lights than the PS1's.
 
 On desktop you can also open a current full gallery export or a match pack
 directly, or a game pak. `--frames N --shot FILE.png` saves the picture after N frames.

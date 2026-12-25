@@ -156,7 +156,8 @@ impl Thing {
         self.item.id() == Item::STONE
     }
 }
-/// The lights of a breath (0x80084f08, 0x8007d4c4): one more comes out of the mouth in each tick, and all slow down.
+/// The lights of a breath (0x80084f08, 0x8007d4c4): one more comes out of the mouth in each tick, and all slow down. Those
+/// of a ball stay where it was, and are its tail (0x80085a38, 0x80085458).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cloud {
     /// Where each is and how it goes, the youngest first.
@@ -179,6 +180,9 @@ impl Cloud {
             *by *= 250. / 256.;
             *at = (*at + *by).with_y((at.y + by.y).max(0.));
         }
+    }
+    fn shift(&mut self, by: Vec3) {
+        self.lights.iter_mut().for_each(|l| l.0 += by);
     }
     /// Those that are there, with their age.
     fn there(&self) -> impl DoubleEndedIterator<Item = (usize, Vec3)> + '_ {
@@ -244,15 +248,29 @@ impl Projectile {
         let (n, from, to, thick) = match self.magic {
             Some((Spell::Disc | Spell::Wave | Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
             Some((Spell::Beam | Spell::Bolt, _, from)) if !self.held => ((from.distance(self.pos) / 150.).min(120.) as u8, from, self.pos, 150.),
-            Some((Spell::Breath, ..)) => (0, self.pos, self.pos, 0.),
+            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst, ..)) => (0, self.pos, self.pos, 0.),
             Some((Spell::Wave, ..)) => (4, self.pos.with_y(1000.), self.pos.with_y(100.), 200.),
             _ => (0, self.pos, self.pos, self.thick()),
         };
         (0..=n).filter(move |_| thick > 0.).map(move |i| (to.lerp(from, f32::from(i) / f32::from(n.max(1))), thick))
     }
-    /// Those of a breath, and how wide.
+    /// Those that shrink, and how wide they are.
     pub fn puffs(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
-        self.cloud.iter().flat_map(Cloud::there).map(|(age, at)| (at, 1228. * (PUFFS - age) as f32 / PUFFS as f32))
+        let wide = if matches!(self.magic, Some((Spell::Breath, ..))) { 1228. } else { 512. };
+        let tail = self.cloud.iter().flat_map(Cloud::there).map(move |(age, at)| (at, wide * (PUFFS - age) as f32 / PUFFS as f32));
+        // (a burst is a ring of 16 along the ground)
+        let burst = self.magic.filter(|m| m.0 == Spell::Burst && self.life > 0).map(|_| f32::from(Spell::Burst.life() - self.life));
+        let ring = burst.into_iter().flat_map(move |age| {
+            (0..16).map(move |i| {
+                let (sin, cos) = (i as f32 * std::f32::consts::TAU / 16.).sin_cos();
+                (self.pos + Vec3::new(cos, 0., sin) * 80. * age, 716. * (16. - age) / 16.)
+            })
+        });
+        tail.chain(ring)
+    }
+    /// What is left of it to see when it is over.
+    fn fades(&self) -> Option<Self> {
+        self.cloud.map(|_| Self { life: 0, damage: 0, ..*self })
     }
     /// One tick of a spell.
     fn conjured(&mut self, spell: Spell, opponent: &Fighter) -> Option<Touch> {
@@ -268,6 +286,10 @@ impl Projectile {
             return Some((at, at));
         }
         self.life = self.life.saturating_sub(u8::from(!self.held));
+        let ball = matches!(spell, Spell::Orb | Spell::Lob);
+        if ball || spell == Spell::Burst {
+            self.cloud.get_or_insert(Cloud::NONE).step(ball.then_some((old, Vec3::ZERO)));
+        }
         if spell != Spell::Beam || self.life < Spell::Beam.life() - WAITS {
             self.pos += self.velocity;
         }
@@ -375,13 +397,22 @@ impl Projectile {
 pub struct Missiles {
     pub flying: Vec<Option<Projectile>>,
     pub fallen: Vec<Projectile>,
+    /// The tails of the spells that are over.
+    fading: Vec<Projectile>,
 }
 impl Missiles {
     pub fn new(n: usize) -> Self {
-        Self { flying: vec![None; n], fallen: Vec::new() }
+        Self { flying: vec![None; n], ..Self::default() }
     }
     pub fn all(&self) -> impl Iterator<Item = &Projectile> {
         self.flying.iter().flatten().chain(&self.fallen)
+    }
+    /// Those that one sees.
+    pub fn seen(&self) -> impl Iterator<Item = &Projectile> {
+        self.all().chain(&self.fading)
+    }
+    fn fade(&mut self) {
+        self.fading.retain_mut(|p| p.cloud.as_mut().is_some_and(|c| (c.step(None), c.there().next().is_some()).1));
     }
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Projectile> {
         self.flying.iter_mut().flatten().chain(&mut self.fallen)
@@ -392,8 +423,13 @@ impl Missiles {
     }
     /// One tick of the spells where nobody fights. Points are about the hero, who has gone so far.
     pub fn roam(&mut self, by: Vec3, open: impl Fn(f32, f32) -> bool) {
+        self.fade();
+        self.fading.iter_mut().filter_map(|p| p.cloud.as_mut()).for_each(|c| c.shift(-by));
         for flying in &mut self.flying {
             let Some(p) = flying else { continue };
+            if let Some(cloud) = &mut p.cloud {
+                cloud.shift(-by);
+            }
             let Some((spell, _, from)) = &mut p.magic else { continue };
             if !p.held {
                 *from -= by;
@@ -402,6 +438,7 @@ impl Missiles {
             let spell = *spell;
             p.glide(spell);
             if p.life == 0 || !p.held && !open(p.pos.x, p.pos.z) {
+                self.fading.extend(p.fades());
                 *flying = None;
             }
         }
@@ -430,6 +467,7 @@ impl Missiles {
     /// The fallen ones, once in a tick.
     pub(super) fn settle(&mut self) {
         self.fallen.iter_mut().for_each(Projectile::drop);
+        self.fade();
     }
     /// What the hands or a spell let go.
     pub fn release(&mut self, i: usize, actor: &mut Fighter) {
@@ -457,6 +495,7 @@ impl Missiles {
                 let back = p.velocity * Vec3::new(-0.5, 0.5, -0.5);
                 self.fallen.push(Projectile { velocity: back, life: 0, ..*p });
             }
+            self.fading.extend(p.fades());
             self.flying[i] = None;
             return hit.map(|touch| Strike { touch: if stone { Touch { damage: foe.hp, guarded: false, ..touch } } else { touch }, thing });
         }
@@ -473,6 +512,7 @@ impl Missiles {
             let p = *p;
             self.flying[i] = None;
             self.fallen.extend(thing.map(|_| p));
+            self.fading.extend(p.fades());
         }
         None
     }
@@ -616,7 +656,7 @@ impl Fighter {
             Spell::Ball => ahead * 288. - Vec3::Y * 128.,
             _ => ahead * SPEED,
         };
-        *orb = Some(Projectile { velocity, held, ..Projectile::conjure(cast.spell, self, pos) });
+        *orb = Some(Projectile { velocity, held, cloud: before.and_then(|p| p.cloud), ..Projectile::conjure(cast.spell, self, pos) });
     }
 }
 impl Motion {
@@ -741,6 +781,33 @@ mod tests {
         }
         cloud.step(None);
         assert_eq!(oldest(&cloud), None);
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_ball_drags_a_tail_that_fades() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut f = Fight::load(&root)?;
+        f.players[1].pos = Vec2::new(4000., 0.);
+        f.step([Pad::default(); 2]);
+        f.step([Pad { buttons: 3, ..Pad::default() }, Pad::default()]);
+        let (mut most, mut long) = (0, 0.);
+        while f.players[1].hp == HEALTH {
+            f.step([Pad::default(); 2]);
+            if let Some(p) = &f.missiles.flying[0] {
+                let tail: Vec<_> = p.puffs().collect();
+                assert!(tail.windows(2).all(|w| w[0].1 > w[1].1), "{tail:?}");
+                most = most.max(tail.len());
+                long = tail.iter().map(|l| l.0.distance(p.pos)).fold(long, f32::max);
+            }
+        }
+        assert!(most > 20 && long > 2000., "{most} {long}");
+        // After the hit the tail goes out.
+        let left = (0..60).take_while(|_| {
+            f.step([Pad::default(); 2]);
+            f.missiles.seen().any(|p| p.puffs().next().is_some())
+        });
+        assert!((20..32).contains(&left.count()));
+        Ok(())
     }
     #[test]
     fn a_wall_sends_it_back() {

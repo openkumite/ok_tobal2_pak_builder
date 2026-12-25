@@ -103,7 +103,7 @@ impl Room {
     }
     /// Draws what flies and lies in a fight, and what the fighters are about to throw.
     fn missiles<'a>(&mut self, out: &mut Frame, hud: &Vram, all: &Missiles, players: impl Iterator<Item = &'a Fighter>, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
-        for p in all.all().filter(|p| p.thing.is_none()) {
+        for p in all.seen().filter(|p| p.thing.is_none()) {
             hud::spell(out, hud, 1., p, &project);
         }
         let thrown = all.all().filter_map(|p| Some((p.pos, p.thing?)));
@@ -341,7 +341,7 @@ impl MatchScene {
             let oriented = if q.place == Place::Palace { Vec3::new(local.z, local.y, -local.x) } else { local };
             view.over(oriented + raised(q.pos, (q.height + q.drop) as f32))
         });
-        for p in f.missiles.all().filter(|p| p.thing.is_none()) {
+        for p in f.missiles.seen().filter(|p| p.thing.is_none()) {
             hud::spell(out, &self.hud, 1., p, |at| view.over(at + raised(q.pos, (q.height + q.drop) as f32)));
         }
         let held = player.carried().map(|(at, thing)| (at - world(player.pos) + raised(q.pos, (q.height + q.drop) as f32), thing));
@@ -760,7 +760,7 @@ impl MatchScene {
         match &mut self.room {
             Some(room) if !heroes.is_empty() => room.missiles(out, &self.hud, &g.missiles, g.players.iter(), &self.stage.lights, project),
             _ => {
-                for p in g.missiles.all() {
+                for p in g.missiles.seen() {
                     hud::spell(out, &self.hud, if heroes.is_empty() { ACTOR } else { 1. }, p, project);
                 }
             }

@@ -391,7 +391,7 @@ impl MatchScene {
             body.draw(out, &cam, p, &self.stage.lights);
         }
         self.stage.ground(out, &cam);
-        for spell in f.missiles.all() {
+        for spell in f.missiles.seen() {
             super::hud::spell(out, &self.hud, ACTOR, spell, |p| cam.actor(p));
         }
         super::hud::bursts(out, &self.hud, &f.bursts, ACTOR, |p| cam.actor(p));
