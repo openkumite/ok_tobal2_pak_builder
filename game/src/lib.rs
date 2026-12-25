@@ -386,7 +386,12 @@ impl Play {
             self.spent &= pads[0].buttons;
             pad.buttons &= !self.spent;
             let mut from = [0; 2];
-            if let Some(q) = &self.menu.progress.quest {
+            self.menu.open_door(hero);
+            let at_door = self.menu.at_door();
+            if let Some(q) = self.menu.progress.quest.as_mut() {
+                if at_door {
+                    q.face = (hero.face * eye::ROUND as f32).round().to_array().map(|v| v as i32);
+                }
                 from = q.pos;
                 hero.hp = q.hp.into();
                 hero.handle(&q.pack, &mut pad, q.roomy());
@@ -401,6 +406,10 @@ impl Play {
             self.menu.handle(hero, &mut self.fight.missiles);
             let whole = |v: glam::Vec2| v.round().to_array().map(|v| v as i32);
             let action = self.menu.field_stride(whole(by), whole(hero.face * eye::ROUND as f32));
+            // (he is on the next map then)
+            if at_door && !self.menu.at_door() {
+                hero.stand();
+            }
             if let (Some(q), Some(field)) = (&self.menu.progress.quest, &self.menu.adventure.field) {
                 let by = glam::Vec3::new((q.pos[0] - from[0]) as f32, 0., (q.pos[1] - from[1]) as f32);
                 self.fight.missiles.roam(by, |x, z| field.valid([q.pos[0] + x as i32, q.pos[1] + z as i32]));

@@ -329,7 +329,7 @@ impl Field {
             });
             field.lights = lights.collect();
             let swings = events.iter().filter_map(|event| match *event {
-                quest::Event::Swing { at, height, turn } => Some(Swing { at, height, turn, ticks: 0 }),
+                quest::Event::Swing { at, height, turn } => Some(Swing::new(at, height, turn)),
                 _ => None,
             });
             field.swings = swings.collect();
@@ -464,7 +464,10 @@ impl Field {
     }
     /// Where a hero who wants to be at a point is, and how high. None where there is no place.
     pub fn settle(&self, p: Point, y: i32) -> Option<(Point, i32)> {
-        let free = self.apart(p, y)?;
+        let mut free = self.apart(p, y)?;
+        for swing in &self.swings {
+            free = swing.stops(free, y);
+        }
         // (the original drops the hero into a shaft to change the floor, 0x8009f234; ours asks for the key at its rim)
         let height = self.ground.height(free, y)?;
         if height >= y - ground::RADIUS {
@@ -739,6 +742,15 @@ impl Field {
 fn within(rooms: &[Point], t: Point) -> bool {
     rooms.iter().any(|r| (0..2).all(|i| (t[i] - r[i]).abs() <= 1))
 }
+/// Half of a door, along it and across.
+const WIDE: i32 = 614;
+const THICK: i32 = 153;
+/// How far before it the hero begins to open it, and how far behind it he is on the next map.
+const REACHES: f32 = 716.;
+const BEYOND: f32 = 600.;
+/// What he does with it.
+pub const PULL: u16 = 669;
+pub const PUSH: u16 = 659;
 /// A door that hangs on its left edge (0x8008e8c4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Swing {
@@ -750,6 +762,44 @@ pub struct Swing {
     ticks: u16,
 }
 impl Swing {
+    /// The disc turns it from +x to -z, and its mesh lies towards -x here.
+    fn new(at: Point, height: i32, turn: i32) -> Self {
+        Self { at, height, turn: 2048 - turn, ticks: 0 }
+    }
+    /// From the hinge to the handle, and out of the side that it opens to.
+    fn ways(self) -> [[f32; 2]; 2] {
+        let (sin, cos) = (self.turn as f32 * std::f32::consts::TAU / 4096.).sin_cos();
+        [[-cos, -sin], [-sin, cos]]
+    }
+    /// How far a point is from the middle, towards the handle and out of the door.
+    fn local(self, p: Point) -> [f32; 2] {
+        let d = [0, 1].map(|i| (p[i] - self.middle()[i]) as f32);
+        self.ways().map(|w| w[0] * d[0] + w[1] * d[1])
+    }
+    /// A shut door is a wall, a box of 1228 x 2048 x 306 (0x8008e8c4).
+    fn stops(self, p: Point, y: i32) -> Point {
+        let [along, out] = self.local(p);
+        let near = (WIDE + ground::RADIUS / 2) as f32 > along.abs() && (THICK + ground::RADIUS) as f32 > out.abs();
+        if self.ticks > 0 || !near || (y - self.height).abs() > TILE / 2 {
+            return p;
+        }
+        let by = (THICK + ground::RADIUS) as f32 * if out < 0. { -1. } else { 1. } - out;
+        [0, 1].map(|i| p[i] + (self.ways()[1][i] * by).round() as i32)
+    }
+    /// Where the hero stands who opens it, where he looks, and what he does (0x8008ec1c): he pulls it, or pushes it from
+    /// behind.
+    pub fn hand(self, hero: Point) -> (Point, [f32; 2], u16) {
+        let out = self.ways()[1];
+        let pulls = self.local(hero)[1] >= 0.;
+        let side = if pulls { 1. } else { -1. };
+        let at = [0, 1].map(|i| self.middle()[i] + (out[i] * side * REACHES).round() as i32);
+        (at, out.map(|v| -v * side), if pulls { PULL } else { PUSH })
+    }
+    /// Whether the hero has gone through it, from the side that he looked away from.
+    pub fn passed(self, hero: Point, face: [f32; 2]) -> bool {
+        let out = self.ways()[1];
+        self.local(hero)[1] * (out[0] * face[0] + out[1] * face[1]) > BEYOND
+    }
     /// (0x8008e9fc: it waits for the hand, opens, stays, and falls shut)
     fn open(self) -> i32 {
         match i32::from(self.ticks) {
@@ -767,6 +817,9 @@ impl Swing {
     }
     pub fn angle(self) -> i32 {
         self.turn - self.open()
+    }
+    pub fn shut(&self) -> bool {
+        self.ticks == 0
     }
     /// Whether one fits through.
     pub fn passes(self) -> bool {
@@ -1551,7 +1604,7 @@ mod tests {
     }
     #[test]
     fn a_door_opens_and_falls_shut() {
-        let mut door = Swing { at: [0; 2], height: 0, turn: 1024, ticks: 0 };
+        let mut door = Swing::new([0; 2], 0, 1024);
         door.step();
         assert_eq!((door.angle(), door.middle()), (1024, [0, -616]));
         door.ticks = 1;
@@ -1562,6 +1615,17 @@ mod tests {
         .take(120)
         .collect();
         assert_eq!((angles[10], angles[15], angles[70], angles[82], angles[119]), (1024, 1000, 0, 192, 1024));
+        let hand = |p| {
+            let (at, face, does) = door.hand(p);
+            (at, face.map(f32::round), does)
+        };
+        // It opens to -x: there the hero pulls it, and else he pushes. Shut it is a wall.
+        assert_eq!(hand([-500, -616]), ([-716, -616], [1., 0.], PULL));
+        assert_eq!(hand([500, -616]), ([716, -616], [-1., 0.], PUSH));
+        assert_eq!([[-300, -500], [300, -500], [-300, -1600], [-700, -500]].map(|p| door.stops(p, 0)), [[-665, -500], [665, -500], [-300, -1600], [-700, -500]]);
+        assert!(door.passed([700, -600], [1., 0.]) && !door.passed([500, -600], [1., 0.]) && door.passed([-700, -600], [-1., 0.]));
+        door.ticks = 3;
+        assert_eq!(door.stops([-300, -500], 0), [-300, -500]);
     }
     #[test]
     #[ignore = "requires OK_TOBAL2_EXPORT"]
@@ -1578,6 +1642,13 @@ mod tests {
             let mut found: Vec<_> = ways.into_iter().filter_map(|w| field.swing(w)).collect();
             found.sort_unstable();
             assert!(found.into_iter().eq(0..field.swings.len()), "{place:?} {:?}", field.swings);
+            for (swing, site) in field.swings.iter().filter_map(|s| Some((s, field.sites.iter().filter(|t| t.event.travels().is_some()).min_by_key(|t| distance(t.at, s.middle()))?))) {
+                // The way is behind the middle of the door, and before it is room for the hero.
+                let [along, out] = swing.local(site.at);
+                assert!(along.abs() < 200. && (-1200.0..-200.).contains(&out), "{place:?} {along} {out}");
+                let (at, _, does) = swing.hand([0, 1].map(|i| swing.middle()[i] + (swing.ways()[1][i] * 800.) as i32));
+                assert!(does == PULL && field.settle(at, swing.height).is_some(), "{place:?} {at:?}");
+            }
             n += field.swings.len();
         }
         assert_eq!(n, 15);

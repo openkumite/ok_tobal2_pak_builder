@@ -9,7 +9,7 @@ use crate::rules::{
     quest::{
         board::{self, Board, Said},
         eye::{self, Eye},
-        field::{distance, Event, Field, Place},
+        field::{distance, Event, Field, Place, Swing},
         items,
         world::{self, Gate, Way, Words},
         Quest,
@@ -71,6 +71,8 @@ pub struct Adventure {
     pub air: Vec<Projectile>,
     /// The door that swings open, where it leads to, and what to say then.
     opening: Option<(usize, Way, &'static str)>,
+    /// Where the hero looked who opens it with his own hand.
+    hand: Option<[f32; 2]>,
 }
 impl Adventure {
     /// What is still in the air stays where the hero leaves.
@@ -168,7 +170,7 @@ impl Menu {
             a.field = None;
             return Action::None;
         }
-        a.opening = None;
+        (a.opening, a.hand) = (None, None);
         // (saves from when the shop had a list)
         q.lay_out();
         let old = a.field.take();
@@ -251,8 +253,27 @@ impl Menu {
     pub fn strolls(&self) -> bool {
         self.walking() && self.adventure.opening.is_none() && self.progress.quest.as_ref().is_some_and(|q| q.pack.status.out == 0 && q.drop == 0 && !q.finished())
     }
+    /// The hero takes a door in the hand that opens, if he has a clip for it.
+    pub fn open_door(&mut self, hero: &mut Fighter) {
+        let a = &mut self.adventure;
+        let (Some((door, ..)), None, Some(q)) = (a.opening, a.hand, &mut self.progress.quest) else { return };
+        let Some(swing) = a.field.as_ref().and_then(|f| f.swings.get(door)) else { return };
+        let (at, face, clip) = swing.hand(q.pos);
+        if hero.open_door(clip) {
+            (q.pos, a.hand) = (at, Some(face));
+            hero.face = face.into();
+        }
+    }
+    /// Whether the hero is on his way through a door that he opens.
+    pub fn at_door(&self) -> bool {
+        self.adventure.hand.is_some()
+    }
     /// One tick of a hero who goes so far and then looks there.
     pub fn field_stride(&mut self, by: [i32; 2], face: [i32; 2]) -> Action {
+        // (nothing stops him on the way through a door)
+        if let (Some(q), Some(_)) = (&mut self.progress.quest, self.adventure.hand) {
+            q.pos = [q.pos[0] + by[0], q.pos[1] + by[1]];
+        }
         if let Some(q) = self.progress.quest.as_mut().filter(|_| self.screen == Screen::Explore) {
             q.face = face;
         }
@@ -315,7 +336,8 @@ impl Menu {
         // (the hero waits for the door)
         if let Some((door, way, said)) = a.opening {
             q.moving = false;
-            return if field.swings.get(door).is_none_or(|s| s.passes()) { self.arrive(way, said) } else { Action::None };
+            let through = |s: &Swing| a.hand.map_or(s.passes(), |face| s.passed(q.pos, face) || s.shut());
+            return if field.swings.get(door).is_none_or(through) { self.arrive(way, said) } else { Action::None };
         }
         let rest = a.panel == Panel::Rest;
         let walk = a.panel == Panel::Walk;

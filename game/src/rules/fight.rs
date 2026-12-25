@@ -2,7 +2,7 @@
 //! Animation clocks, strikes, volumes and movement come from the disc. Round
 //! rules are provisional.
 use super::quest::{
-    eye,
+    eye, field,
     items::{self, Pack, Rival},
     Progress,
 };
@@ -580,7 +580,7 @@ impl Library {
         for key in [4, 6, 7, 58, 61, 264, 265, pair::STAGGER.0].into_iter().chain(STEPS.ids()).chain(STOP) {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?.into());
         }
-        for id in Deed::ALL.map(Deed::clip).into_iter().filter(|id| shared.ids().contains(id)) {
+        for id in Deed::ALL.map(Deed::clip).into_iter().chain([field::PULL, field::PUSH]).filter(|id| shared.ids().contains(id)) {
             clips.insert(id, Motion::read(shared, id, skeleton, disc)?.harmless().into());
         }
         Ok(Self { idle, attacks: rows, directional, clips, guests: Vec::new(), falls, rises, grabs, holds, wrestling, charges, special, steps, brain: None, frame: Frame::default() })
@@ -786,6 +786,18 @@ impl Fighter {
         (self.pos, self.free) = (Vec2::ZERO, Some(camera));
         self.advance(pad, self.face * NEAR);
         std::mem::take(&mut self.pos)
+    }
+    /// It opens a door and goes through. False if it has no clip for that.
+    pub fn open_door(&mut self, clip: u16) -> bool {
+        let can = self.library.clips.contains_key(&clip);
+        if can {
+            self.begin(clip, State::Strike);
+        }
+        can
+    }
+    /// It stands again.
+    pub fn stand(&mut self) {
+        self.begin(self.library.idle, State::Idle);
     }
     fn roam(&mut self, pad: Pad, camera: i32) {
         let own = eye::heading(self.face);
