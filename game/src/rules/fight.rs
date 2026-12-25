@@ -79,6 +79,8 @@ const STANDING: f32 = 7.93;
 const LYING: f32 = 2.02;
 const EDGED: f32 = 3.38;
 const BRINK: f32 = 1536.;
+/// What a body in the air falls faster by, per tick (0x800f8414).
+const GRAVITY: f32 = 677. / 64.;
 /// How far one turns to its opponent per tick (0x80036154).
 const TURN: f32 = 32. / 4096. * std::f32::consts::TAU;
 /// An angle of the disc, which counts the other way round.
@@ -198,18 +200,47 @@ struct Impact {
     /// How far it throws, of 30, and how far one who is knocked out.
     push: [u8; 2],
     last: u8,
+    /// How high it throws, in percent.
+    up: [u8; 2],
+    juggle: Juggle,
+}
+/// What a blow does to one who is in the air: the row of the reaction, how far and how high it throws (0x8004eb30).
+#[derive(Debug, Clone, Copy, Default)]
+struct Juggle {
+    row: u8,
+    push: u8,
+    up: u8,
+}
+/// A fall: when it leaves the ground, the frame that waits for the ground, the one on it, and how high the middle of
+/// the body is then.
+#[derive(Debug, Clone, Copy)]
+struct Arc {
+    leaves: usize,
+    waits: usize,
+    lands: usize,
+    height: f32,
+}
+impl Arc {
+    fn read(script: &[u8]) -> Option<Self> {
+        // (some turn the body first)
+        let script = if let [3 | 10, _, _, _, rest @ ..] = script { rest } else { script };
+        let [0x0b, leaves, waits, lands, a, b, c, d, ..] = *script else { return None };
+        let height = i32::from_le_bytes([a, b, c, d]) as f32;
+        (lands > 1).then_some(Self { leaves: leaves.into(), waits: usize::from(waits).max(1), lands: lands.into(), height })
+    }
 }
 /// That of a spell, and of what is thrown (0x800c9ab0).
-const SPELL: Impact = Impact { rows: [14; 2], drops: [true; 2], angle: 0, push: [30; 2], last: 30 };
+const SPELL: Impact = Impact { rows: [14; 2], drops: [true; 2], angle: 0, push: [30; 2], last: 30, up: [100; 2], juggle: Juggle { row: 54, push: 30, up: 66 } };
 impl Impact {
     fn read(script: &[u8]) -> Self {
-        if let [4, _, _, _, lo, hi, _, _, 0x20, _, _, _, ordinary, falls, counter, trips, far, further, _, _, _, _, _, _, _, push, ..] = script {
+        if let [4, _, _, _, lo, hi, _, _, 0x20, high, higher, juggle, ordinary, falls, counter, trips, far, further, on, _, up, _, _, _, _, push, ..] = script {
             // (without a reaction it is the next byte's, with the force of a last blow)
             let row = |id: u8, fall: u8, far: u8| if id == 0 { (fall, far) } else { (id, *push) };
             let [a, b] = [row(*ordinary, *falls, *far), row(*counter, *trips, *further)];
-            Self { rows: [a.0, b.0], drops: [*ordinary == 0, *counter == 0], angle: u16::from_le_bytes([*lo, *hi]), push: [a.1, b.1], last: *far }
+            let juggle = Juggle { row: *juggle, push: *on, up: *up };
+            Self { rows: [a.0, b.0], drops: [*ordinary == 0, *counter == 0], angle: u16::from_le_bytes([*lo, *hi]), push: [a.1, b.1], last: *far, up: [*high, *higher], juggle }
         } else {
-            Self { push: [30; 2], last: 30, ..Self::default() }
+            Self { push: [30; 2], last: 30, up: [100; 2], ..Self::default() }
         }
     }
     fn quadrant(self, from: Vec2, to: Vec2) -> u8 {
@@ -263,14 +294,17 @@ struct Blow {
     left: i32,
     way: Vec2,
     push: [f32; 2],
+    /// How high it throws.
+    up: f32,
+    /// Whether it hits one who is in the air.
+    juggled: bool,
     /// The fall, if it is the last one.
     fall: [usize; 2],
 }
 
 #[derive(Clone)]
 struct Motion {
-    /// When one who falls leaves the ground.
-    leaves: usize,
+    arc: Option<Arc>,
     impact: Impact,
     cast: Option<Cast>,
     frames: Vec<Pose>,
@@ -342,19 +376,19 @@ impl Motion {
                 _ => None,
             })
         });
-        let leaves = if let [0x0b, leaves, ..] = script { usize::from(*leaves) } else { 0 };
+        let arc = Arc::read(script);
         let height = |p: &Pose| p.points[0].y;
         let ground = height(&frames[0]) * 0.35;
-        let lands = (height(&frames[frames.len() - 1]) < ground).then(|| {
-            let at = match script {
-                [0x0b, _, land, ..] => usize::from(*land),
-                _ => frames.iter().position(|p| height(p) < ground).unwrap_or(0) + 1,
+        let lands = (arc.is_some() || height(&frames[frames.len() - 1]) < ground).then(|| {
+            let at = match &arc {
+                Some(arc) => arc.lands,
+                None => frames.iter().position(|p| height(p) < ground).unwrap_or(0) + 1,
             };
             (at.min(frames.len()), play.action().flags >> 31 != 0)
         });
         Ok(Self {
             impact: Impact::read(play.action().script),
-            leaves,
+            arc,
             cast: Cast::read(play.action().script),
             startup: frames.iter().position(|p| p.phase == Phase::Active).unwrap_or(0),
             frames,
@@ -544,6 +578,12 @@ pub struct Fighter {
     pub stun: u8,
     /// Hits it took in a row.
     pub taken: u8,
+    /// How high its middle is in the air, and how fast it goes up.
+    air: Option<(f32, f32)>,
+    /// How high the last blow throws it.
+    up: f32,
+    /// The health it loses when it meets the ground (0x8002e97c).
+    thud: i32,
     /// How far a contact still pushes it per tick.
     slide: Vec2,
     fall_ticks: u16,
@@ -624,6 +664,9 @@ impl Fighter {
             low: false,
             stun: 0,
             taken: 0,
+            air: None,
+            up: 1.,
+            thud: 0,
             slide: Vec2::ZERO,
             fall_ticks: 0,
             below: BELOW,
@@ -678,6 +721,7 @@ impl Fighter {
         self.state = state;
         self.id = id;
         self.frame = 0;
+        self.air = None;
         self.connected = false;
         self.queued = None;
         (self.charge, self.charged, self.cast) = (0, false, false);
@@ -764,10 +808,60 @@ impl Fighter {
             self.face = Vec2::from_angle(angle.clamp(-most, most)).rotate(self.face).normalize_or(self.face);
         }
     }
+    /// Whether it comes down on its face.
+    fn falls_forward(&self) -> bool {
+        self.library.clips[&self.id].lands.is_some_and(|(_, face)| face)
+    }
+    /// The ticks until a body so far above the point where it lands is there (0x80037ee0).
+    fn airtime(over: f32, v: f32) -> f32 {
+        let v = v - GRAVITY / 2.;
+        (v + (v * v + 2. * GRAVITY * over).max(0.).sqrt()) / GRAVITY
+    }
+    /// One tick of a fall: the body goes its own way in the air, and the clip waits for the ground (0x8002e6d8,
+    /// 0x8003418c). Which frame comes next.
+    fn fly(&mut self) -> usize {
+        let (now, clip) = (self.frame, &self.library.clips[&self.id]);
+        let Some(arc) = clip.arc.filter(|a| matches!(self.state, State::Hit | State::Down) && now < a.lands && now + 1 >= a.leaves) else {
+            self.air = None;
+            return now;
+        };
+        let (y, v) = self.air.unwrap_or_else(|| {
+            let y = self.pose.points[0].y;
+            let mut v = (arc.lands + 1).saturating_sub(arc.leaves) as f32 * GRAVITY * self.up / 2.;
+            if v > 0. {
+                v -= (y - arc.height) * GRAVITY / v / 2.;
+            }
+            let weight = f32::from(if self.stats.weight == 0 { 80 } else { self.stats.weight });
+            v *= 80. / (weight / 13. + 73.);
+            // (one who is hit again and again flies lower)
+            if self.taken > 3 {
+                v *= 3. / f32::from(self.taken);
+            }
+            self.thud = (Self::airtime(y - arc.height, v) as i32).min(50) * 15 / 50;
+            (y + v / 2., v)
+        });
+        let v = v - GRAVITY;
+        let (y, over) = (y + v, y + v - arc.height);
+        if v <= 0. && over < 0. {
+            self.air = None;
+            // (it never knocks out, and there is nothing to hit beside the ring)
+            if self.hp > 0 && !self.beyond(OUT) {
+                self.hp = (self.hp - self.thud).max(1);
+            }
+            return arc.lands - 1;
+        }
+        self.air = Some((y, v));
+        let late = (now as f32 + Self::airtime(over, v)).round() > arc.lands as f32;
+        if late && now >= arc.waits {
+            now - 1
+        } else {
+            now.min(arc.lands - 2)
+        }
+    }
     /// Go on with a push. Nothing slows it down in the air.
     fn glide(&mut self) {
         // (0x8002e6d8: not before it has left the ground)
-        if matches!(self.state, State::Hit | State::Down) && self.frame < self.library.clips[&self.id].leaves {
+        if matches!(self.state, State::Hit | State::Down) && self.library.clips[&self.id].arc.is_some_and(|a| self.frame < a.leaves) {
             return;
         }
         self.pos += self.slide;
@@ -963,11 +1057,12 @@ impl Fighter {
         if matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike) && !held {
             self.turn();
         }
+        let next = self.fly();
         let motion = &self.library.clips[&self.id];
-        let now = self.frame.min(motion.frames.len() - 1);
+        let now = next.min(motion.frames.len() - 1);
         let mut pose = motion.frames[now];
         let root = pose.points[0];
-        if !matches!(self.state, State::Idle | State::Guard) && self.frame < motion.frames.len() {
+        if !matches!(self.state, State::Idle | State::Guard) && self.air.is_none() && self.frame < motion.frames.len() {
             let previous = motion.frames[now.saturating_sub(1)].points[0];
             let delta = root - previous;
             self.pos += self.face.perp() * delta.x - self.face * delta.z;
@@ -993,6 +1088,10 @@ impl Fighter {
         } else {
             pose
         };
+        if let Some((y, _)) = self.air {
+            let up = y - self.pose.points[0].y;
+            self.pose.points.iter_mut().for_each(|p| p.y += up);
+        }
         // (a pose held at the end of its move is heard once)
         if self.frame != now + 1 {
             self.frame = now + 1;
@@ -1013,7 +1112,10 @@ impl Fighter {
     fn blow(&self, enemy: &Self, hit: Touch, melee: bool, counter: bool, reactions: Option<&Reactions>) -> Blow {
         let motion = &self.library.clips[&self.id];
         let impact = if melee { motion.impact } else { SPELL };
-        let reaction = reactions.and_then(|t| t.action(impact.rows[usize::from(counter)], enemy.low, impact.quadrant(self.face, enemy.front())));
+        let juggled = enemy.air.is_some();
+        let (row, back) = if juggled { (impact.juggle.row, enemy.falls_forward()) } else { (impact.rows[usize::from(counter)], enemy.low) };
+        let reaction = reactions.and_then(|t| t.action(row, back, impact.quadrant(self.face, enemy.front())));
+        let push = if juggled { [impact.juggle.push; 2] } else { [impact.push[usize::from(counter)], impact.last] };
         let left = motion.frames.len().saturating_sub(self.frame).min(24) as i32;
         Blow {
             damage: hit.damage,
@@ -1025,7 +1127,9 @@ impl Fighter {
             spell: !melee,
             left,
             way: impact.way(self.face),
-            push: [impact.push[usize::from(counter)], impact.last].map(|v| f32::from(v) / 30.),
+            push: push.map(|v| f32::from(v) / 30.),
+            up: f32::from(if juggled { impact.juggle.up } else { impact.up[usize::from(counter)] }) / 100.,
+            juggled,
             fall: [impact.side(), hit.part],
         }
     }
@@ -1066,7 +1170,8 @@ impl Fighter {
         }
         self.hp = (self.hp - damage).max(0);
         self.taken = self.taken.saturating_add(1);
-        let fall = last.then_some(self.library.falls[b.fall[0]][b.fall[1]]);
+        self.up = b.up;
+        let fall = (last && !b.juggled).then_some(self.library.falls[b.fall[0]][b.fall[1]]);
         let known = |id: &u16| self.library.clips.contains_key(id);
         let id = fall.filter(known).or(b.reaction.filter(known)).unwrap_or(if last { 4 } else { 58 });
         self.begin(id, if self.hp == 0 { State::Down } else { State::Hit });
@@ -1226,7 +1331,15 @@ impl Fight {
         // Only decode the responses the other fighters can actually call.
         for (i, j) in pairs {
             let Some(table) = &table else { break };
-            let rows = players[i].library.clips.values().filter(|m| m.damage > 0).flat_map(|m| m.impact.rows).chain(SPELL.rows).collect::<std::collections::BTreeSet<_>>();
+            let rows = players[i]
+                .library
+                .clips
+                .values()
+                .filter(|m| m.damage > 0)
+                .flat_map(|m| m.impact.rows.into_iter().chain([m.impact.juggle.row]))
+                .chain(SPELL.rows)
+                .chain([SPELL.juggle.row])
+                .collect::<std::collections::BTreeSet<_>>();
             let shape = players[j].shape.clone();
             let clips = &mut std::sync::Arc::get_mut(&mut players[j].library).context("reaction table already shared")?.clips;
             for id in rows.into_iter().flat_map(|row| [false, true].into_iter().flat_map(move |low| (0..4).filter_map(move |quadrant| table.action(row, low, quadrant)))) {
@@ -1463,7 +1576,7 @@ mod tests {
                 clips.insert(
                     id,
                     Motion {
-                        leaves: 0,
+                        arc: None,
                         impact: Impact { push: [30; 2], last: 30, ..Impact::default() },
                         cast: None,
                         frames: vec![pose; 4],
@@ -1939,6 +2052,36 @@ mod roster_tests {
         }
         assert!(seen.starts_with(&[(State::Hit, Some(false)), (State::Hit, Some(true))]), "{seen:?}");
         assert!(matches!(seen[2].0, State::Rise | State::Falling), "{seen:?}");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_body_in_the_air_falls_by_its_weight_until_it_meets_the_ground() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut f = Fight::matchup(&root, [Pick::first(0), Pick::first(3)])?;
+        let b = &mut f.players[1];
+        let falls = b.library.falls.iter().flatten().copied().chain([162, 163, 477]).collect::<Vec<_>>();
+        for id in falls {
+            let arc = b.library.clips[&id].arc.with_context(|| format!("{id} has no arc"))?;
+            let mut fly = |up: f32| {
+                b.pose = b.library.clips[&b.library.idle].frames[0];
+                b.begin(id, State::Hit);
+                (b.up, b.taken, b.stun) = (up, 1, 0);
+                let mut heights = vec![];
+                while b.frame < arc.lands && heights.len() < 200 {
+                    b.advance(Pad::default(), Vec2::ZERO);
+                    heights.push(b.pose.points[0].y);
+                }
+                heights
+            };
+            let [high, low] = [fly(1.), fly(0.66)];
+            // (at full height it lands as the clip does)
+            assert!(high.len().abs_diff(arc.lands) < 5, "{id}: {} and {}", high.len(), arc.lands);
+            assert!(low.len() < high.len(), "{id}");
+            let top = |v: &[f32]| v.iter().copied().fold(0., f32::max);
+            assert!(top(&high) > top(&low), "{id}");
+            assert!(high.iter().chain(&low).all(|y| *y > -50.), "{id}: {high:?}");
+        }
         Ok(())
     }
 }
