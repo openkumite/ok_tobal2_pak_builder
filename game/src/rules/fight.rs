@@ -1,31 +1,39 @@
 //! Local two-player battle. Positions are in the original motion units.
-//! Animation clocks, strikes and movement come from the disc. Guard,
-//! collision radii, CPU decisions and round rules are provisional.
+//! Animation clocks, strikes, volumes and movement come from the disc. CPU
+//! decisions and round rules are provisional.
 use super::{
     action::{Moves, Phase},
+    body::{self, Shape, Volumes},
     commands::{Directional, History},
     links::{FollowUp, Links},
     motion::MAX_CHANNELS,
+    noise::{self, Heard, Noise},
 };
 use anyhow::{ensure, Context, Result};
 use glam::{Vec2, Vec3};
 use ok_pak_common::input::Pad;
 use ok_tobal2_converter::{
     attacks::Attacks,
+    bodies::{self, Bodies},
     reaction::{self, Reactions},
+    roster::{self, Stats},
+    sound::{self, Tables},
 };
+use pair::{Grip, Pair};
 use std::{collections::BTreeMap, path::Path};
 
 /// All 106 original recordings store 0x100 in both health fields.
 /// Move scripts express damage in these units.
 pub const HEALTH: i32 = 256;
-/// Approximate the support boundary of the 3,072-wide PS1 ring.
-/// Walking off an edge starts a fall while health is still intact.
+/// Half of the ring, on every stage: 0x1800 of its units, 4 / 3 as large in the fight's.
 pub const EDGE: f32 = 8192.;
-use ok_tobal2_converter::geometry::{Dimensions, Geometry};
+/// Walking so far starts a fall while health is still intact.
+pub const OUT: f32 = EDGE + 204.;
+use ok_tobal2_converter::geometry::Dimensions;
 pub use ok_tobal2_converter::roster::{Character, CATALOG_FILE, PLAYABLE, QUEST_START, STARTERS};
 pub mod group;
 pub mod guest;
+mod pair;
 
 pub fn catalog(root: &Path) -> Result<Vec<Character>> {
     let path = root.join(CATALOG_FILE);
@@ -34,20 +42,6 @@ pub fn catalog(root: &Path) -> Result<Vec<Character>> {
     }
     ok_tobal2_converter::roster::parse(&kumite_fs::read(&path)?)
 }
-struct Contacts {
-    dimensions: Dimensions,
-    points: Vec<(usize, Vec3)>,
-}
-impl Contacts {
-    fn read(root: &Path, model: usize) -> Result<Self> {
-        let data = kumite_fs::read(&root.join(format!("parts/{model:04}_000.bin")))?;
-        let (dimensions, mesh) = Geometry::fighter(&data).context("Invalid battle model")?;
-        ensure!(mesh.vertices.iter().all(|v| v.bone < 65), "Invalid joint");
-        let points = mesh.vertices.into_iter().map(|v| (v.bone, Vec3::from_array(v.position.map(|n| n as f32)))).collect();
-        Ok(Self { dimensions, points })
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Pick {
     pub slot: usize,
@@ -59,10 +53,24 @@ impl Pick {
     }
 }
 pub const DEFAULT_MATCH: [Pick; 2] = [Pick::first(0), Pick::first(1)];
-// Pelvis height divided by the motion's vertical channel, measured at
-// neutral in a fresh versus match for each slot, in selection order.
-const SCALE: [f32; STARTERS.len()] = [0.945, 0.929, 1.101, 1.042, 0.874, 1.05, 1.078, 0.945, 1.093, 1.015];
 const START: [Vec2; 2] = [Vec2::new(-1024., 0.), Vec2::new(1024., 0.)];
+/// Percent of the damage after so many hits in a row (0x800c9b5c).
+const IN_A_ROW: [i32; 9] = [100, 85, 70, 50, 50, 50, 50, 50, 50];
+/// What the ground takes of a push per tick: from one who stands, one who lies, and one who lies near the edge
+/// (0x80034208: 677 / 64 times 0.75, 0.191 and 0.32).
+const STANDING: f32 = 7.93;
+const LYING: f32 = 2.02;
+const EDGED: f32 = 3.38;
+const BRINK: f32 = 1536.;
+/// How far one turns to its opponent per tick (0x80036154).
+const TURN: f32 = 32. / 4096. * std::f32::consts::TAU;
+/// The falls of one who is beaten (0x8005062c), by where the blow goes: on, to one side and to the other. In each:
+/// hit on the trunk, on a leg, on the head or an arm. Entries of the fighter's command block.
+const FALLS: [[usize; 3]; 3] = [[152, 150, 149], [142, 147, 148], [141, 145, 146]];
+/// How it gets up from its back and from its face.
+const RISES: [usize; 2] = [72, 86];
+/// So far apart the computer's fighters still go nearer. (its own: the disc's decisions are not read)
+const REACH: f32 = -160.;
 const WALK: [u16; 4] = [8, 9, 11, 12];
 const STRIDE: [u16; 4] = [14, 13, 15, 16];
 
@@ -70,6 +78,8 @@ const STRIDE: [u16; 4] = [14, 13, 15, 16];
 pub struct Pose {
     pub points: [Vec3; 6],
     pub angles: [Vec3; 14],
+    /// How far the whole body is tipped, back to the ground at a quarter circle. Only paired clips say so.
+    pub lean: f32,
     phase: Phase,
 }
 impl Pose {
@@ -88,6 +98,7 @@ impl Pose {
             let d = t - *v;
             *v += (d - (d / tau).round() * tau) * weight;
         }
+        self.lean += (to.lean - self.lean) * weight;
         self.phase = to.phase;
         self
     }
@@ -96,24 +107,72 @@ impl Pose {
 struct Impact {
     rows: [u8; 2],
     angle: u16,
+    /// How far it throws, of 30.
+    push: u8,
 }
 impl Impact {
     fn read(script: &[u8]) -> Self {
-        if let [4, height, _, _, lo, hi, _, _, 0x20, _, _, _, ordinary, _, counter, ..] = script {
+        if let [4, height, _, _, lo, hi, _, _, 0x20, _, _, _, ordinary, _, counter, _, _, _, _, _, _, _, _, _, _, push, ..] = script {
             // Zero on a body blow delegates to a contextual response.
             // Use a standing recoil until airborne responses are decoded.
             let row = |id: u8| if id == 0 && *height == 1 { 14 } else { id };
-            Self { rows: [row(*ordinary), row(*counter)], angle: u16::from_le_bytes([*lo, *hi]) }
+            Self { rows: [row(*ordinary), row(*counter)], angle: u16::from_le_bytes([*lo, *hi]), push: *push }
         } else {
-            Self::default()
+            Self { push: 30, ..Self::default() }
         }
     }
     fn quadrant(self, from: Vec2, to: Vec2) -> u8 {
         let offset = ((-to).angle_to(from) * 4096. / std::f32::consts::TAU).round() as i32;
         (((i32::from(self.angle) + offset + 512) >> 10) & 3) as u8
     }
+    /// Where it throws one who is hit by a fighter that looks along `face`.
+    fn way(self, face: Vec2) -> Vec2 {
+        Vec2::from_angle(f32::from(self.angle) * std::f32::consts::TAU / 4096.).rotate(face)
+    }
+    /// The row of [`FALLS`].
+    fn side(self) -> usize {
+        match self.angle & 4095 {
+            342..2048 => 1,
+            2048..3754 => 2,
+            _ => 0,
+        }
+    }
 }
 
+/// Where a strike or a missile meets a body.
+#[derive(Clone, Copy)]
+struct Touch {
+    damage: i32,
+    point: Vec3,
+    guarded: bool,
+    /// The column of [`FALLS`].
+    part: usize,
+}
+/// Of the disc's spheres, as 0x800c9c50 and 0x800c9b7c have it.
+fn part(sphere: usize) -> usize {
+    match sphere {
+        2 | 3 => 0,
+        4..12 => 1,
+        _ => 2,
+    }
+}
+
+/// A contact, on its way to the one it hits.
+struct Blow {
+    damage: i32,
+    guarded: bool,
+    kind: u8,
+    counter: bool,
+    reaction: Option<u16>,
+    /// Ticks until the attacker's move is over.
+    left: i32,
+    way: Vec2,
+    push: f32,
+    /// The fall, if it is the last one.
+    fall: [usize; 2],
+}
+
+#[derive(Clone)]
 struct Motion {
     impact: Impact,
     cast: Option<(usize, i32)>,
@@ -121,9 +180,27 @@ struct Motion {
     links: Links,
     damage: i32,
     height: u8,
+    /// Which sound a contact makes.
+    kind: u8,
+    /// The spheres it hits with.
+    strikes: u32,
+    /// Spheres that do not push, from a frame to a frame.
+    thin: Option<(u16, u16, u32)>,
+    /// The frame on which one who falls is on the ground, and whether on its face.
+    lands: Option<(usize, bool)>,
+    noises: Vec<(u8, Noise)>,
+    /// It catches instead of hitting.
+    grab: bool,
+    pair: Option<Pair>,
+}
+/// The tables all moves are read with.
+#[derive(Clone, Copy)]
+struct Disc<'a> {
+    sounds: Option<&'a Tables<'a>>,
+    bodies: &'a Bodies,
 }
 impl Motion {
-    fn read(bank: &Moves<'_>, id: u16, skeleton: Option<&Dimensions>) -> Result<Self> {
+    fn read(bank: &Moves<'_>, id: u16, skeleton: &Dimensions, disc: Disc) -> Result<Self> {
         let play = bank.select(id)?;
         ensure!(play.frames() > 0, "Empty Tobal 2 motion");
         let mut frames = Vec::with_capacity(play.frames() as usize);
@@ -132,24 +209,52 @@ impl Motion {
             let frame = play.frame(n, &mut buf)?;
             ensure!(matches!(frame.pose.positions.len(), 1 | 6) && frame.pose.angles.len() >= 14, "Unsupported pose {id:#x}");
             let v = |p: [i16; 3]| Vec3::from_array(p.map(f32::from));
-            let points = if frame.pose.positions.len() == 1 {
-                super::rig::chain_targets(v(frame.pose.positions[0]), frame.pose.angles, skeleton.context("missing skeleton for joint rotations")?)
-            } else {
-                std::array::from_fn(|i| v(frame.pose.positions[i]))
-            };
-            frames.push(Pose { points, angles: std::array::from_fn(|i| v(frame.pose.angles[i]) * (std::f32::consts::TAU / 4096.)), phase: frame.phase });
+            let points =
+                if frame.pose.positions.len() == 1 { super::rig::chain_targets(v(frame.pose.positions[0]), frame.pose.angles, skeleton) } else { std::array::from_fn(|i| v(frame.pose.positions[i])) };
+            frames.push(Pose { points, angles: std::array::from_fn(|i| v(frame.pose.angles[i]) * (std::f32::consts::TAU / 4096.)), lean: 0., phase: frame.phase });
         }
-        let (height, damage) = match play.action().script {
-            [4, h, d, ..] => (*h, i32::from(*d)),
-            _ => (1, 0),
+        let (level, damage, kind) = match play.action().script {
+            [4, h, d, k, ..] => (*h, i32::from(*d), *k),
+            _ => (1, 0, 1),
         };
+        let script = play.action().script;
+        let noises = noise::script(disc.sounds, script);
+        let thin = disc.sounds.and_then(|t| {
+            t.lines(script).find_map(|line| match *line {
+                [0xa0, _, _, _, a, b, c, d, w, x, y, z] => Some((u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]), u32::from_le_bytes([w, x, y, z]))),
+                _ => None,
+            })
+        });
+        let height = |p: &Pose| p.points[0].y;
+        let ground = height(&frames[0]) * 0.35;
+        let lands = (height(&frames[frames.len() - 1]) < ground).then(|| {
+            let at = match script {
+                [0x0b, _, land, ..] => usize::from(*land),
+                _ => frames.iter().position(|p| height(p) < ground).unwrap_or(0) + 1,
+            };
+            (at.min(frames.len()), play.action().flags >> 31 != 0)
+        });
         // 0x1c is a cast. There is no active melee phase. Use the command
         // time and damage independently of ordinary 0x04 hit windows.
         let cast = match play.action().script {
             [0x1c, damage, release, ..] if *damage != 0 => Some((usize::from(*release).clamp(1, frames.len()), i32::from(*damage))),
             _ => None,
         };
-        Ok(Self { impact: Impact::read(play.action().script), cast, frames, links: play.links()?, height, damage })
+        Ok(Self {
+            impact: Impact::read(play.action().script),
+            cast,
+            frames,
+            links: play.links()?,
+            height: level,
+            damage,
+            kind,
+            strikes: disc.bodies.strike(kind),
+            thin,
+            lands,
+            noises,
+            grab: play.action().flags & 0x40000 != 0,
+            pair: disc.sounds.and_then(|t| Pair::read(t.lines(script))),
+        })
     }
 }
 
@@ -158,9 +263,14 @@ struct Library {
     attacks: [[u16; 5]; 2],
     directional: Directional,
     idle: u16,
+    falls: [[u16; 3]; 3],
+    rises: [u16; 2],
+    grab: u16,
+    holds: [u16; 4],
+    throws: [[u16; 4]; 4],
 }
 impl Library {
-    fn load(root: &Path, id: u16, tables: &[u8], shared: &Moves<'_>, skeleton: Option<&Dimensions>) -> Result<Self> {
+    fn load(root: &Path, id: u16, tables: &[u8], shared: &Moves<'_>, skeleton: &Dimensions, disc: Disc) -> Result<Self> {
         let part = |i, j| kumite_fs::read(&root.join(format!("parts/{i:04}_{j:03}.bin")));
         let (commands, dir, tracks) = (part(id, 0)?, part(id, 1)?, part(id, 2)?);
         let attacks = Attacks::read(&commands)?;
@@ -175,6 +285,8 @@ impl Library {
                 pending.push(*item);
             }
         }
+        // What a hold goes on with, for both.
+        let mut held = std::collections::BTreeSet::new();
         let mut clips = BTreeMap::new();
         let extra = if id >= 677 { Some((part(908, 1)?, part(908, 2)?)) } else { None };
         let monsters = extra.as_ref().map(|(d, t)| Moves::read(d, t, tables)).transpose()?;
@@ -184,12 +296,17 @@ impl Library {
                 pending.push(key);
             }
         }
+        let entry = |i: usize| commands.get(i * 2..i * 2 + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        let (falls, rises) = (FALLS.map(|row| row.map(entry)), RISES.map(entry));
+        pending.extend(falls.iter().flatten().chain(&rises).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
+        let (grab, holds, throws) = if id >= 677 { Default::default() } else { (entry(pair::GRAB), pair::HOLDS.map(entry), pair::THROWS.map(|row| row.map(entry))) };
+        pending.extend([grab].iter().chain(&holds).chain(throws.iter().flatten()).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
         while let Some(key) = pending.pop() {
             if clips.contains_key(&key) {
                 continue;
             }
             let source = if bank.ids().contains(&key) { &bank } else { monsters.as_ref().filter(|bank| bank.ids().contains(&key)).unwrap_or(shared) };
-            let clip = Motion::read(source, key, skeleton).with_context(|| format!("bank {id} action {key:#x}"))?;
+            let clip = Motion::read(source, key, skeleton, disc).with_context(|| format!("bank {id} action {key:#x}"))?;
             for slot in [0, 1, 2, 3, 4, 60, 61, 62, 63, 70, 71, 72] {
                 if let Some(next) = clip.links.target(slot).filter(|k| bank.ids().contains(k)) {
                     let p = bank.select(next)?;
@@ -198,12 +315,19 @@ impl Library {
                     }
                 }
             }
+            if (holds.contains(&key) || throws.iter().flatten().any(|&id| id == key) || held.contains(&key))
+                && let Some(p) = clip.pair
+            {
+                let more = [p.mate, p.next.unwrap_or(0)].into_iter().filter(|id| bank.ids().contains(id) || shared.ids().contains(id));
+                held.extend(more.clone());
+                pending.extend(more);
+            }
             clips.insert(key, clip);
         }
         for key in [4, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 58, 61, 264, 265] {
-            clips.insert(key, Motion::read(shared, key, skeleton)?);
+            clips.insert(key, Motion::read(shared, key, skeleton, disc)?);
         }
-        Ok(Self { idle, attacks: rows, directional, clips })
+        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, throws })
     }
 }
 
@@ -214,8 +338,12 @@ pub enum State {
     Guard,
     Strike,
     Hit,
+    /// On its way up from the ground.
+    Rise,
     Down,
     Falling,
+    /// Holds the other one, or is held.
+    Paired,
 }
 #[derive(Clone)]
 pub struct Fighter {
@@ -223,7 +351,12 @@ pub struct Fighter {
     pub pick: Pick,
     pub model: usize,
     pub name: String,
-    contacts: Option<std::sync::Arc<Contacts>>,
+    shape: std::sync::Arc<Shape>,
+    /// Its spheres, now and a tick ago.
+    volumes: Volumes,
+    before: Volumes,
+    /// Where it turns to.
+    aim: Vec2,
     pub face: Vec2,
     pub pose: Pose,
     pub hp: i32,
@@ -231,26 +364,40 @@ pub struct Fighter {
     pub id: u16,
     pub frame: usize,
     pub stun: u8,
+    /// Hits it took in a row.
+    pub taken: u8,
+    /// How far a contact still pushes it per tick.
+    slide: Vec2,
     fall_ticks: u16,
     pub low: bool,
     side: f32,
     prev: u8,
+    /// The buttons it pressed in this tick.
+    tap: u8,
+    /// Guard and the middle attack make a grab.
+    grabs: bool,
     history: History,
     connected: bool,
     blend: u8,
     source: Pose,
     queued: Option<(u16, usize)>,
+    stats: Stats,
+    /// What it let hear in this tick.
+    pub heard: Vec<Heard>,
     library: std::sync::Arc<Library>,
 }
 impl Fighter {
-    fn new(lib: Library, i: usize, pick: Pick) -> Self {
+    fn new(lib: Library, shape: Shape, i: usize, pick: Pick) -> Self {
         let mut pose = lib.clips[&lib.idle].frames[0];
         pose.center();
         Self {
             pos: START[i],
             model: 0,
             name: String::new(),
-            contacts: None,
+            shape: shape.into(),
+            volumes: [None; bodies::SPHERES],
+            before: [None; bodies::SPHERES],
+            aim: -START[i].normalize(),
             pick,
             face: -START[i].normalize(),
             pose,
@@ -260,14 +407,20 @@ impl Fighter {
             frame: 0,
             side: if i == 0 { 1. } else { -1. },
             prev: 0,
+            tap: 0,
+            grabs: false,
             history: History::default(),
             connected: false,
             low: false,
             stun: 0,
+            taken: 0,
+            slide: Vec2::ZERO,
             fall_ticks: 0,
             blend: 0,
             source: pose,
             queued: None,
+            stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
+            heard: Vec::new(),
             library: lib.into(),
         }
     }
@@ -298,15 +451,73 @@ impl Fighter {
         self.queued = None;
     }
     fn radius(&self) -> f32 {
-        if self.contacts.is_none() {
+        if !self.creature() {
             return 395.;
         }
         // Base spacing on the neutral root so attacks and crouches never
         // change separation mid-move. Low creatures can get closer.
         (self.library.clips[&self.library.idle].frames[0].points[0].y * 0.39).clamp(240., 395.)
     }
+    fn creature(&self) -> bool {
+        !self.shape.surface.is_empty()
+    }
+    /// Where its spheres are at the end of a tick.
+    fn measure(&mut self) {
+        self.before = self.volumes;
+        self.volumes = self.shape.clone().volumes(self);
+    }
+    fn shift(&mut self, by: Vec2) {
+        self.pos += by;
+        for (p, _) in self.volumes.iter_mut().flatten() {
+            *p += Vec3::new(by.x, 0., by.y);
+        }
+    }
+    /// The spheres that push another body.
+    fn solid(&self) -> u32 {
+        match self.library.clips[&self.id].thin {
+            Some((from, to, mask)) if (usize::from(from)..=usize::from(to)).contains(&self.frame) => !mask,
+            _ => u32::MAX,
+        }
+    }
+    /// Two bodies do not go through each other.
+    fn part(a: &mut Self, b: &mut Self) {
+        if a.state != State::Falling && b.state != State::Falling {
+            let [x, y] = body::push((a.pos, &a.volumes, a.solid(), a.stats.weight), (b.pos, &b.volumes, b.solid(), b.stats.weight));
+            a.shift(x);
+            b.shift(y);
+        }
+    }
+    /// Thrown off its feet: not on the ground yet, or lying there.
+    fn fallen(&self) -> Option<bool> {
+        let (at, _) = self.library.clips[&self.id].lands.filter(|_| matches!(self.state, State::Hit | State::Down))?;
+        Some(self.frame >= at)
+    }
+    /// Nothing hits one who lies or gets up.
+    fn safe(&self) -> bool {
+        matches!(self.state, State::Down | State::Rise | State::Falling | State::Paired) || self.fallen() == Some(true)
+    }
+    fn turn(&mut self) {
+        let angle = self.face.angle_to(self.aim);
+        if angle.is_finite() {
+            self.face = Vec2::from_angle(angle.clamp(-TURN, TURN)).rotate(self.face).normalize_or(self.face);
+        }
+    }
+    /// Go on with a push. Nothing slows it down in the air.
+    fn glide(&mut self) {
+        self.pos += self.slide;
+        let taken = match self.fallen() {
+            Some(false) => return,
+            Some(true) if self.pos.abs().max_element() > EDGE - BRINK => EDGED,
+            Some(true) => LYING,
+            None => STANDING,
+        };
+        self.slide = self.slide.normalize_or_zero() * (self.slide.length() - taken).max(0.);
+    }
     fn scale(&self) -> f32 {
-        SCALE.get(self.pick.slot).copied().unwrap_or(1.)
+        self.stats.scale
+    }
+    fn say(&mut self, noise: Noise) {
+        self.heard.push(Heard { noise, slot: self.pick.slot, build: self.stats.build });
     }
     pub fn target(&self, n: usize) -> Vec3 {
         let p = self.pose.points[n] * self.scale();
@@ -314,9 +525,14 @@ impl Fighter {
         Vec3::new(v.x, p.y, v.y)
     }
     fn advance(&mut self, p: Pad, other: Vec2) {
+        self.heard.clear();
         self.history.record(p, self.side < 0.);
         let press = p.buttons & !self.prev;
         self.prev = p.buttons;
+        self.tap = press;
+        if self.state == State::Paired {
+            return;
+        }
         let dir = (other - self.pos).normalize_or_zero();
         let attack = if press & 2 != 0 {
             Some((0, 0))
@@ -362,12 +578,21 @@ impl Fighter {
         if self.stun > 0 {
             self.stun -= 1;
         }
-        if self.state == State::Hit && self.stun == 0 {
+        let lands = self.library.clips[&self.id].lands;
+        if self.state == State::Hit && self.stun == 0 && (last || lands.is_none()) {
+            self.taken = 0;
+            match lands.map(|(_, face)| self.library.rises[usize::from(face)]).filter(|id| self.library.clips.contains_key(id)) {
+                Some(id) => self.begin(id, State::Rise),
+                None => self.state = State::Idle,
+            }
+        } else if self.state == State::Rise && last {
             self.state = State::Idle;
         }
-        if matches!(self.state, State::Idle | State::Walk | State::Guard) {
+        self.glide();
+        let held = self.state == State::Guard && self.stun > 0;
+        if matches!(self.state, State::Idle | State::Walk | State::Guard) && !held {
             if dir.length_squared() > 0.5 {
-                self.face = dir;
+                self.aim = dir;
             }
             // The camera follows the line between the players. P1 stays
             // on the left even after walking around the back of the ring.
@@ -378,7 +603,9 @@ impl Fighter {
             let (id, state) = if let Some((button, row)) = attack {
                 let guarded = p.buttons & 8 != 0;
                 let ordinary = self.library.attacks[usize::from(self.low)][row + usize::from(guarded && row != 2)];
-                let action = if guarded {
+                let action = if guarded && button == 1 && !self.low && self.grabs {
+                    self.library.grab
+                } else if guarded {
                     ordinary
                 } else {
                     self.history.row().map(|i| self.library.directional.0[i][usize::from(button)]).filter(|id| self.library.clips.contains_key(id)).unwrap_or(ordinary)
@@ -407,16 +634,24 @@ impl Fighter {
                 self.begin(id, state)
             }
         }
+        // (a strike goes where the opponent was when it began)
+        if matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike) && !held {
+            self.turn();
+        }
         let motion = &self.library.clips[&self.id];
         let now = self.frame.min(motion.frames.len() - 1);
         let mut pose = motion.frames[now];
         let root = pose.points[0];
-        if matches!(self.state, State::Walk | State::Strike | State::Falling) && self.frame < motion.frames.len() {
+        if !matches!(self.state, State::Idle | State::Guard) && self.frame < motion.frames.len() {
             let previous = motion.frames[now.saturating_sub(1)].points[0];
             let delta = root - previous;
             self.pos += self.face.perp() * delta.x - self.face * delta.z;
         }
         pose.center();
+        if self.state == State::Down {
+            // (one who was thrown down lies as its paired clip ends)
+            pose.level();
+        }
         if self.state == State::Falling && last {
             // After the authored drop the PS1 holds the final pose while
             // gravity moves the entire body down to the lower plane.
@@ -433,7 +668,14 @@ impl Fighter {
         } else {
             pose
         };
-        self.frame = now + 1;
+        // (a pose held at the end of its move is heard once)
+        if self.frame != now + 1 {
+            self.frame = now + 1;
+            let (library, now) = (self.library.clone(), self.frame);
+            for &(_, noise) in library.clips[&self.id].noises.iter().filter(|(at, _)| usize::from(*at) == now) {
+                self.say(noise);
+            }
+        }
     }
     fn connect(&mut self, guarded: bool) {
         let motion = &self.library.clips[&self.id];
@@ -442,40 +684,87 @@ impl Fighter {
             self.queued = Some((id, self.frame));
         }
     }
-    fn tips(&self) -> Vec<Vec3> {
-        let mut tips = [4, 5, 1, 2].map(|i| self.target(i)).to_vec();
-        if let Some(h) = &self.contacts {
-            let joints = super::rig::solve(self, &h.dimensions);
-            tips.extend(h.points.iter().map(|&(i, v)| joints[i].transform_point3(v)));
+    /// What a contact of this fighter's move does, before either side reacts.
+    fn blow(&self, enemy: &Self, hit: Touch, melee: bool, counter: bool, reactions: Option<&Reactions>) -> Blow {
+        let motion = &self.library.clips[&self.id];
+        let reaction = reactions.filter(|_| melee).and_then(|t| t.action(motion.impact.rows[usize::from(counter)], enemy.low, motion.impact.quadrant(self.face, enemy.face)));
+        let left = motion.frames.len().saturating_sub(self.frame).min(24) as i32;
+        let impact = if melee { motion.impact } else { Impact { push: 30, ..Impact::default() } };
+        Blow {
+            damage: hit.damage,
+            guarded: hit.guarded,
+            kind: if melee { motion.kind } else { 1 },
+            counter: melee && counter,
+            reaction,
+            left,
+            way: impact.way(self.face),
+            push: f32::from(impact.push) / 30.,
+            fall: [impact.side(), hit.part],
         }
-        tips.retain(|p| (Vec2::new(p.x, p.z) - self.pos).dot(self.face) >= 290.);
-        tips
     }
-    fn hit(&self, enemy: &Self) -> Option<(i32, Vec3, bool)> {
-        if self.state != State::Strike || self.connected || self.pose.phase != Phase::Active || enemy.state == State::Down {
+    /// Take a blow, as 0x8004ea00 of the original has it. The health it took.
+    fn take(&mut self, b: &Blow) -> i32 {
+        let raw = if b.counter && !b.guarded { b.damage + b.damage / 2 } else { b.damage };
+        // (blows in a row do less and less)
+        let damage = if b.guarded { 0 } else { (raw * IN_A_ROW[usize::from(self.taken).min(IN_A_ROW.len() - 1)] / 100).max(raw.min(1)) };
+        self.say(Noise::Contact { kind: b.kind, damage: if b.guarded { raw } else { damage }, guarded: b.guarded });
+        let weight = f32::from(if self.stats.weight == 0 { 80 } else { self.stats.weight });
+        // (one who is in the air already is thrown on)
+        let last = !b.guarded && (damage >= self.hp || self.fallen().is_some());
+        let force = match (b.guarded, last) {
+            (true, _) => 786,
+            (_, true) => 1638,
+            _ => 983,
+        };
+        let part = if b.guarded { 1. } else { b.push } * if self.low { 0.5 } else { 1. };
+        self.slide = b.way * part * 4. * ((2 * raw * force) as f32 / weight).sqrt();
+        if b.guarded {
+            self.taken = 0;
+            self.stun = (raw * 3 / 8 + b.left / 8 + 5).clamp(0, 192) as u8;
+            return 0;
+        }
+        self.hp = (self.hp - damage).max(0);
+        self.taken = self.taken.saturating_add(1);
+        let fall = last.then_some(self.library.falls[b.fall[0]][b.fall[1]]);
+        let known = |id: &u16| self.library.clips.contains_key(id);
+        let id = fall.filter(known).or(b.reaction.filter(known)).unwrap_or(if last { 4 } else { 58 });
+        self.begin(id, if self.hp == 0 { State::Down } else { State::Hit });
+        let clip = &self.library.clips[&id];
+        let height = |p: &Pose| p.points[0].y;
+        let extra = if b.counter { (4 + raw / 10).min(15) } else { 0 };
+        self.stun = if clip.lands.is_none() && clip.frames.iter().any(|p| height(p) < 0.5 * height(&clip.frames[0])) {
+            // (one who sinks to its knees gets up first)
+            clip.frames.len().min(255) as u8
+        } else {
+            (raw * 3 / 8 + b.left / 4 + 8 + extra).clamp(0, 192) as u8
+        };
+        damage
+    }
+    /// What it strikes with now: where from, where to and how thick.
+    fn strikes(&self) -> Vec<(Vec3, Vec3, f32)> {
+        let mask = self.library.clips[&self.id].strikes;
+        let mut found: Vec<_> = body::of(&self.volumes, mask).map(|(i, to, r)| (self.before[i].map_or(to, |v| v.0), to, r)).collect();
+        // Some Quest attacks use a snout, wing or mechanical implement, whose joints are only estimated. Query the
+        // posed surface too, with the same transforms as the renderer.
+        if mask != 0 && self.creature() {
+            let joints = super::rig::solve(self, &self.shape.dimensions);
+            let tips = self.shape.surface.iter().map(|&(i, v)| joints[i].transform_point3(v));
+            found.extend(tips.filter(|p| (Vec2::new(p.x, p.z) - self.pos).dot(self.face) >= 290.).map(|p| (p, p, 1.)));
+        }
+        found
+    }
+    fn hit(&self, enemy: &Self) -> Option<Touch> {
+        if self.state != State::Strike || self.connected || self.pose.phase != Phase::Active || enemy.safe() {
             return None;
         }
-        let move_data = &self.library.clips[&self.id];
-        if move_data.damage == 0 {
+        let clip = &self.library.clips[&self.id];
+        let guards = enemy.state == State::Guard;
+        // (a high one goes over one who crouches)
+        if clip.damage == 0 || clip.grab || (clip.height == 0 && guards && enemy.low) {
             return None;
         }
-        let root = enemy.target(0);
-        let neck = enemy.target(3);
-        let capsules = [(root, neck + Vec3::Y * 260., 345.), (enemy.target(1), root, 270.), (enemy.target(2), root, 270.)];
-        // Some Quest attacks use a snout, wing or mechanical implement.
-        // Query the posed surface only on active frames. Use the same
-        // transforms as the renderer, including the current orientation.
-        for tip in self.tips() {
-            for (a, b, r) in capsules {
-                let ab = b - a;
-                let t = ((tip - a).dot(ab) / ab.length_squared().max(1.)).clamp(0., 1.);
-                if (a + ab * t).distance(tip) < r {
-                    let blocked = enemy.state == State::Guard && (enemy.low == (move_data.height == 2));
-                    return Some((move_data.damage, tip, blocked));
-                }
-            }
-        }
-        None
+        let (sphere, point) = self.strikes().into_iter().find_map(|(from, to, r)| body::meet(from, to, r, &enemy.volumes))?;
+        Some(Touch { damage: clip.damage, point, guarded: guards && (enemy.low == (clip.height == 2)), part: part(sphere) })
     }
 }
 
@@ -493,14 +782,14 @@ impl Projectile {
         let pos = caster.target(0) + dir * 300.;
         Self { pos, velocity: dir * 128., damage, life: 92, stone: false }
     }
-    fn step(&mut self, opponent: &Fighter) -> Option<(i32, Vec3, bool)> {
+    fn step(&mut self, opponent: &Fighter) -> Option<Touch> {
         self.pos += self.velocity;
         self.life = self.life.saturating_sub(1);
         let center = opponent.target(0);
         let gap = self.pos - center;
-        if opponent.state != State::Down && gap.y.abs() < 720. && gap.x * gap.x + gap.z * gap.z < 390. * 390. {
+        if !opponent.safe() && gap.y.abs() < 720. && gap.x * gap.x + gap.z * gap.z < 390. * 390. {
             self.life = 0;
-            return Some((self.damage, self.pos, opponent.state == State::Guard));
+            return Some(Touch { damage: self.damage, point: self.pos, guarded: opponent.state == State::Guard, part: 0 });
         }
         None
     }
@@ -517,6 +806,7 @@ pub struct Fight {
     pub sets: u8,
     pub capture_hp: Option<i32>,
     reactions: Option<Reactions>,
+    pair: Option<Grip>,
 
     pub ended: u16,
     pub winner: Option<usize>,
@@ -536,19 +826,34 @@ impl Fight {
         let shared_dir = kumite_fs::read(&root.join("parts/0004_001.bin"))?;
         let shared_tracks = kumite_fs::read(&root.join("parts/0004_002.bin"))?;
         let shared = Moves::read(&shared_dir, &shared_tracks, &tables)?;
+        let path = root.join(sound::FILE);
+        let sounds = if kumite_fs::exists(&path) { kumite_fs::read(&path)? } else { Vec::new() };
+        let sounds = Tables::read(&sounds).ok();
+        let bodies = Bodies::read(&kumite_fs::read(&root.join(bodies::FILE))?)?;
+        let disc = Disc { sounds: sounds.as_ref(), bodies: &bodies };
         let fighter = |i: usize| -> Result<Fighter> {
             let pick = picks[i];
             let entry = entries.get(pick.slot).context("Invalid fighter slot")?;
             let model = entry.models[usize::from(pick.alternate)];
-            let contacts = if pick.slot >= QUEST_START { Some(Contacts::read(root, model)?) } else { None };
-            let library = Library::load(root, entry.bank, &tables, &shared, contacts.as_ref().map(|h| &h.dimensions)).with_context(|| entry.name.clone())?;
-            let mut f = Fighter::new(library, i, pick);
+            let stats = Stats::read(&kumite_fs::read(&root.join(roster::stats_file(model)))?)?;
+            let shape = Shape::read(root, model, &bodies, stats.body, pick.slot >= QUEST_START)?;
+            let library = Library::load(root, entry.bank, &tables, &shared, &shape.dimensions, disc).with_context(|| entry.name.clone())?;
+            let mut f = Fighter::new(library, shape, i, pick);
             f.name = entry.name.clone();
             f.model = model;
-            f.contacts = contacts.map(Into::into);
+            f.stats = stats;
             Ok(f)
         };
         let mut f = Self::new([fighter(0)?, fighter(1)?]);
+        // Whoever is held plays a clip of the one who holds.
+        for i in 0..2 {
+            let mates = f.players[i].library.clips.values().filter_map(|m| m.pair).map(|p| p.mate).filter(|&id| id != 0);
+            let mates = mates.filter_map(|id| Some((id, f.players[i].library.clips.get(&id)?.clone()))).collect::<Vec<_>>();
+            let other = std::sync::Arc::get_mut(&mut f.players[1 - i].library).context("clips already shared")?;
+            for (id, clip) in mates {
+                other.clips.entry(id).or_insert(clip);
+            }
+        }
         let path = root.join(reaction::FILE);
         if tables.len() == ok_tobal2_converter::action::TABLE_SIZE && kumite_fs::exists(&path) {
             let table = Reactions::read(&kumite_fs::read(&path)?)?;
@@ -556,14 +861,14 @@ impl Fight {
             for side in 0..2 {
                 let rows = f.players[1 - side].library.clips.values().filter(|m| m.damage > 0).flat_map(|m| m.impact.rows).collect::<std::collections::BTreeSet<_>>();
                 let defender = &mut f.players[side];
-                let skeleton = defender.contacts.as_ref().map(|h| &h.dimensions);
+                let shape = defender.shape.clone();
                 for row in rows {
                     for low in [false, true] {
                         for quadrant in 0..4 {
                             if let Some(id) = table.action(row, low, quadrant)
                                 && let std::collections::btree_map::Entry::Vacant(entry) = std::sync::Arc::get_mut(&mut defender.library).context("reaction table already shared")?.clips.entry(id)
                             {
-                                entry.insert(Motion::read(&shared, id, skeleton)?);
+                                entry.insert(Motion::read(&shared, id, &shape.dimensions, disc)?);
                             }
                         }
                     }
@@ -584,6 +889,7 @@ impl Fight {
             sets: 2,
             capture_hp: None,
             reactions: None,
+            pair: None,
             ended: 0,
             winner: None,
             flash: None,
@@ -595,6 +901,16 @@ impl Fight {
     }
     pub fn timed_out(&self) -> bool {
         self.limit != 0 && self.ticks >= self.limit
+    }
+    /// How the round ended, in the original's words.
+    pub fn verdict(&self) -> &'static str {
+        match self.winner {
+            _ if self.ring_out => "RING OUT",
+            None => "DRAW",
+            Some(_) if self.timed_out() => "TIME OVER",
+            Some(i) if self.players[i].hp >= HEALTH => "PERFECT",
+            Some(_) => "K.O.",
+        }
     }
     pub fn cpu(&self, i: usize) -> Pad {
         self.cpu_level(i, 1)
@@ -615,7 +931,15 @@ impl Fight {
             p.right = a.side > 0.;
             p.left = a.side < 0.;
         };
-        if a.state == State::Strike {
+        // (a limb that swings changes how near it is, so it also strikes from a little farther)
+        let reach = if ticks.is_multiple_of([13, 6, 4][rank]) { 2. * REACH } else { REACH };
+        let depth = body::depth((&a.volumes, !0), (&b.volumes, !0)).unwrap_or(850. - gap);
+        let far = depth < reach && (a.creature() || gap > 1120. * a.scale().min(1.));
+        if a.state == State::Paired {
+            pad.buttons = if ticks.is_multiple_of([31, 17, 11][rank]) { 9 } else { 8 };
+            pad.up = roll < 25;
+            pad.down = (25..50).contains(&roll);
+        } else if a.state == State::Strike {
             // Queue only a real follow-up inside this move's command window.
             if a.queued.is_none() && a.frame > 3 && ticks.is_multiple_of(5) && roll < [25, 68, 94][rank] {
                 let links = &a.library.clips[&a.id].links;
@@ -630,8 +954,14 @@ impl Fight {
         } else if b.state == State::Strike && b.frame < 16 && roll < [14, 39, 64][rank] {
             pad.buttons = 8;
             pad.down = b.library.clips[&b.id].height == 2;
-        } else if gap > if a.contacts.is_some() { a.radius() + b.radius() + 64. } else { 1120. * a.scale().min(1.) } {
+        } else if (a.pos + a.face * 700.).abs().max_element() > EDGE {
+            // (a long strike would carry it over the edge)
+            pad.right = a.side < 0.;
+            pad.left = a.side > 0.;
+        } else if far {
             toward(&mut pad);
+        } else if a.grabs && ticks.is_multiple_of([13, 6, 4][rank]) && roll < (if b.state == State::Guard { [12, 30, 50] } else { [3, 6, 10] })[rank] {
+            pad.buttons = 9;
         } else if ticks.is_multiple_of([13, 6, 4][rank]) {
             pad.buttons = match roll {
                 0..=34 => 2,
@@ -687,7 +1017,10 @@ impl Fight {
             let pos = self.players.each_ref().map(|p| p.pos);
             for (i, p) in self.players.iter_mut().enumerate() {
                 p.advance(Pad::default(), pos[1 - i]);
+                p.measure();
             }
+            let [a, b] = &mut self.players;
+            Fighter::part(a, b);
             return;
         }
         self.ticks += 1;
@@ -695,14 +1028,17 @@ impl Fight {
         // land on the very tick that would otherwise start active frames.
         let startup = self.players.each_ref().map(|p| p.state == State::Strike && p.pose.phase == Phase::Startup);
         let pos = self.players.each_ref().map(|p| p.pos);
+        let grabs = self.wrestlers();
         for i in 0..2 {
+            self.players[i].grabs = grabs;
             self.players[i].advance(pads[i], pos[1 - i]);
         }
-        let d = self.players[1].pos - self.players[0].pos;
-        let normal = d.try_normalize().unwrap_or(Vec2::X);
-        let push = (self.players[0].radius() + self.players[1].radius() - d.length()).max(0.) * 0.5;
-        self.players[0].pos -= normal * push;
-        self.players[1].pos += normal * push;
+        self.wrestle(pads);
+        self.players.iter_mut().for_each(Fighter::measure);
+        if self.pair.is_none() {
+            let [a, b] = &mut self.players;
+            Fighter::part(a, b);
+        }
         let mut contacts = [self.players[0].hit(&self.players[1]), self.players[1].hit(&self.players[0])];
         let mut melee = contacts.map(|h| h.is_some());
         for (i, missile) in self.projectiles.iter_mut().enumerate() {
@@ -717,7 +1053,7 @@ impl Fight {
             }
             if let Some(p) = missile {
                 let hit = p.step(&self.players[1 - i]);
-                if p.stone && matches!(hit, Some((_, _, false))) && self.players[1 - i].hp <= p.damage {
+                if p.stone && hit.is_some_and(|h| !h.guarded) && self.players[1 - i].hp <= p.damage {
                     self.capture_hp = Some(self.players[1 - i].hp);
                 }
                 if hit.is_some() {
@@ -729,43 +1065,35 @@ impl Fight {
                 }
             }
         }
+        let quiet = contacts.iter().all(Option::is_none);
         // Resolve outgoing links before applying reactions. This also
         // keeps a simultaneous counter from depending on player order.
-        let mut reactions = [None; 2];
-        for (i, hit) in contacts.iter().enumerate() {
-            if let Some((_, _, guard)) = *hit
+        let blows: [_; 2] = std::array::from_fn(|i| {
+            let touch = contacts[i]?;
+            let (a, b) = (&self.players[i], &self.players[1 - i]);
+            Some((touch.point, a.blow(b, touch, melee[i], startup[1 - i], self.reactions.as_ref())))
+        });
+        for (i, blow) in blows.iter().enumerate() {
+            if let Some((_, b)) = blow
                 && melee[i]
             {
-                let a = &self.players[i];
-                let defender = &self.players[1 - i];
-                let motion = &a.library.clips[&a.id];
-                let impact = motion.impact;
-                let row = impact.rows[usize::from(startup[1 - i])];
-                let quadrant = impact.quadrant(a.face, defender.face);
-                reactions[i] = self.reactions.as_ref().and_then(|t| t.action(row, defender.low, quadrant));
-                self.players[i].connect(guard);
+                self.players[i].connect(b.guarded);
             }
         }
-        for (i, hit) in contacts.into_iter().enumerate() {
-            if let Some((damage, point, guard)) = hit {
-                let forward = self.players[i].face;
-                let mut damage = damage;
-                if let Some(stats) = self.quest.as_mut() {
-                    damage = Self::quest_damage(stats, &self.players[0], i == 0, guard, self.capture_hp.is_some(), point, damage);
-                }
-                let p = &mut self.players[1 - i];
-                self.flash = Some((point, guard, 10));
-                p.pos += forward * if guard { 110. } else { 270. };
-                if !guard {
-                    let damage = if melee[i] && startup[1 - i] { damage + damage / 2 } else { damage };
-                    self.damage[i] = damage;
-                    p.hp = (p.hp - damage).max(0);
-                    let id = reactions[i].unwrap_or(58);
-                    p.begin(id, State::Hit);
-                    p.stun = if id == 58 { 14 } else { p.library.clips[&id].frames.len().min(255) as u8 };
-                    self.hits[i] = self.hits[i].saturating_add(1);
-                }
+        for (i, blow) in blows.into_iter().enumerate() {
+            let Some((point, mut b)) = blow else { continue };
+            if let Some(stats) = self.quest.as_mut() {
+                b.damage = Self::quest_damage(stats, &self.players[0], i == 0, b.guarded, self.capture_hp.is_some(), point, b.damage);
             }
+            self.flash = Some((point, b.guarded, 10));
+            let damage = self.players[1 - i].take(&b);
+            if !b.guarded {
+                self.damage[i] = damage;
+                self.hits[i] = self.hits[i].saturating_add(1);
+            }
+        }
+        if self.pair.is_none() && quiet {
+            self.catch();
         }
         for p in &mut self.players {
             if self.training {
@@ -773,7 +1101,11 @@ impl Fight {
                 p.pos = p.pos.clamp(Vec2::splat(-EDGE), Vec2::splat(EDGE));
             }
         }
-        let outside = self.players.each_ref().map(|p| p.pos.abs().max_element() > EDGE);
+        // (a throw is played to its end)
+        if self.pair.is_some() {
+            return;
+        }
+        let outside = self.players.each_ref().map(|p| p.pos.abs().max_element() > OUT);
         self.ring_out = outside.contains(&true);
         if self.ring_out || self.players.iter().any(|p| p.hp == 0) || self.timed_out() {
             let hp = self.players.each_ref().map(|p| p.hp);
@@ -784,7 +1116,10 @@ impl Fight {
                     let outward = p.pos.dot(p.face) > 0.;
                     p.begin(if outward { 265 } else { 264 }, State::Falling);
                 } else if p.hp == 0 {
-                    p.begin(4, State::Down)
+                    // (a blow has thrown it down already)
+                    if p.state != State::Down {
+                        p.begin(4, State::Down)
+                    }
                 } else {
                     p.begin(p.library.idle, State::Idle)
                 }
@@ -806,10 +1141,32 @@ mod tests {
             points[4].z = -770.;
             for id in [1, 4, 8, 9, 11, 12, 13, 14, 15, 16, 58, 61, 264, 265, 100] {
                 let phase = if id == 100 { Phase::Active } else { Phase::Unphased };
-                let pose = Pose { points, angles: [Vec3::ZERO; 14], phase };
-                clips.insert(id, Motion { impact: Impact::default(), cast: None, frames: vec![pose; 4], links: Links::read(&[], 4)?, damage: 12, height: 0 });
+                let pose = Pose { points, angles: [Vec3::ZERO; 14], lean: 0., phase };
+                clips.insert(
+                    id,
+                    Motion {
+                        impact: Impact { push: 30, ..Impact::default() },
+                        cast: None,
+                        frames: vec![pose; 4],
+                        links: Links::read(&[], 4)?,
+                        damage: 12,
+                        height: 0,
+                        kind: 1,
+                        strikes: 0x88000,
+                        thin: None,
+                        lands: None,
+                        noises: vec![(2, Noise::Voice(0))],
+                        grab: false,
+                        pair: None,
+                    },
+                );
             }
-            let mut f = Fighter::new(Library { clips, idle: 1, directional: Directional::default(), attacks: [[100; 5]; 2] }, side, DEFAULT_MATCH[side]);
+            let mut f = Fighter::new(
+                Library { clips, idle: 1, directional: Directional::default(), attacks: [[100; 5]; 2], falls: [[4; 3]; 3], rises: [0; 2], grab: 0, holds: [0; 4], throws: [[0; 4]; 4] },
+                Shape::plain(),
+                side,
+                DEFAULT_MATCH[side],
+            );
             f.pos *= 0.45;
             Ok(f)
         };
@@ -855,6 +1212,39 @@ mod tests {
         }
         Ok(())
     }
+    fn touch(damage: i32, guarded: bool) -> Touch {
+        Touch { damage, point: Vec3::ZERO, guarded, part: 0 }
+    }
+    #[test]
+    fn hits_in_a_row_do_less_and_a_blocked_one_holds_the_guard() -> Result<()> {
+        let mut p = battle()?.players;
+        let [a, b] = &mut p;
+        a.begin(100, State::Strike);
+        let mut taken = vec![];
+        for _ in 0..4 {
+            let blow = a.blow(b, touch(40, false), true, false, None);
+            taken.push(b.take(&blow));
+        }
+        // 40 * 3 / 8 + 4 / 4 + 8 ticks.
+        assert_eq!((taken, b.taken, b.stun), (vec![40, 34, 28, 20], 4, 24));
+        let blow = a.blow(b, touch(40, false), true, true, None);
+        assert_eq!((b.take(&blow), b.stun), (30, 22 + 1 + 8 + 10));
+        for _ in 0..60 {
+            b.advance(Pad::default(), a.pos);
+        }
+        assert_eq!((b.taken, b.state), (0, State::Idle));
+        let guard = Pad { buttons: 8, ..Pad::default() };
+        b.advance(guard, a.pos);
+        let blow = a.blow(b, touch(40, true), true, false, None);
+        assert_eq!((b.take(&blow), b.stun), (0, 20));
+        let at = b.pos;
+        for _ in 0..19 {
+            b.advance(Pad { buttons: 2, ..Pad::default() }, a.pos);
+            assert_eq!(b.state, State::Guard);
+        }
+        assert!((b.pos - at).dot(a.face) > 100.);
+        Ok(())
+    }
     #[test]
     fn trades_timeout_and_ring_out_end_once() -> Result<()> {
         let mut f = battle()?;
@@ -873,7 +1263,7 @@ mod tests {
         }
         assert_eq!((f.winner, f.ticks, f.ended), (Some(1), 3600, 3));
         let mut f = battle()?;
-        f.players[1].pos.y = EDGE + 1.;
+        f.players[1].pos.y = OUT + 1.;
         f.step([Pad::default(); 2]);
         assert!(f.ring_out);
         assert_eq!(f.players[1].hp, HEALTH);
@@ -896,7 +1286,7 @@ mod tests {
         Ok(())
     }
 
-    fn exported() -> Result<Fight> {
+    pub(super) fn exported() -> Result<Fight> {
         Fight::load(Path::new(&std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?))
     }
 
@@ -910,7 +1300,7 @@ mod tests {
             fight.step(close);
         }
         let [a, b] = fight.players.each_ref().map(|p| p.pos);
-        assert!(a.x > START[0].x && b.x < START[1].x && a.distance(b) >= 789.);
+        assert!(a.x > START[0].x && b.x < START[1].x && a.distance(b) >= 512.);
         for side in 0..2 {
             for guard in [false, true] {
                 let mut fight = exported()?;
@@ -984,8 +1374,8 @@ mod tests {
             }
         }
         assert!(fight.hits[1] > 0);
-        assert_eq!(fight.players[0].hp, 0);
-        assert_eq!(fight.winner, Some(1));
+        assert!(fight.players[0].hp == 0 || fight.ring_out);
+        assert!(fight.winner == Some(1) || fight.ring_out);
         Ok(())
     }
 }
@@ -1014,7 +1404,8 @@ mod roster_tests {
                 }
                 assert!(f.ticks <= 3600);
                 if slot < STARTERS.len() {
-                    assert_eq!(f.winner, Some(side), "{} side {side}", entry.name);
+                    // (a long strike at the edge can carry it out itself)
+                    assert!(f.winner == Some(side) || f.ring_out, "{} side {side}", entry.name);
                 }
                 assert!(f.hits[side] > 0 && f.ended != 0, "{} side {side}", entry.name);
             }

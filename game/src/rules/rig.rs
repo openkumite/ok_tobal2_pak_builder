@@ -38,18 +38,22 @@ pub fn solve(p: &Fighter, d: &Dimensions) -> Matrices {
     let root = target(0);
     let chest = target(3);
     let down = Vec3::NEG_Y;
-    let tilt = if p.state == State::Hit { (p.stun as f32 * 0.19).sin() * 0.38 } else { 0. };
+    let tilt = if p.state == State::Hit && p.id == 58 { (p.stun as f32 * 0.19).sin() * 0.38 } else { 0. };
     let up = (chest - root - front * tilt * 350.).try_normalize().unwrap_or(Vec3::Y);
     let twist = |a: usize, b: usize| ((p.target(b) - p.target(a)).dot(front) / 870.).clamp(-0.85, 0.85);
 
-    let body_dir = front - side * (0.41 + twist(4, 5) * 0.31);
+    // One who is thrown tips over with the whole body.
+    let ahead = front * p.pose.lean.cos() + Vec3::Y * p.pose.lean.sin();
+    let body_dir = ahead - side * (0.41 + twist(4, 5) * 0.31);
     let hip = orientation * rot(1);
     let body = basis(-up, body_dir);
     let mut out = [at(root, hip); 65];
     out[4] = at(root, body);
     let head = root + up * len(11);
     out[45] = at(head, body);
-    let head_up = Vec3::Y.lerp(up, if p.state == State::Down { 1. } else { 0.1 }) + side * up.dot(side) * 0.8;
+    // (who stands looks ahead, who lies does not lift the head)
+    let lie = if p.state == State::Down { 1. } else { (1. - up.y / 0.6).clamp(0.1, 1.) };
+    let head_up = Vec3::Y.lerp(up, lie) + side * up.dot(side) * 0.8;
     out[46] = at(head, basis(-head_up, front));
     out[58] = out[4];
     out[59] = out[2];
@@ -63,7 +67,7 @@ pub fn solve(p: &Fighter, d: &Dimensions) -> Matrices {
         if p.state != State::Falling {
             ankle.y = (ankle.y - 12.).max(20.);
         }
-        let pole = foot.x_axis.lerp(front, if i == 0 { 0.05 } else { 0.48 });
+        let pole = foot.x_axis.lerp(ahead, if i == 0 { 0.05 } else { 0.48 });
         let knee = joint(start, ankle, pole, len(leg + 1), len(leg + 2));
         let thigh = basis(knee - start, pole);
         let lower = basis(ankle - knee, pole);

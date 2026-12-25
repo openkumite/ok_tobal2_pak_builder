@@ -57,6 +57,8 @@ pub struct Menu {
     pub locked: [bool; 2],
     pub round: usize,
     pub wins: [u8; 2],
+    /// Matches each side won: in versus all, else in a row.
+    pub victories: [u16; 2],
     pub starting_hp: [i32; 2],
     pub continued: bool,
     pub progress: Progress,
@@ -86,6 +88,7 @@ impl Menu {
             locked: [false; 2],
             round: 0,
             wins: [0; 2],
+            victories: [0; 2],
             starting_hp: [HEALTH; 2],
             continued: false,
             progress: Progress::default(),
@@ -117,6 +120,7 @@ impl Menu {
         self.cursor = 0;
         self.idle = 0;
         self.picks = [Pick::default(); 2];
+        self.victories = [0; 2];
     }
     fn page(&mut self, screen: Screen, cursor: usize) {
         self.screen = screen;
@@ -202,10 +206,12 @@ impl Menu {
             return self.battle();
         }
         self.reset_score();
+        self.victories[i] = self.victories[i].saturating_add(1);
         if self.versus() {
             self.select();
             return Action::None;
         }
+        self.victories[1 - i] = 0;
         if i == 0 {
             self.round += 1;
             if self.round == if self.full() { LADDER.len() } else { STARTERS.len() } {

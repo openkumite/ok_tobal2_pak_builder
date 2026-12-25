@@ -4,56 +4,119 @@ use super::{
     raster::{Frame, Page},
     session::Round,
 };
-use crate::rules::fight::{Fight, HEALTH};
+use crate::rules::fight::{Fight, State, HEALTH};
 use kumite_sdk::Align;
-use ok_tobal2_converter::vram::Vram;
-pub fn controls(p: &mut Painter, f: &Fight, menu: &Menu, paused: bool, r: Rect) {
+use ok_tobal2_converter::{
+    font::{Fonts, Size},
+    vram::Vram,
+};
+
+/// The keys of a stopped training.
+pub fn controls(p: &mut Painter, r: Rect) {
     let s = (r.w / 1280.).min(r.h / 720.);
     let [cx, cy] = r.center();
-    let label = if paused {
-        "PAUSED".to_string()
-    } else if f.ended > 75 || f.ring_out || f.timed_out() {
-        let reason = if f.ring_out {
-            "RING OUT"
-        } else if f.timed_out() {
-            "TIME"
-        } else {
-            "K.O."
-        };
-        f.winner.map_or("DRAW".to_string(), |i| format!("{reason}    {} WINS", f.players[i].name))
-    } else {
-        return;
-    };
     p.rect(Rect::centered([cx, cy], r.w, 126. * s), 0., [0, 0, 0, 196]);
-    p.text([cx, cy - 17. * s], Align::Center, label, 40. * s, WHITE);
-    p.text(
-        [cx, cy + 30. * s],
-        Align::Center,
-        if paused && menu.training() {
-            "Left / Right   Opponent     Attack 1   Reset     START   Resume"
-        } else if menu.mode == Mode::Quest {
-            "START   Continue     BACK   Quest menu"
-        } else if matches!(menu.mode, Mode::Replay | Mode::Demo) {
-            "START   Continue     BACK   Exit"
-        } else if paused {
-            "START   Resume      BACK   Character select"
-        } else if f.winner.is_none_or(|i| f.wins[i] + 1 < f.sets) {
-            "START   Next round     BACK   Character select"
-        } else if menu.versus() {
-            "START   Character select"
-        } else if f.winner == Some(0) {
-            "START   Continue      BACK   Character select"
-        } else {
-            "START   Retry      BACK   Character select"
-        },
-        19. * s,
-        WHITE,
-    );
+    p.text([cx, cy - 17. * s], Align::Center, "PAUSED", 40. * s, WHITE);
+    p.text([cx, cy + 30. * s], Align::Center, "Left / Right   Opponent     Attack 1   Reset     START   Resume", 19. * s, WHITE);
 }
 
+/// Where a text begins.
+#[derive(Clone, Copy)]
+pub enum At {
+    Left,
+    Center,
+    Right,
+}
+const PLAIN: [u8; 3] = [128; 3];
+const CAPTION: [u8; 3] = [55, 137, 255];
+/// A text in one of the disc's fonts.
+pub fn write(out: &mut Frame, mem: &Vram, fonts: &Fonts, size: Size, at: (At, i32, i32), text: &str, tint: [u8; 3]) {
+    let width = fonts.width(size, text);
+    let mut x = match at.0 {
+        At::Left => at.1,
+        At::Center => at.1 - width / 2,
+        At::Right => at.1 - width,
+    };
+    for c in text.chars() {
+        let (glyph, step) = fonts.glyph(size, c);
+        if let Some(g) = glyph {
+            out.sprite(mem, Page { page: g.page, clut: g.clut }, [x, at.2], g.uv, g.size, tint);
+        }
+        x += step;
+    }
+}
+
+/// What the menu knows about a match: its words, at the original's places (0x80057618 and 0x80018c40).
+#[derive(Clone, Default)]
+pub struct Captions {
+    stage: Option<usize>,
+    /// Matches won in a row; in versus all of this meeting, zero too.
+    wins: [Option<u16>; 2],
+    versus: bool,
+    bottom: &'static str,
+    paused: bool,
+    lit: bool,
+}
+impl Captions {
+    pub fn of(m: &Menu, paused: bool, tick: u32) -> Self {
+        let versus = m.mode == Mode::Vs;
+        Self {
+            stage: (m.mode == Mode::Tournament).then_some(m.round + 1),
+            wins: m.victories.map(|n| (versus || n > 0).then_some(n)),
+            versus,
+            bottom: match m.mode {
+                Mode::Replay => "REPLAY",
+                Mode::Demo => "PUSH START BUTTON",
+                _ => "",
+            },
+            paused,
+            lit: tick & 0x20 != 0,
+        }
+    }
+    fn draw(&self, out: &mut Frame, mem: &Vram, fonts: &Fonts, f: &Fight, ready: bool) {
+        let mut text = |size, at, text: &str, tint| write(out, mem, fonts, size, at, text, tint);
+        for (i, at) in [(At::Right, 212, 34), (At::Left, 300, 34)].into_iter().enumerate() {
+            if let Some(n) = self.wins[i] {
+                text(Size::Small, at, &format!("{n} WIN"), PLAIN);
+            }
+            // (counted at the one who took them)
+            let hits = f.players[1 - i].taken;
+            if hits >= 2 {
+                let x = [70, 392][i];
+                text(Size::Big, (At::Right, x, 116), &hits.to_string(), CAPTION);
+                text(Size::Big, (At::Left, x + 20, 116), "HIT", CAPTION);
+            }
+        }
+        if let Some(n) = self.stage {
+            text(Size::Small, (At::Left, 32, 416), &format!("STAGE {n}"), PLAIN);
+        }
+        if self.lit {
+            text(Size::Small, (At::Center, 256, 416), self.bottom, PLAIN);
+        }
+        if !ready {
+            text(Size::Big, (At::Center, 256, 216), "READY", CAPTION);
+        } else if self.paused {
+            if self.lit {
+                text(Size::Small, (At::Center, 256, 200), "PAUSE", PLAIN);
+            }
+        } else if (1..=VERDICT).contains(&f.ended) {
+            text(Size::Big, (At::Center, 256, 216), f.verdict(), CAPTION);
+        } else if f.ended > VERDICT {
+            let who = match f.winner {
+                None => "DRAW".to_string(),
+                Some(i) if self.versus => format!("{} WINS", f.players[i].name),
+                Some(0) => "YOU WIN".to_string(),
+                Some(_) => "YOU LOSE".to_string(),
+            };
+            text(Size::Big, (At::Center, 256, 360), &who, CAPTION);
+        }
+    }
+}
+/// So long is it said how a round ended, before who won it.
+pub const VERDICT: u16 = 64;
+
 // The match atlas uses 4-bit pages at (768,256) and (832,256).
-pub fn draw(out: &mut Frame, mem: &Vram, f: &Fight, ready: bool) {
-    let letters = Page { page: 28, clut: 349 * 64 + 51 };
+pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fight, ready: bool) {
     let white = [128; 3];
     let atlas = |x: u16, y: u16| Page { page: 29, clut: y * 64 + x / 16 };
     for (i, player) in f.players.iter().enumerate() {
@@ -68,16 +131,12 @@ pub fn draw(out: &mut Frame, mem: &Vram, f: &Fight, ready: bool) {
         let max = if i == 0 { f.quest.as_ref().map_or(HEALTH, |stats| i32::from(stats.max_hp)) } else { HEALTH };
         let health = player.hp.clamp(0, max) * 190 / max;
         // The PS1 repeats a 16-pixel texture window across each strip.
-        let trail = (health + i32::from(player.stun)).min(190);
+        let trail = (health + if player.state == State::Hit { i32::from(player.stun) } else { 0 }).min(190);
         for (width, u, clut) in [(trail, 96, 279), (health, 144, 276)] {
             let gap = if i == 1 { 0 } else { 190 - width };
             for dx in (0..width).step_by(16) {
                 out.sprite(mem, atlas(880, clut), [x + gap + dx, 54], [u, 32], [16.min(width - dx), 12], white);
             }
-        }
-
-        for (x, u, v, w) in [(0, 44, 40, 16), (17, 144, 75, 20), (32, 132, 56, 8), (38, 232, 56, 16)] {
-            out.sprite(mem, letters, [160 + i as i32 * 140 + x, 34], [u, v], [w, 16], white)
         }
     }
     for (i, p) in f.players.iter().enumerate() {
@@ -101,23 +160,7 @@ pub fn draw(out: &mut Frame, mem: &Vram, f: &Fight, ready: bool) {
             }
         }
     }
-    let caption: &[[i32; 5]] = if !ready {
-        // READY
-        &[[187, 29, 56, 212, 28], [215, 29, 0, 128, 28], [241, 29, 56, 88, 28], [269, 29, 212, 88, 28], [297, 28, 28, 0, 28]]
-    } else if f.ended != 0 && f.ended <= 75 && !f.ring_out && !f.timed_out() {
-        if f.players.iter().any(|p| p.hp == HEALTH) {
-            // PERFECT
-            &[[162, 29, 228, 168, 28], [190, 29, 0, 128, 28], [216, 29, 56, 212, 28], [244, 29, 40, 128, 28], [270, 29, 0, 128, 28], [296, 29, 184, 88, 28], [322, 29, 136, 212, 28]]
-        } else {
-            // K.O.
-            &[[214, 29, 28, 168, 32], [246, 29, 104, 168, 12], [258, 29, 200, 168, 28], [286, 29, 104, 168, 12]]
-        }
-    } else {
-        &[]
-    };
-    for &[x, page, u, v, w] in caption {
-        out.sprite(mem, Page { page: page as u16, ..atlas(784, 349) }, [x, 216], [u as u8, v as u8], [w, 40], [55, 137, 255]);
-    }
+    said.draw(out, mem, fonts, f, ready);
 }
 
 // The attack atlas stores a 16x16 spark. The disc draws multiple additive
@@ -206,9 +249,6 @@ pub fn status(p: &mut Painter, view: [f32; 2], m: &Menu, round: &Round, f: &Figh
                 }
             }
         }
-        Mode::Tournament => label(267., 430., &format!("STAGE  {}", m.round + 1)),
-        Mode::Replay => label(275., 432., "REPLAY"),
-        Mode::Demo => label(256., 432., "PRESS START"),
-        Mode::Vs => {}
+        Mode::Tournament | Mode::Replay | Mode::Demo | Mode::Vs => {}
     }
 }

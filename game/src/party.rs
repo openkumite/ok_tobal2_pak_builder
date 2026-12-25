@@ -497,9 +497,6 @@ impl Party {
             self.close();
         }
     }
-    pub fn sound(&self) -> Option<bool> {
-        self.battle.as_ref().filter(|_| self.phase == Phase::Battle).and_then(|b| b.flash.filter(|f| f.2 == 10).map(|f| f.1))
-    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -12,6 +12,7 @@ struct Link {
 }
 
 const SLOTS: usize = 115;
+#[derive(Clone)]
 pub struct Links {
     slots: [Link; SLOTS],
     frames: u8,
@@ -40,8 +41,8 @@ impl Links {
             // Initializers end at a terminator or the first timed event.
             let size = match op {
                 0 | 0x80.. => break,
-                2 | 3 | 5..=8 | 10 | 12 | 14 | 0x11 | 0x12 | 0x14..=0x16 | 0x1f | 0x23 | 0x27 | 0x28 | 0x2c | 0x2f => 4,
-                1 | 4 | 9 | 11 | 13 | 0x10 | 0x13 | 0x1a | 0x1e | 0x24 | 0x25 | 0x2b => 8,
+                2 | 3 | 5..=8 | 10 | 12 | 14 | 0x11 | 0x12 | 0x14..=0x16 | 0x1d | 0x1f | 0x21 | 0x23 | 0x26..=0x28 | 0x2a | 0x2c | 0x2e | 0x2f => 4,
+                1 | 4 | 9 | 11 | 13 | 0x10 | 0x13 | 0x17..=0x1a | 0x1e | 0x24 | 0x25 | 0x2b => 8,
                 15 | 0x1c | 0x22 | 0x2d => 12,
                 0x1b | 0x20 => 20,
                 _ => bail!("unknown Tobal 2 action initializer {op:#x}"),

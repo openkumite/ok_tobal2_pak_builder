@@ -110,7 +110,10 @@ During a fight, Start skips READY, pauses or resumes. Escape or Back leaves the 
 
 The game uses OpenKumite's controller assignments. The four attack buttons
 map to mid, high, low and guard in that order. Hold down while guarding to
-block low. Guard plus high or low selects another opener. Quest uses
+block low. Guard plus high or low selects another opener. Guard plus mid
+grabs one who stands, even behind a guard. Keep Guard down to hold on and press
+mid again to throw. In front, a direction with that press picks another throw.
+Without a throw the hold opens after a second and a half. Quest uses
 Guard plus low for a stone. Tap a direction once or twice and press an
 attack for a directional move. The single tap window lasts ten ticks
 including the initial press. Some attacks accept a follow-up during the move.
@@ -130,8 +133,8 @@ The [menu renderer](../game/src/art.rs) combines the logo
 and portraits with geometry and textures from backdrops 635 and 636.
 Separate texture memory keeps the portraits from overwriting the logo.
 The native renderer draws the small English labels and the selection
-cursor. Their typography, transitions, lighting and animation timing can
-differ from the PS1 game. Hidden fighter cards currently show numbers and names.
+cursor. Their typography, lighting and animation timing can differ from the
+PS1 game. A screen darkens to black before the next one opens, as on the disc. Hidden fighter cards currently show numbers and names.
 
 ## Quest and hidden characters
 
@@ -180,8 +183,8 @@ Saves made before this update count earlier walking and resting time only.
   Select an equipped gem to remove it. The priest can lift a curse.
 - Win fights to earn gold. The shop lets you buy and sell. Attacks,
   damage and guarding affect the body-part experience shown on the status
-  panel. Every 100 points increases a level. Grab progression still needs
-  the native throw system.
+  panel. Every 100 points increases a level. Creatures cannot be grabbed, and
+  grabs do not earn experience yet.
 
 The route covers Practice, Pyramid, Desert Ship, Mine 1, Mini Mine,
 Mine 2, Castle and Final Cave. Clearing Practice, Pyramid, Desert Ship
@@ -234,15 +237,16 @@ take precedence.
 ## Match graphics
 
 The [match view](../game/src/frame.rs) projects the models from
-your pack into a 512×480 frame. OpenKumite scales that frame to 4:3 with
-nearest sampling and adds black borders when necessary. The original
-pixel aspect matters for the apparent height of the fighters.
+your pack into a frame of 480 rows that is as wide as the display. The original's
+512×480 picture stays in the middle, with its pixel aspect, and a wider display
+shows more of the arena on both sides. The HUD keeps the original layout.
 
 Tournament uses the disc's 13-stage sequence. VS chooses from 15 arenas
 and tries to avoid the last 11. Training uses 635. A saved VS round keeps
 its original stage. Packs missing the extra scenery fall back to 632.
 The [panorama reader](../game/src/backdrop.rs) places the sky
-tiles separately from the arena mesh and scrolls them with the camera.
+tiles separately from the arena mesh. They turn with the camera by the disc's
+own angles and repeat around the ring.
 
 Arena 632 combines three rows of panorama tiles, the ring and the spires.
 The floor uses the color of each tile. The spires use the colors of their
@@ -266,24 +270,37 @@ OK_TOBAL2_EXPORT=/path/to/export cargo test --release -p tobal2_pak -- --include
 
 ## Scope
 
-This is a local play prototype. The [fight](../game/src/rules/fight.rs)
-samples the clips at 60 ticks per second. It uses the opening attack tables,
-phase markers, script damage fields and a subset of the timed links. Contact
-tests use the animated hand and foot targets against body and leg capsules.
-The grounded hit response uses the attack script and facing to choose a
-motion from the shared reaction table. A hit during startup normally deals
-one and a half times the listed damage, rounded down. A hit can branch to
-a different follow-up from a blocked attack. Earlier packs without
-`parts/reactions.bin` use a generic recoil until you convert the disc again.
+The [fight](../game/src/rules/fight.rs) samples the clips at 60 ticks per
+second. It uses the opening attack tables, phase markers, script damage fields
+and a subset of the timed links.
 
-A knockout, ring out or timeout ends a competitive round. Monster attacks also use the animated mesh and travelling spells.
+What comes from the disc:
 
-The [rig](../game/src/rules/rig.rs) estimates bend planes and
-secondary joints. The render path uses a depth buffer. Polygon ordering,
-lighting, shadows, camera tracking and effect timing can still differ from
-the PS1 game. Collision volumes, hit reactions, guard, CPU decisions,
-damage trails, ring-out timing and synthesized impact sounds are provisional.
-Original sound events, authored throws and complete move scripts are still missing. Quest encounters use the room meshes with provisional camera and collision bounds.
+- [Hitboxes](../game/src/rules/body.rs): 23 spheres along the joints for each of
+  the 40 builds. A strike hits with the spheres of its kind, swept from where they
+  were a tick ago. The same spheres keep two bodies apart, by weight.
+- Knockback: its force, the friction of one who stands or lies, falls by the side
+  and the part that was hit, getting up, and less damage for hits in a row.
+- The ring's edge and the shared [reactions](../game/src/rules/fight.rs) to a hit.
+  A hit during startup deals one and a half times the damage, rounded down.
+- [Grabs, holds and throws](../game/src/rules/fight/pair.rs), with their paired clips.
+- [Music, voices and effects](../game/src/sound.rs), with the frames they are played on.
+
+A knockout, ring out or timeout ends a competitive round. Creatures also strike
+with their animated mesh and travelling spells.
+
+What is our own and may differ from the PS1 game:
+
+- CPU decisions, which include how near it goes and its caution at the edge.
+- Which direction picks which throw, and how long a hold lasts. Escapes from a
+  throw and attacks inside a hold are missing.
+- Secondary joints: the [rig](../game/src/rules/rig.rs) estimates bend planes.
+- Polygon order (a depth buffer is used), lighting, shadows, attack effects, the
+  depth of the fall beside the ring and the damage trail.
+- Of two strikes that meet in one tick both count.
+- Quest encounters use the room meshes with provisional camera and bounds.
+
+Packs from before version 1.1 lack the spheres and the sounds. Convert the disc again.
 Options still lacks the original memory card, movie, screen and control menus.
 The reference comparisons below only cover the specified routines.
 

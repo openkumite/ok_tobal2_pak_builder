@@ -1,4 +1,5 @@
 //! Native Quest tile rendering in local motion coordinates.
+use super::super::raster::H;
 use super::*;
 use ok_tobal2_converter::quest::{self, Scene, TILE};
 use std::sync::Arc;
@@ -32,7 +33,7 @@ impl Room {
         Ok(Self { id: (id, floor), tiles, meshes })
     }
     pub(super) fn draw(&mut self, out: &mut Frame, cam: &View) {
-        out.rect([0, 0, W, H], [0, 0, 0]);
+        out.fill(0, H, [0; 3]);
         out.clear_depth();
         for &(id, base) in &self.tiles {
             if (base - cam.center).length_squared() > (cam.distance * 1.6 + 4000.).powi(2) {
@@ -125,7 +126,7 @@ impl MatchScene {
             let v = project(pt);
             hud::impact(out, &self.hud, v.x as i32, v.y as i32, block, life);
         }
-        hud::draw(out, &self.hud, f, ready);
+        hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
         &out.pixels
     }
     pub(crate) fn exploration(&mut self, m: &Menu, f: &Fight, tick: u32) {
@@ -133,7 +134,7 @@ impl MatchScene {
         let Some(q) = &m.progress.quest else { return };
         let a = &m.adventure;
         if q.finished() {
-            out.rect([0, 0, W, H], [0; 3]);
+            out.fill(0, H, [0; 3]);
             text(out, 136, 210, "QUEST CLEARED", GOLD);
             text(out, 210, 266, "START", WHITE);
             return;
@@ -157,6 +158,7 @@ impl MatchScene {
             },
         };
         room.draw(out, &view);
+        let side = out.margin() as f32;
         let bodies = &mut self.bodies;
         out.clear_depth();
         for (i, s) in field.sites.iter().enumerate() {
@@ -168,7 +170,7 @@ impl MatchScene {
             }
             let anchor = world(coords(s.at));
             let p = view.project(anchor);
-            if p.z < 1. || p.x < 12. || p.x > 500. || p.y < 55. || p.y > 475. {
+            if p.z < 1. || p.x < 12. - side || p.x > 500. + side || p.y < 55. || p.y > 475. {
                 continue;
             }
             if let Event::Encounter(id) = s.event
@@ -332,7 +334,7 @@ fn status(out: &mut Frame, bag: &Pack, choice: usize, note: Option<&str>) {
                 Item::Amber => GOLD,
                 _ => [156, 85, 186],
             };
-            diamond(out, x + 13, 350, color);
+            diamond(out, x as i32 + 13, 350, color);
         }
     }
     let seconds = bag.elapsed_seconds();
@@ -353,21 +355,20 @@ fn marker(out: &mut Frame, p: Vec3, e: Event, tick: u32) {
         Event::Encounter(_) => [255, 36, 33],
         _ => BLUE,
     };
-    let x = p.x as usize;
-    let y = p.y as usize;
+    let (x, y) = (p.x as i32, p.y as i32);
     if e == Event::Stairs {
         for i in 0..4 {
-            out.rect([x - 9 + i * 3, y - 15 + i * 4, 18 - i * 3, 3], color);
+            out.block([x - 9 + i * 3, y - 15 + i * 4], [18 - i * 3, 3], color);
         }
         return;
     }
-    let y = y - 23 + (3. + (tick as f32 * 0.1).sin() * 3.) as usize;
+    let y = y - 23 + (3. + (tick as f32 * 0.1).sin() * 3.) as i32;
     diamond(out, x, y, color);
 }
-fn diamond(out: &mut Frame, x: usize, y: usize, color: [u8; 3]) {
-    for n in 0usize..15 {
-        let r = 7 - n.abs_diff(7);
-        out.rect([x - r, y + n, 1 + 2 * r, 1], if n < 4 { WHITE } else { color });
+fn diamond(out: &mut Frame, x: i32, y: i32, color: [u8; 3]) {
+    for n in 0..15 {
+        let r = 7 - (n - 7i32).abs();
+        out.block([x - r, y + n], [1 + 2 * r, 1], if n < 4 { WHITE } else { color });
     }
 }
 fn bar(out: &mut Frame, s: &str) {
@@ -398,11 +399,11 @@ fn list_with_width(out: &mut Frame, items: &[&str], active: usize, y: usize, wid
 }
 
 impl MatchScene {
-    pub(crate) fn party_frame(&mut self, root: &Path, party: &crate::party::Party, art: &crate::art::Art) -> Result<&[Pixel]> {
+    pub(crate) fn party_frame(&mut self, root: &Path, party: &crate::party::Party, art: &mut crate::art::Art) -> Result<&[Pixel]> {
         use crate::rules::fight::STARTERS;
         let (battle, heroes, stage, walking, tick) = party.drawing();
         let Some(g) = battle else {
-            self.frame.pixels.copy_from_slice(&art.select);
+            art.selection_stage(&mut self.frame);
             for (i, p) in party.selection().iter().enumerate() {
                 if let Some(f) = STARTERS.get(p.slot) {
                     let x = 55 + (i % 2) * 242;
@@ -456,14 +457,15 @@ impl MatchScene {
         } else if let Some(room) = &mut self.room {
             room.draw(out, &view);
         } else {
-            out.rect([0, 0, W, H], [0; 3]);
+            out.fill(0, H, [0; 3]);
         }
         out.clear_depth();
+        let side = out.margin() as f32;
         if walking && let Some(field) = &heroes[0].adventure.field {
             let taken = heroes[0].progress.quest.as_ref().context("Missing hero")?.defeated;
             for (i, s) in field.sites.iter().enumerate() {
                 let p = project(world(coords(s.at)));
-                if taken & (1u64.checked_shl(i as u32).unwrap_or(0)) == 0 && p.z > 1. && (15.0..495.).contains(&p.x) && (32.0..446.).contains(&p.y) {
+                if taken & (1u64.checked_shl(i as u32).unwrap_or(0)) == 0 && p.z > 1. && (15.0 - side..495. + side).contains(&p.x) && (32.0..446.).contains(&p.y) {
                     marker(out, p, s.event, tick);
                 }
             }

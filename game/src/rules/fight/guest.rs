@@ -20,30 +20,29 @@ pub struct Guest {
     pub y: f32,
     health: i32,
     shot: Option<Projectile>,
-    previous: [Vec3; 6],
     pub tick: u32,
 }
 impl Guest {
     pub fn load(root: &Path, pick: Pick) -> Result<Self> {
         let [actor, _] = Fight::matchup(root, [pick, Pick::first(0)])?.players;
-        let data = kumite_fs::read(&root.join(format!("parts/{:04}_000.bin", actor.model)))?;
-        let (dimensions, _) = Geometry::fighter(&data).context("invalid guest skin")?;
-        let mut g = Self { start: Arc::new(actor.clone()), actor, dimensions: Arc::new(dimensions), y: 0., health: 10000, shot: None, previous: [Vec3::ZERO; 6], tick: 0 };
-        g.previous = g.points();
+        let mut g = Self { start: Arc::new(actor.clone()), dimensions: Arc::new(actor.shape.dimensions), actor, y: 0., health: 10000, shot: None, tick: 0 };
+        g.actor.measure();
         Ok(g)
     }
     pub fn position(&self) -> Vec3 {
         world(self.actor.pos) * UNIT + Vec3::Y * self.y
     }
     pub fn shift(&mut self, d: Vec3) {
-        self.actor.pos += flat(d) / UNIT;
+        self.actor.shift(flat(d) / UNIT);
         self.y += d.y;
     }
     pub fn pose(&mut self, at: Vec3, forward: Vec3, _winner: bool) {
         self.actor.pos = flat(at) / UNIT;
         self.actor.face = flat(forward).try_normalize().unwrap_or(Vec2::X);
+        self.actor.aim = self.actor.face;
         self.y = at.y;
-        self.previous = self.points();
+        self.actor.measure();
+        self.actor.measure();
     }
     pub fn reset(&mut self, at: Vec3, other: Vec3) {
         self.actor = self.start.as_ref().clone();
@@ -55,9 +54,6 @@ impl Guest {
     fn point(&self, v: Vec3) -> Vec3 {
         v * UNIT + Vec3::Y * self.y
     }
-    fn points(&self) -> [Vec3; 6] {
-        std::array::from_fn(|i| self.point(self.actor.target(i)))
-    }
     pub fn matrices(&self) -> Vec<Mat4> {
         let base = Mat4::from_scale_rotation_translation(Vec3::splat(UNIT), glam::Quat::IDENTITY, Vec3::Y * self.y);
         crate::rules::rig::solve(&self.actor, &self.dimensions).into_iter().map(|m| base * Mat4::from(m)).collect()
@@ -65,11 +61,13 @@ impl Guest {
     /// Several Quest rigs (including drones) have no head or ankles.
     /// Their deformed vertex extent is the reliable camera and scale reference.
     pub fn creature_extent(&self) -> Option<(Vec3, Vec3)> {
-        let contacts = self.actor.contacts.as_ref()?;
+        if !self.actor.creature() {
+            return None;
+        }
         let bones = self.matrices();
         let mut low = Vec3::splat(f32::INFINITY);
         let mut high = -low;
-        for &(i, local) in &contacts.points {
+        for &(i, local) in &self.actor.shape.surface {
             let v = bones[i].transform_point3(local);
             low = low.min(v);
             high = high.max(v);
@@ -78,7 +76,6 @@ impl Guest {
     }
     pub fn step(&mut self, mut pad: Pad, other: &View, axis: Vec3, phase: Round) {
         self.tick = self.tick.wrapping_add(1);
-        self.previous = self.points();
         if matches!(phase, Round::Intro | Round::Ready | Round::Result) {
             self.actor.preview(self.tick);
             return;
@@ -88,6 +85,7 @@ impl Guest {
         // Shared guard, punch, kick, fourth -> native guard, middle, low, high.
         pad.buttons = (pad.buttons & 1) << 3 | (pad.buttons & 2) >> 1 | pad.buttons & 4 | (pad.buttons & 8) >> 2;
         a.advance(pad, flat(other.position) / UNIT);
+        a.measure();
         if let Some(p) = &mut self.shot {
             p.pos += p.velocity;
             p.life = p.life.saturating_sub(1);
@@ -113,24 +111,14 @@ impl Guest {
     }
     pub fn view(&self) -> View {
         let a = &self.actor;
-        let pts = self.points();
-        let mut hurt = Vec::new();
-        for (i, j, r) in [(0, 3, 0.27), (0, 1, 0.18), (0, 2, 0.18), (3, 4, 0.117), (3, 5, 0.117)] {
-            let sample = |k| Sweep { from: self.previous[k], to: pts[k], radius: r };
-            hurt.extend(sample(i).along(sample(j)));
-        }
-        let head = pts[3] + Vec3::Y * 0.17;
-        hurt.push(Sweep { from: head, to: head, radius: 0.17 });
+        let sweep = |from, to, r: f32| Sweep { from: self.point(from), to: self.point(to), radius: r * UNIT };
+        let hurt = a.volumes.iter().zip(&a.before).filter_map(|(now, before)| now.map(|(p, r)| sweep(before.map_or(p, |b| b.0), p, r))).collect();
+        let head = self.point(a.target(3)) + Vec3::Y * 0.17;
         let attack = if let Some(s) = &self.shot {
             Some(self.attack(s.damage, Level::Mid, vec![Sweep { from: self.point(s.pos - s.velocity), to: self.point(s.pos), radius: 0.18 }]))
         } else if a.state == State::Strike && !a.connected && a.pose.phase == Phase::Active && a.library.clips[&a.id].damage > 0 {
             let m = &a.library.clips[&a.id];
-            let mut volumes = Vec::new();
-            for tip in a.tips() {
-                let to = self.point(tip);
-                let from = (1..6).find(|&i| to == pts[i]).map_or(to, |i| self.previous[i]);
-                volumes.push(Sweep { from, to, radius: 0.095 });
-            }
+            let volumes = a.strikes().into_iter().map(|(from, to, r)| sweep(from, to, r)).collect();
             Some(self.attack(
                 m.damage,
                 match m.height {

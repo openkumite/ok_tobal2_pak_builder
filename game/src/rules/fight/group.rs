@@ -29,6 +29,7 @@ pub struct Group {
     pub capture: Option<(usize, i32)>,
     pub hits: [u16; 5],
     throwing: [bool; 4],
+    reactions: Option<Reactions>,
 }
 impl Group {
     pub fn load(root: &Path, picks: &[Pick], rule: Rule) -> Result<Self> {
@@ -41,11 +42,13 @@ impl Group {
             "wrong party size"
         );
         let mut players = Vec::new();
+        let mut reactions = None;
         for pair in picks.chunks(2) {
             let f = Fight::matchup(root, [pair[0], pair.get(1).copied().unwrap_or_default()])?;
+            reactions = f.reactions;
             players.extend(f.players.into_iter().take(pair.len()));
         }
-        Ok(Self::new(players, rule))
+        Ok(Self { reactions, ..Self::new(players, rule) })
     }
     fn new(mut players: Vec<Fighter>, rule: Rule) -> Self {
         let n = players.len();
@@ -82,7 +85,7 @@ impl Group {
             };
             a.pos = Vec2::new(-a.side * offset, z);
         }
-        Self { rule, players, missiles: vec![None; n], ticks: 0, ended: 0, winning_team: None, flash: None, capture: None, hits: [0; 5], throwing: [false; 4] }
+        Self { rule, players, missiles: vec![None; n], ticks: 0, ended: 0, winning_team: None, flash: None, capture: None, hits: [0; 5], throwing: [false; 4], reactions: None }
     }
     fn team(&self, i: usize) -> usize {
         self.rule.team(i, self.players.len())
@@ -100,6 +103,8 @@ impl Group {
         self.target(i).map_or_else(Pad::default, |j| Fight::think(&self.players[i], &self.players[j], i, self.ticks, self.hits[i], level))
     }
     pub fn step(&mut self, input: [Pad; 4], heroes: &mut [&mut Quest]) {
+        // (one who is out does not move any more)
+        self.players.iter_mut().for_each(|p| p.heard.clear());
         if let Some((p, b, t)) = self.flash {
             self.flash = (t > 1).then(|| (p, b, t - 1));
         }
@@ -140,6 +145,7 @@ impl Group {
             }
             self.players[i].advance(pad, pos[j]);
         }
+        self.players.iter_mut().for_each(Fighter::measure);
         for i in 0..n {
             for j in i + 1..n {
                 let (left, right) = self.players.split_at_mut(j);
@@ -147,10 +153,7 @@ impl Group {
                 if a.hp == 0 || b.hp == 0 {
                     continue;
                 }
-                let d = b.pos - a.pos;
-                let push = d.try_normalize().unwrap_or(Vec2::X) * (a.radius() + b.radius() - d.length()).max(0.) * 0.5;
-                a.pos -= push;
-                b.pos += push;
+                Fighter::part(a, b);
             }
         }
         let mut hits = Vec::with_capacity(n);
@@ -171,7 +174,7 @@ impl Group {
             let mut melee = true;
             if let Some(p) = missile {
                 if let Some(hit) = p.step(b) {
-                    if p.stone && !hit.2 && b.hp <= p.damage && self.capture.is_none() {
+                    if p.stone && !hit.guarded && b.hp <= p.damage && self.capture.is_none() {
                         self.capture = Some((i, b.hp));
                     }
                     contact = Some(hit);
@@ -181,40 +184,31 @@ impl Group {
                     *missile = None;
                 }
             }
-            if let Some((mut damage, point, guard)) = contact {
+            if let Some(mut touch) = contact {
+                let (point, guard) = (touch.point, touch.guarded);
                 if let Some(q) = heroes.get_mut(i).filter(|q| q.dungeon != 4) {
-                    damage = Fight::quest_damage(&mut q.pack, a, true, guard, self.capture.is_some(), point, damage);
+                    touch.damage = Fight::quest_damage(&mut q.pack, a, true, guard, self.capture.is_some(), point, touch.damage);
                 }
                 if let Some(q) = heroes.get_mut(j).filter(|q| q.dungeon != 4) {
-                    damage = Fight::quest_damage(&mut q.pack, b, false, guard, false, point, damage);
+                    touch.damage = Fight::quest_damage(&mut q.pack, b, false, guard, false, point, touch.damage);
                 }
-                if melee && startup[j] {
-                    damage += damage / 2;
-                }
-                hits.push((i, j, damage, point, guard, melee));
+                hits.push((i, j, point, melee, a.blow(b, touch, melee, startup[j], self.reactions.as_ref())));
             }
         }
-        for &(i, _, _, _, guard, melee) in &hits {
-            if melee {
-                self.players[i].connect(guard);
+        for (i, _, _, melee, blow) in &hits {
+            if *melee {
+                self.players[*i].connect(blow.guarded);
             }
         }
-        for (i, j, damage, point, guard, _) in hits {
-            let face = self.players[i].face;
-            let b = &mut self.players[j];
-            b.pos += face * if guard { 110. } else { 270. };
-            self.flash = Some((point, guard, 10));
-            if !guard {
-                self.hits[i] = self.hits[i].saturating_add(1);
-                b.hp = (b.hp - damage).max(0);
-                b.begin(58, State::Hit);
-                b.stun = 14;
-            }
+        for (i, j, point, _, blow) in hits {
+            self.flash = Some((point, blow.guarded, 10));
+            self.players[j].take(&blow);
+            self.hits[i] = self.hits[i].saturating_add(u16::from(!blow.guarded));
         }
         self.ticks += 1;
         let mut total = [0; 4];
         for (i, a) in self.players.iter_mut().enumerate() {
-            if a.pos.abs().max_element() > EDGE && a.hp > 0 {
+            if a.pos.abs().max_element() > OUT && a.hp > 0 {
                 a.hp = 0;
                 a.begin(if a.pos.dot(a.face) > 0. { 265 } else { 264 }, State::Falling);
             } else if a.hp == 0 && !matches!(a.state, State::Down | State::Falling) {
@@ -247,7 +241,7 @@ mod tests {
         g.step(Default::default(), &mut []);
         assert_eq!(g.target(0), Some(3));
         assert_eq!(g.ended, 0);
-        g.players[3].pos.x = EDGE + 200.;
+        g.players[3].pos.x = OUT + 200.;
         g.step(Default::default(), &mut []);
         assert_eq!(g.winning_team, Some(0));
         Ok(())
