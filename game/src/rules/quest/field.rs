@@ -46,12 +46,54 @@ pub enum Place {
     Temple,
     #[default]
     Dungeon,
+    /// Of the inn, whose rooms are `Inn`.
+    Lobby,
+    Elder,
+}
+/// Someone who lives in a village and stays where they are.
+#[derive(Clone, Copy, Debug)]
+pub struct Villager {
+    pub slot: usize,
+    pub at: Point,
+    /// Where they look.
+    pub face: Point,
+}
+/// How near the hero gets to a villager.
+const BODY: i64 = 900;
+/// A point of the disc in hundredths of a tile.
+fn spot(at: Point) -> Point {
+    at.map(|v| v * TILE / 100)
 }
 impl Place {
+    /// Who is there (0x8009cb54, 0x8009f180).
+    pub fn villager(self) -> Option<Villager> {
+        let (slot, at, face) = match self {
+            Self::Lobby => (160, [712, 250], [1, 0]),
+            Self::Store => (20, [188, 112], [1, 0]),
+            Self::Temple => (84, [650, 475], [0, 1]),
+            Self::Elder => (162, [200, 250], [1, 0]),
+            _ => return None,
+        };
+        Some(Villager { slot, at: spot(at), face })
+    }
+    /// Where its door is in Tagaro (0x800d76e8).
+    pub fn doorstep(self) -> Option<Point> {
+        let at = match self {
+            Self::Lobby => [1366, 883],
+            Self::Store => [1423, 710],
+            Self::Temple => [1328, 1500],
+            Self::Elder => [1366, 483],
+            Self::Dungeon => [1400, 1630],
+            _ => return None,
+        };
+        Some(spot(at))
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Palace => "PALACE",
-            Self::Inn => "INN",
+            Self::Inn => "ROOM",
+            Self::Lobby => "INN",
+            Self::Elder => "ELDER",
             Self::Town => "TAGARO",
             Self::Store => "SHOP",
             Self::Temple => "TEMPLE",
@@ -111,6 +153,7 @@ pub struct Field {
     walkable: BTreeSet<Point>,
     walls: BTreeSet<Edge>,
     ground: Ground,
+    pub villager: Option<Villager>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -219,6 +262,7 @@ impl Field {
             walls,
             ground,
             cells,
+            villager: q.place.villager(),
         };
         let beside = |tile| field.beside(tile).with_context(|| format!("No room on {tile:?} of Quest room {room}"));
         let mut sites = Vec::new();
@@ -231,29 +275,34 @@ impl Field {
             }
             Place::Inn => {
                 spawn = [8 * TILE - 680, 10 * TILE - 220];
-                add([8 * TILE - 700, 11 * TILE + 570], Event::Travel(Place::Town));
+                add([8 * TILE - 700, 11 * TILE + 570], Event::Travel(Place::Lobby));
                 add([7 * TILE + 460, 10 * TILE], Event::Rest);
-                add([7 * TILE + 460, 11 * TILE], Event::Talk);
+            }
+            Place::Lobby => {
+                spawn = spot([793, 188]);
+                add(spot([838, 188]), Event::Travel(Place::Town));
+                add(spot([820, 320]), Event::Travel(Place::Inn));
             }
             Place::Town => {
                 spawn = center([14, 10]);
-                for (at, location) in [([14, 9], Place::Dungeon), ([15, 10], Place::Store), ([13, 10], Place::Inn), ([14, 11], Place::Temple)] {
-                    add(center(at), Event::Travel(location));
+                for to in [Place::Dungeon, Place::Store, Place::Lobby, Place::Temple, Place::Elder] {
+                    let at = to.doorstep().context("No door")?;
+                    add(near(&field, at)?, Event::Travel(to));
                 }
-                add(center([14, 7]), Event::Talk);
             }
             // (the way out is the narrow end of either room)
             Place::Temple => {
-                spawn = [6 * TILE + 1600, 6 * TILE + 1400];
-                add([6 * TILE + 1600, 5 * TILE], Event::Purify);
-                add([6 * TILE + 1600, 7 * TILE + 800], Event::Travel(Place::Town));
-                add([7 * TILE + 800, 6 * TILE], Event::Talk);
+                spawn = spot([650, 700]);
+                add([7 * TILE + 800, 6 * TILE], Event::Purify);
+                add(spot([650, 738]), Event::Travel(Place::Town));
             }
             Place::Store => {
-                spawn = [4 * TILE, TILE + 1500];
-                add([4 * TILE, TILE], Event::Shop);
-                add([4 * TILE + 500, 2 * TILE + 1200], Event::Travel(Place::Town));
-                add([4 * TILE + 1500, TILE + 2700], Event::Talk);
+                spawn = spot([210, 100]);
+                add(spot([210, 62]), Event::Travel(Place::Town));
+            }
+            Place::Elder => {
+                spawn = spot([275, 200]);
+                add(spot([338, 200]), Event::Travel(Place::Town));
             }
             Place::Dungeon => {
                 for event in &events {
@@ -304,6 +353,10 @@ impl Field {
                 }
             }
         }
+        if let Some(v) = field.villager {
+            let event = if q.place == Place::Store { Event::Shop } else { Event::Talk };
+            sites.push(Site { at: v.at, event, after: 0, walker: None });
+        }
         for site in sites.iter_mut().filter(|s| matches!(s.event, Event::Encounter(_)) && s.walker.is_none()) {
             site.walker = Some(Walker::new(Gait::Stands, 0, site.at));
         }
@@ -353,6 +406,10 @@ impl Field {
         } else {
             self.ground.height(p, 0).unwrap_or(0)
         }
+    }
+    /// Whether a villager stands in the way of a step. One who is too near may still go away.
+    fn blocks(&self, from: Point, to: Point) -> bool {
+        self.villager.is_some_and(|v| distance(v.at, to) < (BODY * BODY).min(distance(v.at, from)))
     }
     /// Whether one who steps to a point falls down the hole of the floor (0x8009f234).
     fn falls(&self, p: Point, y: i32) -> bool {
@@ -508,7 +565,9 @@ impl Quest {
             Place::Palace => map(9, 0),
             Place::Inn => Plan { entry: Some([8, 10]), ..map(13, 0) },
             Place::Town => Plan { entry: Some([14, 10]), ..map(26, 0) },
-            Place::Store => Plan { entry: Some([4, 1]), ..map(14, 0) },
+            Place::Lobby => Plan { entry: Some([8, 2]), ..map(13, 0) },
+            Place::Store => Plan { entry: Some([2, 1]), ..map(11, 0) },
+            Place::Elder => Plan { entry: Some([3, 2]), ..map(42, 0) },
             Place::Temple => map(16, 0),
             Place::Dungeon if self.dungeon == 4 && self.floor > 0 => Plan { entry: Some([1, 1]), ..map(15, 0) },
             Place::Dungeon => {
@@ -549,6 +608,7 @@ impl Quest {
             next[i] += d * amount;
             if let Some((to, height)) = field.settle(next, self.height)
                 && to != self.pos
+                && !field.blocks(self.pos, to)
             {
                 self.pos = to;
                 self.height = height;
@@ -559,14 +619,21 @@ impl Quest {
         }
     }
     pub fn visit(&mut self, p: Place) {
+        // (back in Tagaro one stands before the door)
+        let door = self.place.doorstep().filter(|_| p == Place::Town);
+        self.face = match (p, self.place) {
+            (Place::Town, Place::Lobby | Place::Temple | Place::Elder) => [1, 0],
+            (Place::Town, Place::Store) | (Place::Lobby | Place::Elder, _) => [-1, 0],
+            (Place::Store, _) => [0, 1],
+            _ => [0, -1],
+        };
         self.place = p;
         if p == Place::Store {
             self.pack.restock();
         }
-        self.pos = [0; 2];
         self.litter.clear();
-        self.height = 0;
-        self.face = [0, -1];
+        // (from there the ground is in reach, be it a step or not)
+        (self.pos, self.height) = door.map_or(([0; 2], 0), |at| (at, ground::RADIUS));
         self.moving = false;
         self.pending = None;
     }
@@ -719,7 +786,7 @@ mod tests {
     fn every_floor_connects_hero_enemy_key_and_stairs() -> Result<()> {
         let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
         let mut q = Quest::new(0, 0);
-        for place in [Place::Inn, Place::Town, Place::Temple, Place::Store, Place::Palace] {
+        for place in [Place::Inn, Place::Lobby, Place::Town, Place::Temple, Place::Store, Place::Elder, Place::Palace] {
             q.visit(place);
             let field = Field::load(&path, &q)?;
             assert!(!field.sites.is_empty());
@@ -755,6 +822,29 @@ mod tests {
                     assert!(field.sites.iter().all(|s| s.after <= enemies.iter().filter(|&&i| field.sites[i].after < s.after).count()));
                 }
             }
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn villagers_stand_in_the_way_and_doors_lead_back() -> Result<()> {
+        let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut q = Quest::new(0, 0);
+        for place in [Place::Lobby, Place::Store, Place::Temple, Place::Elder] {
+            q.visit(place);
+            let field = Field::load(&path, &q)?;
+            let v = field.villager.context("villager")?;
+            q.pos = field.spawn;
+            for _ in 0..200 {
+                let [x, z] = [0, 1].map(|i| (v.at[i] - q.pos[i]) / 200);
+                q.walk(&field, x, z);
+                assert!(distance(q.pos, v.at) >= BODY * BODY, "{place:?}");
+            }
+            assert!(matches!(field.near(&q), Some((_, Event::Talk | Event::Shop))), "{place:?}");
+            q.visit(Place::Town);
+            let town = Field::load(&path, &q)?;
+            let at = town.settle(q.pos, q.height).with_context(|| format!("{place:?}"))?.0;
+            assert_eq!(town.near(&Quest { pos: at, ..q.clone() }).map(|n| n.1), Some(Event::Travel(place)));
         }
         Ok(())
     }

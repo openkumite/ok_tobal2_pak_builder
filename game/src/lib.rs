@@ -301,7 +301,10 @@ impl Play {
             {
                 self.fight.players[0].grow(q.pack.status.bulk());
                 self.fight.players[0].explore(glam::Vec2::from_array(q.face.map(|v| v as f32)), q.moving, self.tick);
-                self.fight.players[1].preview(self.tick);
+                match q.place.villager() {
+                    Some(v) => self.fight.players[1].explore(glam::Vec2::from_array(v.face.map(|v| v as f32)), false, self.tick),
+                    None => self.fight.players[1].preview(self.tick),
+                }
             }
             return self.persist();
         }

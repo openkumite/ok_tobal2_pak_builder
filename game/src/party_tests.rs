@@ -91,7 +91,7 @@ fn tobal2_four_heroes_collect_fight_and_resume() -> Result<()> {
     let mut p = select(&root, &m, Rule::Quest)?;
     assert_eq!(p.phase, Phase::Field);
     let idle = Default::default();
-    for b in [8, 1, 2, 1] {
+    for b in [8, 1, 1, 2, 1] {
         p.explore(&root, idle, [b, 0, 0, 0])?;
     }
     assert_eq!(p.heroes[1].progress.quest.as_ref().unwrap().place, Place::Dungeon);

@@ -158,10 +158,11 @@ entrance and individual encounter and pickup positions reset once.
 1. Select **Quest → New Game** and choose a starter and costume. Press
    an attack to advance dialogue or Back to skip the opening.
 2. Walk using the directional pad or WASD. Use the first attack (F) to
-   interact with a nearby marker. At the inn entrance, F takes you to town.
+   interact with a nearby marker or villager. You wake up in a room of the inn. Its door leads to the lobby,
+   and the door there to town.
 3. In town, press the second attack (G) to choose a destination. Select
    Practice to enter the first dungeon. The other destinations are the
-   shop, inn and temple. You can also approach a marker and press F.
+   shop, inn, temple and the elder's house. You can also walk to a door with a marker and press F.
 4. Approaching an enemy starts a fight in the room. Look for the hole that
    leads down and step into it, or press F at its green marker. Press Start
    after a battle to resume the expedition. The door behind the entrance of
@@ -240,7 +241,11 @@ The shapes that stop and carry the hero are those of the disc too: beds, houses,
 counters and cut corners push a body away, a step of up to 512 units is climbed,
 and grass, paths and platforms have their height. The same walls hold the
 fighters in an encounter, and there is no ring to fall from.
-Interaction markers stand in for many objects and NPCs. The complete
+The innkeeper, the shopkeeper, the priest and the elder stand where the original puts them, with their own bodies and
+words, and stop the hero. The doors of Tagaro are where its table of doors has them, and the hero comes out of the
+one taken before. The original walks through a door without a key, ours asks for one, and the list of destinations, the bed
+that heals and the marker that lifts curses are ours too. What villagers say after a dungeon is won is
+not used. Markers stand in for the other objects. The complete
 village, the crossroads between the mines, story branches, animated objects and original camera
 still require further work. The Food gem has no effect that we found, and no opponent leaves one. A throw does not fit a hero of another size well. Food and potions cannot be
 thrown. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
