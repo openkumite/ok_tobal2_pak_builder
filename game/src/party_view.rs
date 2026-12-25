@@ -24,7 +24,8 @@ fn panel(m: &Menu) -> String {
         Panel::Rest => return "RESTING".into(),
         Panel::Over => return "GAME OVER".into(),
         Panel::Equip => format!("SLOT {}   {}", n + 1, bag.gems[n].map_or("EMPTY".into(), |i| bag.name(i))),
-        Panel::Bag | Panel::Choose(_) | Panel::Mix(_) => format!("{}/8   {}", n + 1, bag.bag.get(n).map_or("EMPTY".into(), |&i| bag.name(i))),
+        Panel::Bag if n >= 8 => format!("KEY {}/8   {}", n - 7, bag.at(n).map_or("EMPTY".into(), |i| bag.name(i))),
+        Panel::Bag | Panel::Choose(_) | Panel::Mix(_) => format!("{}/8   {}", n + 1, bag.at(n).map_or("EMPTY".into(), |i| bag.name(i))),
     };
     format!("‹  {desc}  ›")
 }

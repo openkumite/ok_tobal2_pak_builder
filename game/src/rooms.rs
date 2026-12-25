@@ -228,7 +228,7 @@ use crate::rules::quest::{
     board::{Board, TALL},
     eye::{self, Eye},
     field::{Event, Place, Plot, Side},
-    items::{Pack, Status, ACROSS, STATS},
+    items::{Pack, Status, ACROSS, BAG, STATS},
     Quest, DUNGEONS,
 };
 const GOLD: [u8; 3] = [255, 200, 35];
@@ -428,7 +428,9 @@ fn sheet(out: &mut Frame, room: &mut Room, body: &mut Body, player: &Fighter, st
         }
         state => {
             let gems = state == Panel::Equip;
-            let item = if gems { bag.gems[a.row] } else { bag.bag.get(a.row).copied() };
+            let item = if gems { bag.gems[a.row] } else { bag.at(a.row) };
+            // (the second page is reached from the lower row, 0x800a4c40)
+            let first = a.row - a.row % BAG;
             plate(out, bag, item.map(|i| bag.note(i)).as_deref().unwrap_or_default());
             // Its places pulse: the chosen one is grey, up to white at the bottom (0x800a49b8, 0x800a59c4).
             let wave = (tick * 8) as u8 ^ if tick % 64 < 32 { 0 } else { 255 };
@@ -441,10 +443,10 @@ fn sheet(out: &mut Frame, room: &mut Room, body: &mut Body, player: &Fighter, st
                 let [left, top, wide, high] = [100, 343, 200, 116];
                 pane(out, [left, top, wide, high], [[0; 3]; 4]);
                 let place = |i: usize| [left + wide / ACROSS * (i % ACROSS) + 25, top + high / 2 * (i / ACROSS) + 29];
-                let [x, y] = place(a.row);
+                let [x, y] = place(a.row - first);
                 blend(out, [x - 20, y - 22, 40, 44], glow);
-                for (i, item) in bag.bag.iter().enumerate() {
-                    if let Some(mesh) = room.things.get_mut(bag.kind(*item)) {
+                for (i, item) in (0..BAG).filter_map(|i| Some((i, bag.at(first + i)?))) {
+                    if let Some(mesh) = room.things.get_mut(bag.kind(item)) {
                         mesh.show(out, stage, place(i), 10240., tick);
                     }
                 }
@@ -454,6 +456,7 @@ fn sheet(out: &mut Frame, room: &mut Room, body: &mut Body, player: &Fighter, st
                 let help = match state {
                     Panel::Choose(_) => "SELECT GEM",
                     Panel::Mix(_) => "MIX WITH",
+                    _ if first > 0 => "KEY ITEM",
                     _ => "HIGH: MIX  LOW: DROP",
                 };
                 out.rect([304, 394, 208, 60], [0, 0, 6]);
