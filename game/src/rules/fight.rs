@@ -69,9 +69,11 @@ impl Pick {
 }
 pub const DEFAULT_MATCH: [Pick; 2] = [Pick::first(0), Pick::first(1)];
 const START: [Vec2; 2] = [Vec2::new(-1024., 0.), Vec2::new(1024., 0.)];
-/// Percent of the damage after so many hits in a row (0x800c9b5c).
 /// The sound of dynamite.
 const BLAST: u16 = 70;
+/// After so many hits in a row a landing can take the last of the health (0x8002ec60).
+const BEATEN: u8 = 16;
+/// Percent of the damage after so many hits in a row (0x800c9b5c).
 const IN_A_ROW: [i32; 9] = [100, 85, 70, 50, 50, 50, 50, 50, 50];
 /// What the ground takes of a push per tick: from one who stands, one who lies, and one who lies near the edge
 /// (0x80034208: 677 / 64 times 0.75, 0.191 and 0.32).
@@ -862,9 +864,12 @@ impl Fighter {
         let (y, over) = (y + v, y + v - arc.height);
         if v <= 0. && over < 0. {
             self.air = None;
-            // (it never knocks out, and there is nothing to hit beside the ring)
+            // (it knocks out only after many hits in a row, and there is nothing to hit beside the ring)
             if self.hp > 0 && !self.beyond(OUT) {
-                self.hp = (self.hp - self.thud).max(1);
+                self.hp = (self.hp - self.thud).max(i32::from(self.taken < BEATEN));
+                if self.hp == 0 {
+                    self.state = State::Down;
+                }
             }
             return arc.lands - 1;
         }
@@ -2104,6 +2109,18 @@ mod roster_tests {
             let top = |v: &[f32]| v.iter().copied().fold(0., f32::max);
             assert!(top(&high) > top(&low), "{id}");
             assert!(high.iter().chain(&low).all(|y| *y > -50.), "{id}: {high:?}");
+            // The ground takes the last of the health only after many hits.
+            for (taken, end) in [(1, (1, State::Hit)), (BEATEN - 1, (1, State::Hit)), (BEATEN, (0, State::Down))] {
+                b.pose = b.library.clips[&b.library.idle].frames[0];
+                b.begin(id, State::Hit);
+                (b.up, b.taken, b.stun, b.hp) = (4., taken, 50, 1);
+                for _ in 0..200 {
+                    if b.frame < arc.lands && b.hp > 0 {
+                        b.advance(Pad::default(), Vec2::ZERO);
+                    }
+                }
+                assert_eq!((b.hp, b.state), end, "{id} after {taken}");
+            }
         }
         Ok(())
     }
