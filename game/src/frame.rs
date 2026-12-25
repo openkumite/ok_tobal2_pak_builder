@@ -203,6 +203,8 @@ pub struct Stage {
     pub lights: Lights,
     pub mesh: Model,
     pub sky: super::backdrop::Backdrop,
+    /// How far below the ring its ground is.
+    pub depth: Option<i32>,
     pub id: usize,
 }
 impl Stage {
@@ -218,7 +220,8 @@ impl Stage {
             mem.tim(t)?;
         }
         let sky = super::backdrop::Backdrop::new(header, blocks[3], &maps)?;
-        Ok(Self { id, lights, mesh: Model::new(g, mem), sky })
+        let depth = header.get(216..220).and_then(|b| Some(-i32::from_le_bytes(b.try_into().ok()?))).filter(|&d| d > 0);
+        Ok(Self { id, depth, lights, mesh: Model::new(g, mem), sky })
     }
     pub fn draw(&mut self, out: &mut Frame, cam: &Camera) {
         self.sky.draw(out, cam.right.to_angle());
@@ -234,7 +237,7 @@ impl Stage {
 }
 /// What stands still behind a menu, kept as the picture of the last size.
 pub(super) struct MenuStage {
-    stage: Stage,
+    pub stage: Stage,
     title: bool,
     kept: (usize, Vec<Pixel>),
 }
@@ -264,7 +267,7 @@ impl MenuStage {
 pub(super) struct MatchScene {
     room: Option<rooms::Room>,
     frame: Frame,
-    stage: Stage,
+    pub stage: Stage,
     hud: Vram,
     fonts: Fonts,
     said: super::hud::Captions,
@@ -520,6 +523,19 @@ mod tests {
         }
         assert!(f.flash.is_some());
         assert_ne!(&scene.render(&f, true)[160 * W..400 * W], &initial[160 * W..400 * W]);
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn stages_have_grounds_of_their_own() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?);
+        for (id, depth) in [(632, 10240), (634, 2355), (643, 1024)] {
+            assert_eq!(Stage::load(&root, id)?.depth, Some(depth), "{id}");
+        }
         Ok(())
     }
 }

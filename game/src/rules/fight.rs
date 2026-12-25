@@ -71,6 +71,11 @@ const FALLS: [[usize; 3]; 3] = [[152, 150, 149], [142, 147, 148], [141, 145, 146
 const RISES: [usize; 2] = [72, 86];
 /// So far apart the computer's fighters still go nearer. (its own: the disc's decisions are not read)
 const REACH: f32 = -160.;
+/// The deepest one falls beside the ring, and how much larger the fight's units are than a stage's.
+const BELOW: f32 = 5120. * STAGE;
+const STAGE: f32 = 4. / 3.;
+/// Of two strikes in one tick, one that does so much more damage wins (0x8004c644).
+const STRONGER: i32 = 5;
 const WALK: [u16; 4] = [8, 9, 11, 12];
 const STRIDE: [u16; 4] = [14, 13, 15, 16];
 
@@ -369,6 +374,8 @@ pub struct Fighter {
     /// How far a contact still pushes it per tick.
     slide: Vec2,
     fall_ticks: u16,
+    /// How deep the ground beside the ring is.
+    below: f32,
     pub low: bool,
     side: f32,
     prev: u8,
@@ -416,6 +423,7 @@ impl Fighter {
             taken: 0,
             slide: Vec2::ZERO,
             fall_ticks: 0,
+            below: BELOW,
             blend: 0,
             source: pose,
             queued: None,
@@ -657,7 +665,7 @@ impl Fighter {
             // gravity moves the entire body down to the lower plane.
             self.fall_ticks = self.fall_ticks.saturating_add(1);
             let t = f32::from(self.fall_ticks);
-            let drop = (t * (218. + 5.25 * t)).min(5000.);
+            let drop = (t * (218. + 5.25 * t)).min(self.below);
             for v in &mut pose.points {
                 v.y -= drop;
             }
@@ -899,6 +907,23 @@ impl Fight {
             quest: None,
         }
     }
+    /// How far below the ring the ground of the stage is.
+    pub fn stage(&mut self, depth: Option<i32>) {
+        let below = depth.map_or(BELOW, |d| (d as f32 * STAGE).min(BELOW));
+        self.players.iter_mut().for_each(|p| p.below = below);
+    }
+    /// Which of two strikes that meet in one tick counts: the stronger one, then the one that began to hit earlier.
+    fn first(&self) -> Option<usize> {
+        let clips = self.players.each_ref().map(|p| &p.library.clips[&p.id]);
+        let [a, b] = clips.map(|c| c.damage);
+        let [x, y] = clips.map(|c| c.frames.iter().position(|p| p.phase == Phase::Active));
+        match () {
+            _ if a > b + STRONGER => Some(0),
+            _ if b > a + STRONGER => Some(1),
+            _ if x == y => None,
+            _ => Some(usize::from(y < x)),
+        }
+    }
     pub fn timed_out(&self) -> bool {
         self.limit != 0 && self.ticks >= self.limit
     }
@@ -1040,6 +1065,11 @@ impl Fight {
             Fighter::part(a, b);
         }
         let mut contacts = [self.players[0].hit(&self.players[1]), self.players[1].hit(&self.players[0])];
+        if contacts.iter().all(Option::is_some)
+            && let Some(i) = self.first()
+        {
+            contacts[1 - i] = None;
+        }
         let mut melee = contacts.map(|h| h.is_some());
         for (i, missile) in self.projectiles.iter_mut().enumerate() {
             let actor = &self.players[i];
@@ -1274,6 +1304,36 @@ mod tests {
         assert!(f.players[1].target(0).y < 0.);
         assert_eq!(f.players[1].hp, HEALTH);
         assert_eq!(f.winner, Some(0));
+        Ok(())
+    }
+    #[test]
+    fn of_two_strikes_the_stronger_or_the_earlier_one_counts() -> Result<()> {
+        let both = [Pad { buttons: 2, ..Default::default() }; 2];
+        for (damage, late, hits) in [(17, false, [1, 1]), (18, false, [0, 1]), (12, true, [1, 0]), (18, true, [0, 1])] {
+            let mut f = battle()?;
+            let clip = std::sync::Arc::get_mut(&mut f.players[1].library).and_then(|l| l.clips.get_mut(&100)).context("shared")?;
+            clip.damage = damage;
+            if late {
+                clip.frames[0].phase = Phase::Startup;
+                // (it was on its way already)
+                f.players[1].advance(both[1], Vec2::ZERO);
+            }
+            f.step(both);
+            assert_eq!(f.hits, hits, "{damage} {late}");
+        }
+        Ok(())
+    }
+    #[test]
+    fn one_falls_as_deep_as_the_stage_is() -> Result<()> {
+        for (depth, below) in [(Some(1536), 2048.), (Some(10240), BELOW), (None, BELOW)] {
+            let mut f = battle()?;
+            f.stage(depth);
+            f.players[1].pos.y = OUT + 1.;
+            for _ in 0..90 {
+                f.step([Pad::default(); 2]);
+            }
+            assert_eq!(f.players[1].target(0).y, 1100. - below);
+        }
         Ok(())
     }
     #[test]

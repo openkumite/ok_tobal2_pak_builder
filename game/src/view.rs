@@ -43,6 +43,10 @@ impl Scene {
         self.game.environment(root, id)?;
         self.game.select(root, f)
     }
+    /// How far below the ring the ground of the stage is.
+    pub fn depth(&self) -> Option<i32> {
+        self.game.stage.depth
+    }
     pub fn field(&mut self, root: &Path, menu: &Menu) -> Result<()> {
         self.game.field(root, menu)
     }

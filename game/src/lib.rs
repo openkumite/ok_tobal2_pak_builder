@@ -87,6 +87,7 @@ impl Play {
         let mut fight = Fight::matchup(root, self.menu.picks)?;
         self.round.start(&mut fight, &self.menu);
         self.scene.select(root, &fight, self.menu.arena)?;
+        fight.stage(self.scene.depth());
         self.scene.field(root, &self.menu)?;
         self.fight = fight;
         self.countdown = if self.menu.training() { 0 } else { 45 };

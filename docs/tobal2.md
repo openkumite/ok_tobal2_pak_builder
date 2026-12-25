@@ -281,7 +281,8 @@ What comes from the disc:
   were a tick ago. The same spheres keep two bodies apart, by weight.
 - Knockback: its force, the friction of one who stands or lies, falls by the side
   and the part that was hit, getting up, and less damage for hits in a row.
-- The ring's edge and the shared [reactions](../game/src/rules/fight.rs) to a hit.
+- Of two strikes that meet in one tick, the stronger counts, then the earlier one.
+- The ring's edge, the depth beside it on each stage, and the shared [reactions](../game/src/rules/fight.rs) to a hit.
   A hit during startup deals one and a half times the damage, rounded down.
 - [Grabs, holds and throws](../game/src/rules/fight/pair.rs), with their paired clips.
 - [Music, voices and effects](../game/src/sound.rs), with the frames they are played on.
@@ -295,9 +296,8 @@ What is our own and may differ from the PS1 game:
 - Which direction picks which throw, and how long a hold lasts. Escapes from a
   throw and attacks inside a hold are missing.
 - Secondary joints: the [rig](../game/src/rules/rig.rs) estimates bend planes.
-- Polygon order (a depth buffer is used), lighting, shadows, attack effects, the
-  depth of the fall beside the ring and the damage trail.
-- Of two strikes that meet in one tick both count.
+- Polygon order (a depth buffer is used), lighting, shadows, attack effects
+  and the damage trail.
 - Quest encounters use the room meshes with provisional camera and bounds.
 
 Packs from before version 1.1 lack the spheres and the sounds. Convert the disc again.
