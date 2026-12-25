@@ -413,6 +413,8 @@ impl Party {
                 // Share world events only. Inventory, health and learned
                 // techniques remain attached to the hero who earned them.
                 peer.share(source);
+                other.adventure.see_doors(&leader.adventure);
+                let peer = other.progress.quest.as_mut().context("Missing hero")?;
                 if told {
                     peer.save();
                 }

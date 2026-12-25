@@ -182,6 +182,7 @@ pub struct Field {
     pub villager: Option<Villager>,
     /// One can jump down from what is high.
     ledges: bool,
+    pub swings: Vec<Swing>,
     /// The flames of the map.
     pub lights: Vec<Light>,
 }
@@ -299,6 +300,7 @@ impl Field {
             cells,
             villager: q.place.villager(),
             ledges: matches!(q.place, Place::Land(_)),
+            swings: Vec::new(),
             lights: Vec::new(),
         };
         if !made {
@@ -307,6 +309,11 @@ impl Field {
                 _ => None,
             });
             field.lights = lights.collect();
+            let swings = events.iter().filter_map(|event| match *event {
+                quest::Event::Swing { at, height, turn } => Some(Swing { at, height, turn, ticks: 0 }),
+                _ => None,
+            });
+            field.swings = swings.collect();
         }
         let beside = |tile| field.beside(tile).with_context(|| format!("No room on {tile:?} of Quest room {room}"));
         let mut sites = Vec::new();
@@ -529,6 +536,7 @@ impl Field {
     /// One tick of what moves by itself, and of the map, which gets the tiles about the hero (0x8006ae78).
     pub fn step(&mut self, hero: Point) {
         self.ground.gates.step();
+        self.swings.iter_mut().for_each(Swing::step);
         let [x, y] = walker::tile(hero);
         for (row, seen) in (0..).zip(&mut self.seen) {
             if (row - y).abs() <= 1 {
@@ -603,6 +611,15 @@ impl Field {
     pub fn open(&self, q: &Quest, index: usize) -> bool {
         q.place != Place::Dungeon || q.defeated & (1 << index) == 0 && self.sites[index].after <= q.beaten()
     }
+    /// Open the door on the way to a point. None where nothing hangs in the way.
+    pub fn swing(&mut self, way: Way) -> Option<usize> {
+        let site = self.sites.iter().find(|s| s.event == Event::Travel(way))?;
+        let near = |s: &Swing| (s.height - site.height).abs() < TILE / 2 && distance(s.middle(), site.at) < i64::from(TILE / 2).pow(2);
+        let i = self.swings.iter().position(near)?;
+        let swing = &mut self.swings[i];
+        swing.ticks = swing.ticks.max(1);
+        Some(i)
+    }
     /// The door that the hero walks into, or the passage he is in.
     pub fn enters(&self, q: &Quest) -> Option<Way> {
         if q.passed || q.drop > 0 || !q.moving && q.pushes == [0; 2] {
@@ -631,6 +648,44 @@ impl Field {
             .filter(|(d, _, _)| *d <= 2250 * 2250)
             .min_by_key(|a| a.0)
             .map(|(_, i, e)| (i, e))
+    }
+}
+/// A door that hangs on its left edge (0x8008e8c4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swing {
+    pub at: Point,
+    pub height: i32,
+    /// How it hangs when it is shut: 4096 to a round, from +x to +z.
+    turn: i32,
+    /// Since the hero opened it, or 0.
+    ticks: u16,
+}
+impl Swing {
+    /// (0x8008e9fc: it waits for the hand, opens, stays, and falls shut)
+    fn open(self) -> i32 {
+        match i32::from(self.ticks) {
+            t @ ..=81 => (24 * (t - 16)).clamp(0, 1024),
+            t => (1024 - 64 * (t - 81)).max(0),
+        }
+    }
+    fn step(&mut self) {
+        if self.ticks > 0 {
+            self.ticks += 1;
+            if self.ticks > 81 && self.open() == 0 {
+                self.ticks = 0;
+            }
+        }
+    }
+    pub fn angle(self) -> i32 {
+        self.turn - self.open()
+    }
+    /// Whether one fits through.
+    pub fn passes(self) -> bool {
+        self.open() >= 700
+    }
+    fn middle(self) -> Point {
+        let (sin, cos) = (self.turn as f32 * std::f32::consts::TAU / 4096.).sin_cos();
+        [self.at[0] - (616. * cos) as i32, self.at[1] - (616. * sin) as i32]
     }
 }
 impl Quest {
@@ -1247,6 +1302,40 @@ mod tests {
         assert!(wrong.is_empty(), "{} places\n{}", places.len(), wrong.join("\n"));
         // Tagaro with its five houses and the rooms of the inn, 22 other maps and the dungeons.
         assert_eq!(places.len(), 7 + 22 + 8, "{places:?}");
+        Ok(())
+    }
+    #[test]
+    fn a_door_opens_and_falls_shut() {
+        let mut door = Swing { at: [0; 2], height: 0, turn: 1024, ticks: 0 };
+        door.step();
+        assert_eq!((door.angle(), door.middle()), (1024, [0, -616]));
+        door.ticks = 1;
+        let angles: Vec<_> = std::iter::repeat_with(|| {
+            door.step();
+            door.angle()
+        })
+        .take(120)
+        .collect();
+        assert_eq!((angles[10], angles[15], angles[70], angles[82], angles[119]), (1024, 1000, 0, 192, 1024));
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn every_swinging_door_is_on_a_way() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        items::load(&root);
+        let mut n = 0;
+        let lands = (0..51).map(Place::Land).filter(|p| p.room().is_some());
+        for place in [Place::Town, Place::Lobby, Place::Temple, Place::Elder].into_iter().chain(lands) {
+            let mut q = Quest::new(0, 1);
+            q.visit(place);
+            let mut field = Field::load(&root, &q)?;
+            let ways: Vec<_> = field.sites.iter().filter_map(|s| s.event.travels()).collect();
+            let mut found: Vec<_> = ways.into_iter().filter_map(|w| field.swing(w)).collect();
+            found.sort_unstable();
+            assert!(found.into_iter().eq(0..field.swings.len()), "{place:?} {:?}", field.swings);
+            n += field.swings.len();
+        }
+        assert_eq!(n, 15);
         Ok(())
     }
 }

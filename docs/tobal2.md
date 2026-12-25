@@ -285,9 +285,9 @@ A quest from before these maps goes on where it was. What the hero must have don
 counts as done.
 
 The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the
-end of those, are drawn as the original makes them. Markers stand in for the other objects. The
-swinging doors, other animated objects and the original camera
-still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
+end of those, are drawn as the original makes them. Markers stand in for the other objects. The houses have their doors, which swing open as the
+original's do while the hero waits, but he has no motion of his own for it and a shut one is no wall. Other animated
+objects and the original camera still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
 throw does not fit a hero of another size well. A gem cannot be thrown: the original puts it on whom
 it hits. Nor do things mix that are thrown at each other. The button that mixes is ours. What
 opponents carry beside what they leave is not used. The route tests exercise the native progression
