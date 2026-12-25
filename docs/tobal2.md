@@ -219,6 +219,10 @@ Saves made before this update count earlier walking and resting time only.
 - Outside of the dungeons, Low (V) in the item list puts a thing on the floor. In the warehouse of Tagaro it
   stays, 32 things at most, and the priest remembers it too. In the village it stays until a saved quest is
   loaded, and elsewhere until the hero leaves. In a party each hero has their own things there.
+- The things of a shop lie on its floor. The hero takes one and talks to the keeper, who names the price of all that is
+  not paid yet; the corner shows it too. Until it is paid it cannot be used or mixed, and the door stays shut. Put back
+  it costs nothing. What the hero puts down there the keeper buys for half its price, and has it for sale then. In
+  Tagaro the keeper explains this, if there is nothing to pay.
 - A shop has new things after the hero was in a dungeon or in another shop.
 - **Rest** spends stamina to regenerate HP, one point every four ticks. Otherwise a point of HP comes back, and a bit
   of stamina goes, every 120 ticks, or every 240 with full HP, in fights too. Without stamina the hero loses HP every
@@ -245,7 +249,7 @@ Saves made before this update count earlier walking and resting time only.
   `X2` for Double, `MUTEKI` (no damage), `HYPER` with the time left, `TETSUJIN` (no guard helps) and `GUARD X2`.
 - Opponents have the life and levels of the disc, and leave what they do on the disc: food, potions, gems, stones or
   Mol, the money. Some wear a gem of their own, which works for them and which they leave too. The heroes of a party share those. It lies where they fell, like what was thrown and missed, until the hero takes it with the Mid button or leaves
-  the floor. What a boss leaves, and all loot of a party, goes into the bag at once. The shop has six things from the disc's list, new ones with every visit, and buys for half the price.
+  the floor. What a boss leaves, and all loot of a party, goes into the bag at once. The three shops have six things from the disc's list each.
 - The difference between the level of an attack and that of the defence scales the damage. A hit earns one point of
   experience for its part of the body, or four when it is the last, if the opponent is not five levels
   weaker. Throws train Grab. Guard learns from stopped blows of better opponents. A level takes ten points more than
@@ -314,8 +318,8 @@ rules. They do not establish matching PS1 outcomes.
 What an item does is said and heard as in the original: the words, the effects 62 to 72 and 159, the
 window that opens for 128 ticks, red if it is about the opponent, and the next message after it. The
 windows have the original's colors, frame and shadow, and texts its shading. The original takes its
-letters from the console's BIOS, which is not on the disc, so those are ours, and so is the list of the
-shop, where the original lays the things on the floor. The bag shows its things in two rows of four, turning
+letters from the console's BIOS, which is not on the disc, so those are ours, and so is
+the help in the bag. The bag shows its things in two rows of four, turning
 (0x800a49b8), and the gems in their slots turn too (0x800a5868).
 
 ### Other unlocks

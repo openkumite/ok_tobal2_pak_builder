@@ -46,6 +46,8 @@ pub fn enemy(slot: usize) -> Option<&'static Enemy> {
 #[serde(transparent)]
 pub struct Item(u32);
 impl Item {
+    /// It belongs to the shop until the hero pays.
+    const UNPAID: u32 = 0x100;
     const UNKNOWN: u32 = 0x200;
     const CURSED: u32 = 0x400;
     /// An opponent had it from the start.
@@ -82,6 +84,13 @@ impl Item {
     }
     pub fn cursed(self) -> bool {
         self.is(Self::CURSED)
+    }
+    pub fn unpaid(self) -> bool {
+        self.is(Self::UNPAID)
+    }
+    /// Whose it is.
+    pub fn owned(self, shop: bool) -> Self {
+        Self(self.0 & !Self::UNPAID | if shop { Self::UNPAID } else { 0 })
     }
     fn row(self) -> Option<&'static Row> {
         rules().item(self.id())
@@ -652,9 +661,9 @@ impl Pack {
             return true;
         }
         if item.id() == Item::STONE
-            && let Some(stones) = self.bag.iter_mut().find(|i| i.id() == Item::STONE)
+            && let Some(stones) = self.bag.iter_mut().find(|i| i.id() == Item::STONE && i.unpaid() == item.unpaid())
         {
-            *stones = Item::with(Item::STONE, stones.plus().saturating_add(item.plus().max(1)).min(TOP as i8));
+            *stones = Item::with(Item::STONE, stones.plus().saturating_add(item.plus().max(1)).min(TOP as i8)).owned(item.unpaid());
             return true;
         }
         if self.bag.len() >= BAG {
@@ -711,6 +720,9 @@ impl Pack {
     }
     /// What becomes of the first one with the second one in it.
     pub fn blend(&self, a: Item, b: Item) -> Option<Item> {
+        if a.unpaid() || b.unpaid() {
+            return None;
+        }
         let is = |item: Item, flag| item.row().is_some_and(|r| r.flags & flag != 0);
         if is(a, Row::GEM) && is(b, Row::GEM) {
             // (stones go with stones only)
@@ -804,23 +816,28 @@ impl Pack {
         let stock = &rules().stock;
         self.shop = (0..SHELF).filter_map(|_| stock.get(self.random(stock.len()))).map(|&id| if id == Item::STONE { Item::with(id, 1) } else { Item::new(id) }).collect();
     }
-    pub fn buy(&mut self, index: usize) {
-        let Some(&item) = self.shop.get(index) else { return self.said.hear(board::REFUSED) };
-        if self.gold < item.price() {
+    pub fn earn(&mut self, sum: u32) {
+        self.gold = (self.gold + sum).min(MONEY);
+    }
+    /// What the hero took in the shop and has not paid (0x80094ce4).
+    pub fn owes(&self) -> u32 {
+        self.bag.iter().chain(self.gems.iter().flatten()).filter(|i| i.unpaid()).map(|i| i.price()).sum()
+    }
+    /// Pay it all.
+    pub fn pay(&mut self) {
+        let sum = self.owes();
+        if self.gold < sum {
             return self.said.both(board::REFUSED, "Not enough Mol");
         }
-        if !self.insert(item) {
-            return self.said.both(board::REFUSED, "Bag is full");
-        }
-        self.gold -= item.price();
-        self.shop.remove(index);
-        self.said.both(board::DONE, format!("Got {}", self.title(item)));
+        self.gold -= sum;
+        self.bag.iter_mut().chain(self.gems.iter_mut().flatten()).for_each(|i| *i = i.owned(false));
+        self.said.hear(board::DONE);
     }
-    pub fn sell(&mut self, index: usize) {
-        let Some(&item) = self.bag.get(index) else { return self.said.hear(board::REFUSED) };
-        self.bag.remove(index);
-        self.gold = (self.gold + item.worth()).min(MONEY);
-        self.said.both(board::DONE, format!("Got {} Mol", item.worth()));
+    /// What is not paid stays in the shop.
+    pub(super) fn give_back(&mut self) {
+        self.bag.retain(|i| !i.unpaid());
+        self.gems.iter_mut().for_each(|g| *g = g.filter(|i| !i.unpaid()));
+        self.measure();
     }
     pub fn remove(&mut self, slot: usize) {
         let Some(Some(item)) = self.gems.get(slot).copied() else { return self.said.hear(board::REFUSED) };
@@ -1046,6 +1063,9 @@ impl Pack {
             self.measure();
             *hp = (*hp).min(self.max_hp);
             return self.said.hear(if gem.cursed() { board::CURSED } else { board::WORN });
+        }
+        if item.unpaid() {
+            return self.said.say("Can I help you?");
         }
         let Some(row) = item.row().filter(|_| slot.is_none()) else { return self.said.hear(board::REFUSED) };
         let amount = i32::from(row.amount);
@@ -1337,11 +1357,6 @@ mod tests {
         p.gold = 1000;
         p.restock();
         assert_eq!(p.shop.len(), SHELF);
-        let first = p.shop[0];
-        p.buy(0);
-        assert_eq!((p.gold, p.shop.len(), p.bag[0]), (1000 - first.price(), SHELF - 1, first));
-        p.sell(0);
-        assert_eq!(p.gold, 1000 - first.price() / 2);
         // A potion has a color until the hero drinks it.
         p.bag = vec![Item::new(11), Item::new(29), Item::new(11), Item::new(52), Item::new(72)];
         assert!(!p.name(Item::new(11)).contains("Heal"));

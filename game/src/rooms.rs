@@ -228,7 +228,7 @@ use crate::rules::quest::{
     board::{Board, TALL},
     eye::{self, Eye},
     field::{Event, Place, Plot, Side},
-    items::{Pack, Status, ACROSS, SHELF, STATS},
+    items::{Pack, Status, ACROSS, STATS},
     Quest, DUNGEONS,
 };
 const GOLD: [u8; 3] = [255, 200, 35];
@@ -381,6 +381,12 @@ impl MatchScene {
         }
         match a.panel {
             Panel::Walk => {
+                let owes = bag.owes();
+                if owes > 0 {
+                    // (0x80058d60)
+                    let sum = format!("{owes} Mol");
+                    text(out, 494 - 17 * sum.len(), 384, &sum, GOLD);
+                }
                 if a.board.shown().is_some() {
                 } else if let Some((_, item)) = q.at_feet() {
                     bar(out, &format!("TAKE {}", bag.name(item)));
@@ -396,23 +402,7 @@ impl MatchScene {
                 figure(out, &mut bodies[0], player, &self.stage.lights);
                 room.worn(out, bag, &self.stage.lights, tick);
             }
-            Panel::Shop => list(out, &["BUY", "SELL", "TALK"], a.row, 149),
-            Panel::Ask(_) => {
-                dialogue(out, a.lines.first().map(String::as_str), 30);
-                list(out, &["Yes", "No"], a.row, 105);
-            }
-            Panel::Buy => {
-                window(out, 40, 106, 430, 277);
-                for i in 0..SHELF {
-                    let label = bag.shop.get(i).map_or("--".into(), |v| format!("{:<15}{}", bag.name(*v), v.price()));
-                    row(out, 53, 150 + 27 * i, &label, a.row == i);
-                }
-                text(out, 61, 119, "BUY", BLUE);
-                text(out, 300, 119, &format!("{} Mol", bag.gold), GOLD);
-                if let Some(item) = bag.shop.get(a.row) {
-                    bar(out, &bag.note(*item));
-                }
-            }
+            Panel::Ask(_) | Panel::Deal(_) => ask(out, a.lines.first().map_or("", String::as_str), a.row),
             state => {
                 let gems = state == Panel::Equip;
                 let item = if gems { bag.gems[a.row] } else { bag.bag.get(a.row).copied() };
@@ -439,7 +429,6 @@ impl MatchScene {
                 room.worn(out, bag, &self.stage.lights, tick);
                 if !gems {
                     let help = match state {
-                        Panel::Sell => "SELL",
                         Panel::Choose(_) => "SELECT GEM",
                         Panel::Mix(_) => "MIX WITH",
                         _ if q.place == Place::Dungeon => "HIGH: MIX  LOW: THROW",
@@ -449,8 +438,7 @@ impl MatchScene {
                     small(out, 312, 401, help, BLUE);
                 }
                 if let Some(item) = item {
-                    let price = if state == Panel::Sell { format!(" {} Mol", item.worth()) } else { String::new() };
-                    let name = bag.name(item) + &price;
+                    let name = bag.name(item);
                     window(out, 306, 424, 196.max(9 * name.len() + 12), 24);
                     small(out, 313, 429, &name, WHITE);
                 }
@@ -652,8 +640,16 @@ fn row(out: &mut Frame, x: usize, y: usize, s: &str, on: bool) {
     }
     text(out, x + 27, y, s, if on { Ink::CHOSEN } else { WHITE.into() });
 }
-fn list(out: &mut Frame, items: &[&str], active: usize, y: usize) {
-    list_with_width(out, items, active, y, 270);
+/// A question and its answers in the middle of the screen (0x800a6a0c, 0x800a32c4).
+fn ask(out: &mut Frame, question: &str, chosen: usize) {
+    let lines: Vec<_> = question.lines().chain(["Yes", "No"]).collect();
+    let longest = lines.iter().map(|l| l.len()).max().unwrap_or(0);
+    let (w, h) = (longest * 17 + 19, (lines.len() - 1) * 24 + 36);
+    let (x, y) = ((W - w) / 2, (H - h) / 2);
+    window(out, x, y, w, h);
+    for (i, line) in lines.iter().enumerate() {
+        text(out, x + 10, y + 10 + 24 * i, line, if i + 2 == lines.len() + chosen { Ink::CHOSEN } else { WHITE.into() });
+    }
 }
 fn list_with_width(out: &mut Frame, items: &[&str], active: usize, y: usize, width: usize) {
     window(out, 25, y, width, items.len() * 27 + 16);

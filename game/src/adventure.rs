@@ -24,15 +24,25 @@ pub enum Panel {
     Mix(usize),
     Equip,
     Choose(usize),
-    Shop,
-    Buy,
-    Sell,
+    /// What the keeper of a shop asks.
+    Deal(Deal),
     Rest,
     /// Through this door?
     Ask(Way),
     /// The hero starved, or the poison won.
     Over,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deal {
+    /// For what the hero laid down.
+    Sell,
+    /// For what the hero carries.
+    Buy,
+    /// How does one shop?
+    Learn,
+}
+/// What the keeper in Tagaro says about it.
+const LESSON: std::ops::Range<usize> = 8..15;
 /// Ticks the end of a quest is shown.
 pub const GAME_OVER: u16 = 320;
 #[derive(Default)]
@@ -43,6 +53,8 @@ pub struct Adventure {
     pub panel: Panel,
     pub row: usize,
     pub board: Board,
+    /// The keeper has told how one shops.
+    taught: bool,
     /// How long the end of the quest is still shown.
     pub timer: u16,
     pub anchor: [i32; 2],
@@ -108,12 +120,28 @@ impl Adventure {
             }
         }
         if self.lines.is_empty() {
+            if world::trades(q.place) {
+                return self.bargain(q, None);
+            }
             if !world::remembers(q.place) {
                 return;
             }
             self.lines.push("Want to save?".into());
         }
         self.panel(Panel::Talk);
+    }
+    /// After the greeting the keeper of a shop asks about a deal, and about the next one after an answer (0x800957a4).
+    fn bargain(&mut self, q: &Quest, last: Option<Deal>) {
+        let (offer, owes) = (q.offer(), q.pack.owes());
+        let (deal, line) = match last {
+            None if offer > 0 => (Deal::Sell, format!("I'll buy that\nfor {offer} Mol.\nWhat do you say?")),
+            None | Some(Deal::Sell) if owes > 0 => (Deal::Buy, format!("That item will cost\nyou {owes} Mol.\nHow about it?")),
+            // (0x80095adc: only in Tagaro)
+            None if q.place == Place::Store => (Deal::Learn, "Want to learn\nhow to shop?".into()),
+            _ => return self.panel(Panel::Walk),
+        };
+        (self.lines, self.line) = (vec![line], 0);
+        self.panel(Panel::Deal(deal));
     }
 }
 impl Menu {
@@ -128,6 +156,8 @@ impl Menu {
             return Action::None;
         }
         a.opening = None;
+        // (saves from when the shop had a list)
+        q.lay_out();
         let old = a.field.take();
         let Ok(mut field) = Field::load(&a.root, q) else {
             a.available = false;
@@ -348,24 +378,22 @@ impl Menu {
                 Bag | Equip => a.panel(Status),
                 Choose(_) => a.panel(Equip),
                 Mix(_) => a.panel(Bag),
-                Buy | Sell => a.panel(Shop),
                 _ => a.panel(Walk),
             }
             return Action::None;
         }
         if !confirm {
             let n = match a.panel {
-                Bag | Sell | Choose(_) | Mix(_) => items::BAG,
-                Buy => items::SHELF,
+                Bag | Choose(_) | Mix(_) => items::BAG,
                 Equip => 5,
-                Shop | Status => 3,
-                Ask(_) => 2,
+                Status => 3,
+                Ask(_) | Deal(_) => 2,
                 _ => return Action::None,
             };
             let (col, wide) = (a.row % items::ACROSS, matches!(key, Key::Left | Key::Right));
             a.row = match a.panel {
                 // (two rows of the bag, which end at the sides)
-                Bag | Sell | Choose(_) | Mix(_) => match (wide, prev) {
+                Bag | Choose(_) | Mix(_) => match (wide, prev) {
                     (true, true) => a.row - usize::from(col > 0),
                     (true, false) => a.row + usize::from(col + 1 < items::ACROSS),
                     (false, true) => col,
@@ -386,8 +414,10 @@ impl Menu {
                 } else if let Some((index, event)) = a.field.as_ref().and_then(|f| f.near(q)) {
                     match event {
                         Event::Travel(way) => return self.through(way),
-                        Event::Talk => a.talk(q),
-                        Event::Shop => a.panel(Shop),
+                        Event::Talk | Event::Shop => {
+                            a.taught = false;
+                            a.talk(q);
+                        }
                         Event::Purify => {
                             q.pack.bless();
                             a.note("BLESSED");
@@ -419,6 +449,9 @@ impl Menu {
                         return self.explore();
                     }
                     a.panel(Walk);
+                    if world::trades(q.place) && !a.taught {
+                        a.bargain(q, None);
+                    }
                     if world::remembers(q.place) {
                         q.save();
                         q.told = true;
@@ -466,10 +499,21 @@ impl Menu {
                     return self.explore();
                 }
             }
-            Shop if row == 2 => a.talk(q),
-            Shop => a.panel(if row == 0 { Buy } else { Sell }),
-            Buy => q.pack.buy(row),
-            Sell => q.pack.sell(row),
+            Deal(deal) => {
+                match deal {
+                    _ if row != 0 => {}
+                    self::Deal::Sell => q.sell(),
+                    self::Deal::Buy => q.pack.pay(),
+                    self::Deal::Learn => {
+                        a.taught = true;
+                        a.lines = LESSON.filter_map(|i| ok_tobal2_converter::quest::message(&a.dialogue, 14, i)).flat_map(|m| pages(&m)).collect();
+                        a.line = 0;
+                        a.panel(Talk);
+                        return Action::None;
+                    }
+                }
+                a.bargain(q, Some(deal));
+            }
         }
         Action::None
     }
@@ -512,10 +556,55 @@ mod tests {
         assert_eq!(m.progress.quest.as_ref().unwrap().place, Place::Inn);
         m.progress.quest.as_mut().unwrap().visit(Place::Store);
         m.explore();
-        let pack = &mut m.progress.quest.as_mut().unwrap().pack;
-        pack.gold = 200;
-        pack.shop = vec![Item::new(42), Item::new(33)];
-        for key in [Key::Button(0), Key::Button(0), Key::Down, Key::Button(0), Key::Back, Key::Back, Key::Start, Key::Up, Key::Button(0), Key::Button(0), Key::Button(0)] {
+        // Six things lie in the shop. The hero takes one, which is not paid.
+        let q = m.progress.quest.as_mut().unwrap();
+        assert!(q.litter.len() == 6 && q.litter.iter().all(|l| l.0.unpaid()));
+        (q.pack.gold, q.pack.bag) = (200, vec![Item::new(42)]);
+        q.litter = vec![(Item::new(33).owned(true), [8704, 5632]), (Item::new(1).owned(true), [8704, 7168])];
+        let clerk = q.pos;
+        q.pos = [8704, 5000];
+        m.input(0, Key::Button(0));
+        let quest = |m: &Menu| m.progress.quest.clone().unwrap();
+        assert_eq!((quest(&m).pack.owes(), quest(&m).litter.len()), (160, 1));
+        let Some(Event::Travel(out)) = m.adventure.field.as_ref().unwrap().sites.iter().map(|s| s.event).find(|e| matches!(e, Event::Travel(_))) else { unreachable!() };
+        m.through(out);
+        assert_eq!((quest(&m).place, m.adventure.panel), (Place::Store, Panel::Walk));
+        // The meat of the hero is for sale.
+        let q = m.progress.quest.as_mut().unwrap();
+        q.pos = clerk;
+        assert!(q.put_down(0));
+        let worth = Item::new(42).worth();
+        assert_eq!((q.offer(), q.pack.bag.len()), (worth, 1));
+        let ask = |m: &mut Menu| {
+            // (what lies at the feet comes first)
+            m.progress.quest.as_mut().unwrap().litter.iter_mut().filter(|l| !l.0.unpaid()).for_each(|l| l.1 = [12000, 7000]);
+            for _ in 0..20 {
+                m.input(0, Key::Button(0));
+                if let Panel::Deal(deal) = m.adventure.panel {
+                    return deal;
+                }
+            }
+            unreachable!()
+        };
+        assert_eq!(ask(&mut m), Deal::Sell);
+        m.input(0, Key::Button(0));
+        assert_eq!((m.adventure.panel, quest(&m).pack.gold, quest(&m).offer()), (Panel::Deal(Deal::Buy), 200 + worth, 0));
+        m.input(0, Key::Down);
+        m.input(0, Key::Button(0));
+        assert_eq!((m.adventure.panel, quest(&m).pack.owes()), (Panel::Walk, 160));
+        assert_eq!(ask(&mut m), Deal::Buy);
+        m.input(0, Key::Button(0));
+        assert_eq!((m.adventure.panel, quest(&m).pack.owes(), quest(&m).pack.gold), (Panel::Walk, 0, 40 + worth));
+        // Without a deal the keeper tells how it goes.
+        assert_eq!(ask(&mut m), Deal::Learn);
+        m.input(0, Key::Button(0));
+        for _ in 0..20 {
+            assert!(matches!(m.adventure.panel, Panel::Talk | Panel::Walk));
+            if m.adventure.panel == Panel::Talk {
+                m.input(0, Key::Button(0));
+            }
+        }
+        for key in [Key::Start, Key::Up, Key::Button(0), Key::Button(0), Key::Button(0)] {
             m.input(0, key);
         }
         assert_eq!(m.adventure.panel, Panel::Equip);
@@ -539,7 +628,7 @@ mod tests {
         assert_eq!(m.screen, Screen::Explore);
         let q = m.progress.quest.as_ref().unwrap();
         assert_eq!(q.pack.gems[0], Some(Item::new(33)));
-        assert_eq!((q.pack.gold, q.pack.shop.len()), (40, 1));
+        assert_eq!((q.pack.gold, q.litter.len()), (40 + worth, 2));
         assert!(q.alternate);
         assert_eq!(q.hero, 1);
         // The door of the shop swings open before the hero goes through.
@@ -592,7 +681,7 @@ mod tests {
         }
         assert_eq!(m.screen, Screen::Title);
         let q = m.progress.quest.as_ref().unwrap();
-        assert_eq!((q.place, q.pack.gold), (Place::Temple, 40));
+        assert_eq!((q.place, q.pack.gold), (Place::Temple, 40 + worth));
         assert!(q.hp > 1);
         Ok(())
     }
