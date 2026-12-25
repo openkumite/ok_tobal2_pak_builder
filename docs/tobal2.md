@@ -129,8 +129,8 @@ including the initial press. Some attacks accept a follow-up during the move.
 A spell is made of the caster's own health: 20 points, and one more each tick
 while an attack button is held. It never takes the last point, and one who has
 only that casts nothing. Each point does three of damage before the usual
-modifiers. The light in the hand hits too, and is lost when its caster is
-struck. The PS1 has the spell on mid with the analog stick pressed in, so only
+modifiers. The light in the hand hits too, but not that of Hom,
+and is lost when its caster is struck. The PS1 has the spell on mid with the analog stick pressed in, so only
 analog controllers can do it there; the chord is ours.
 
 | Fighter | Spell |
@@ -146,7 +146,9 @@ Creatures have the same, a bolt (Silver Wizard) and a breath (Wyvern). The compu
 never casts the spells of the table: the pads that the disc has for it lack the button. The
 breath is 32 lights that come out one after the other and slow down, and only the oldest
 one hits. Balls
-have a tail of 32 such lights, and one that bursts a ring of 16. The beam, the wave, the leaping ball, the
+have a tail of 32 such lights, and one that bursts a ring of 16. The beam is a band of yellow
+light that gets wider and narrower, with a glow that flickers where it begins. It hits at
+its two ends in turn, and stays after that. The wave, the leaping ball, the
 flat one and the bolt have fewer lights than the PS1's.
 
 On desktop you can also open a current full gallery export or a match pack
