@@ -4,8 +4,8 @@ use super::{
     raster::{self, Frame, Page},
     session::Round,
 };
-use crate::ending::View;
-use crate::opening::Word;
+use crate::ending::{Asks, View};
+use crate::opening::{Cue, Word};
 use crate::rules::fight::missile::Projectile;
 use crate::rules::{
     burst::{Burst, Kind, Spark, Width},
@@ -165,8 +165,15 @@ impl Captions {
         write(out, mem, fonts, Size::Big, (At::Center, 256, 360), &who, CAPTION);
     }
     /// The only words over what comes after a set.
-    pub fn after(&self, out: &mut Frame, mem: &Vram, fonts: &Fonts, f: &Fight, view: View) {
-        match view {
+    pub fn after(&self, out: &mut Frame, mem: &Vram, fonts: &Fonts, f: &Fight, cue: Cue) {
+        match cue.view {
+            _ if let Some(asks) = cue.asks => match asks {
+                Asks::Continue(left) => {
+                    write(out, mem, fonts, Size::Big, (At::Center, 256, 330), "CONTINUE ?", CAPTION);
+                    write(out, mem, fonts, Size::Big, (At::Center, 256, 385), &Asks::count(left).to_string(), CAPTION);
+                }
+                Asks::Over(_) => write(out, mem, fonts, Size::Big, (At::Center, 256, 216), "GAME OVER", CAPTION),
+            },
             View::Fight => {}
             View::Replay if self.blinks => write(out, mem, fonts, Size::Big, (At::Center, 256, 380), "REPLAY", CAPTION),
             View::Replay => {}

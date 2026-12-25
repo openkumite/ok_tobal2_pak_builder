@@ -403,7 +403,8 @@ the time of all its fights; losing a match takes the time of that match back.
 from another side, on one of seven paths of record 922. After the last set the winner is alone in the middle of the
 ring in one of four poses, with a finer mesh and a voice where there are any, and the camera comes near on one of nine
 paths. Up, right, down or left, held as this begins, chooses the pose. In a tournament the player who has lost is seen
-instead. Start goes on.
+instead, and has 15 seconds to go on: Start with the same fighter, Select with another one, against the same opponent. The
+other buttons make the time run faster. After it the game is over.
 
 The [panorama reader](../game/src/backdrop.rs) places the sky
 tiles separately from the arena mesh. They turn with the camera by the disc's
@@ -452,7 +453,9 @@ What comes from the disc:
   A hit during startup deals one and a half times the damage, rounded down.
 - [Grabs, holds and throws](../game/src/rules/fight/pair.rs), with their paired clips.
 - Attacks and grabs at an opponent beside or behind the fighter, and how a clip turns the body.
-- [Music, voices and effects](../game/src/sound.rs), with the frames they are played on.
+- [Music, voices and effects](../game/src/sound.rs), with the frames they are played on. The title, character
+  selection, the winner, the loser, CONTINUE and GAME OVER have the short pieces that the console plays from notes, without
+  its echo.
 - [Sparks](../game/src/rules/burst.rs) of a hit, the glow of a guard and the dust of a fall. Only the directions they
   fly in are drawn by lot here as there, and so differ.
 - The three lights of each arena, and shadows: a coarse mesh of the fighter, black and flattened straight down.
@@ -470,7 +473,7 @@ What is our own and may differ from the PS1 game:
 - Polygon order (a depth buffer is used).
 - The effects of single moves (four clips have one), and where the sparks of a spell go by chance.
 - The place of the camera behind the character selection.
-- The winner's lips do not move, there is no music for that scene, and the longer dance some fighters have is left out.
+- The winner's lips do not move, and the longer dance some fighters have is left out.
 - The camera and the walk of a party in Quest.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.
