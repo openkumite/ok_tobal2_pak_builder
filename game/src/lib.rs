@@ -159,7 +159,7 @@ impl Play {
         let after = state(&self.menu);
         let changed = before != after || party != self.party.is_some();
         let noise = match key {
-            _ if !party && before.0 == Screen::Explore => self.in_quest(key, panel),
+            _ if !party && (before.0 == Screen::Explore || panel.0 != self.menu.adventure.panel || panel.0 != Panel::Walk) => self.in_quest(key, panel),
             _ if party || silent => None,
             Key::Up | Key::Down | Key::Left | Key::Right => changed.then_some(sound::CURSOR),
             Key::Back | Key::Button(3) => changed.then_some(sound::CANCEL),
@@ -175,7 +175,8 @@ impl Play {
     /// What a key in the menus of a Quest sounds like. What it did to an item has a sound of its own.
     fn in_quest(&self, key: Key, (panel, row): (Panel, usize)) -> Option<u16> {
         let a = &self.menu.adventure;
-        if self.menu.progress.quest.as_ref().is_some_and(|q| !q.pack.said.noises.is_empty()) {
+        let packs = self.menu.progress.quest.iter().map(|q| &q.pack).chain(&self.fight.quest);
+        if packs.into_iter().any(|p| !p.said.noises.is_empty()) {
             return None;
         }
         match key {
@@ -221,6 +222,8 @@ impl Play {
             self.menu.seed = self.tick;
             // Both players steer 1P outside versus.
             self.menu.input(if direction && !self.menu.versus() { 0 } else { side }, key)
+        } else if side == 0 && !self.paused && self.countdown == 0 && session::Round::key(&mut self.fight, &mut self.menu, key) {
+            return Ok(true);
         } else {
             match key {
                 Key::Back => {

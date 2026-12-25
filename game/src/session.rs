@@ -1,11 +1,12 @@
 //! Rules which apply around a fight. Replay stores both players' actual
 //! inputs, including neutral and held frames.
-use super::menu::{Menu, Mode};
+use super::menu::{adventure::Panel, Menu, Mode};
 use crate::rules::fight::{mind::Foe, missile};
 use crate::rules::{
     fight::Fight,
-    quest::{items, Replay, CLOCK},
+    quest::{board, items, Replay, CLOCK},
 };
+use kumite_sdk::Key;
 use ok_pak_common::input::Pad;
 
 fn encode(p: Pad) -> u8 {
@@ -79,7 +80,42 @@ impl Round {
             hero.free = Some(m.adventure.eye.yaw);
         }
     }
+    /// A key for the bag, which opens in a fight too, while that goes on (0x800a3ff0). False if it is for something else.
+    pub fn key(f: &mut Fight, m: &mut Menu, key: Key) -> bool {
+        let closed = m.adventure.panel == Panel::Walk;
+        if m.mode != Mode::Quest || f.ended != 0 || f.quest.is_none() || (closed && key != Key::Back) {
+            return false;
+        }
+        if closed {
+            m.adventure.panel(Panel::Status);
+            return true;
+        }
+        // (what is put down lies where the hero is now)
+        leave(f, m);
+        let Some(q) = &mut m.progress.quest else { return false };
+        if let Some(stats) = &f.quest {
+            q.pack.after(stats);
+        }
+        q.hp = f.players[0].hp.max(0) as u16;
+        m.field_key(key);
+        let (panel, Some(q)) = (m.adventure.panel, &mut m.progress.quest) else { return true };
+        if panel == Panel::Rest {
+            m.adventure.panel(Panel::Status);
+            q.pack.said.hear(board::REFUSED);
+        }
+        f.players[0].hp = q.hp.into();
+        let pack = q.pack.clone();
+        q.pack.said = Default::default();
+        f.quest = Some(pack);
+        true
+    }
     pub fn step(&mut self, f: &mut Fight, m: &mut Menu, mut input: [Pad; 2]) {
+        if f.quest.is_some() && m.adventure.panel != Panel::Walk {
+            input[0] = Pad::default();
+            if f.ended != 0 {
+                m.adventure.panel(Panel::Walk);
+            }
+        }
         if f.ended != 0 {
             // (the last blow throws no one through a wall)
             let hero = &f.players[0];
@@ -467,7 +503,26 @@ mod match_tests {
         }
         assert_eq!((f.winner, f.ended > 200), (Some(1), true));
         std::mem::swap(&mut m.progress, &mut beaten);
+        // The bag opens in the fight, which goes on. What is worn there works at once.
         let q = m.progress.quest.as_mut().context("Quest")?;
+        let bag = std::mem::replace(&mut q.pack.bag, vec![items::Item::with(31, 4), items::Item::new(59)]);
+        let mut f = Fight::matchup(&root, m.picks)?;
+        let mut r = Round::default();
+        r.start(&mut f, &m);
+        let life = f.quest.as_ref().context("pack")?.max_hp;
+        assert!(!Round::key(&mut f, &mut m, Key::Button(0)) && Round::key(&mut f, &mut m, Key::Back));
+        for key in [Key::Up, Key::Button(0), Key::Button(0), Key::Button(0), Key::Back, Key::Button(0), Key::Button(0)] {
+            assert!(Round::key(&mut f, &mut m, key), "{key:?}");
+            let ticks = f.ticks;
+            r.step(&mut f, &mut m, [Pad { buttons: 1, ..Pad::default() }, Pad::default()]);
+            assert_eq!(f.ticks, ticks + 1);
+        }
+        let pack = f.quest.as_ref().context("pack")?;
+        assert!(pack.max_hp > life && pack.gems[0].is_some());
+        assert_eq!((pack.held, m.adventure.panel), (Some(items::Item::new(59)), Panel::Walk));
+        let q = m.progress.quest.as_mut().context("Quest")?;
+        assert_eq!((q.pack.held.take(), q.pack.bag.len(), m.screen), (Some(items::Item::new(59)), 0, Screen::Battle));
+        (q.pack.bag, q.pack.gems) = (bag, [None; 5]);
         assert!(q.stones() > 0);
         // (the opponent may guard or step aside)
         q.pack.held = Some(items::Item::with(items::Item::STONE, 21));
