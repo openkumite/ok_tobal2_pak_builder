@@ -58,8 +58,8 @@ fn tobal2_play_both_four_player_modes_on_disc() -> Result<()> {
         let mut p = select(&root, &m, rule)?;
         assert_eq!(p.phase, Phase::Battle);
         for _ in 0..5401 {
-            let g = p.battle.as_ref().context("match")?;
-            let pads = std::array::from_fn(|i| g.cpu(i, 2));
+            let g = p.battle.as_mut().context("match")?;
+            let pads = std::array::from_fn(|i| g.cpu(i, crate::rules::fight::mind::Foe::usual(2)));
             p.step(&root, &m, pads, 0)?;
             if p.phase == Phase::Result {
                 break;

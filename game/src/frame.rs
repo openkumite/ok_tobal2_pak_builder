@@ -516,7 +516,8 @@ mod tests {
         assert_ne!(&scene.render(&f, false)[216 * W..256 * W], &initial[216 * W..256 * W]);
         assert_eq!(scene.render(&f, true), initial);
         for _ in 0..240 {
-            f.step([f.cpu(0), f.cpu(1)]);
+            let pads = [0, 1].map(|i| f.cpu(i, crate::rules::fight::mind::Foe::usual(1)));
+            f.step(pads);
             if f.flash.is_some() {
                 break;
             }

@@ -1,6 +1,7 @@
 //! Rules which apply around a fight. Replay stores both players' actual
 //! inputs, including neutral and held frames.
 use super::menu::{Menu, Mode};
+use crate::rules::fight::mind::Foe;
 use crate::rules::{
     fight::Fight,
     quest::{Replay, CLOCK},
@@ -68,9 +69,9 @@ impl Round {
         }
         let difficulty = m.progress.difficulty;
         match m.mode {
-            Mode::Tournament => input[1] = f.cpu_level(1, difficulty),
+            Mode::Tournament => input[1] = f.cpu(1, Foe { level: difficulty, rung: Some(m.round) }),
             Mode::Quest => {
-                input[1] = f.cpu_level(1, difficulty);
+                input[1] = f.cpu(1, Foe { level: difficulty, rung: None });
                 if let Some(q) = &mut m.progress.quest {
                     q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
                 }
@@ -94,7 +95,7 @@ impl Round {
                 input[1] = match m.dummy {
                     0 => Pad::default(),
                     1 => Pad { buttons: 8, ..Pad::default() },
-                    2 => f.cpu_level(1, difficulty),
+                    2 => f.cpu(1, Foe::usual(difficulty)),
                     _ => input[1],
                 };
                 self.input = input[0];
@@ -253,7 +254,7 @@ mod match_tests {
         let mut f = Fight::matchup(&root, m.picks)?;
         r.start(&mut f, &m);
         for _ in 0..5000 {
-            let input = [f.cpu(0), f.cpu(1)];
+            let input = [0, 1].map(|i| f.cpu(i, Foe::usual(1)));
             r.step(&mut f, &mut m, input);
             if f.ended > 0 {
                 break;
