@@ -350,6 +350,8 @@ What comes from the disc:
   were a tick ago. The same spheres keep two bodies apart, by weight.
 - Knockdowns: many strikes throw one off its feet who is still alive, each with its own fall,
   force and distance. So does a spell. The rest make one flinch.
+- Falls: a body in the air goes up and down by its weight and the blow, its clip waits for the ground, and landing costs
+  a little health but never the last. A hit in the air has a reaction, height and distance of its own.
 - Knockback: its force, the friction of one who stands or lies, falls by the side
   and the part that was hit, getting up, and less damage for hits in a row.
 - Of two strikes that meet in one tick, the stronger counts, then the earlier one.
