@@ -103,6 +103,7 @@ impl Sound {
             let Ok(t) = Tables::read(&self.tables) else { return };
             let id = match h.noise {
                 Noise::Effect(id) => Some(id),
+                Noise::Dust => None,
                 Noise::Step => {
                     self.left_foot ^= true;
                     Some(t.step(arena, build)[foot])

@@ -21,6 +21,7 @@ fn exported_banks(root: &std::path::Path) -> anyhow::Result<Vec<u64>> {
     Ok(ids)
 }
 pub mod body;
+pub mod burst;
 mod commands;
 pub mod fight;
 pub mod quest;

@@ -1,10 +1,14 @@
 use super::paint::{Painter, Rect, BLACK, WHITE};
 use super::{
     menu::{Menu, Mode, DUMMIES},
-    raster::{Frame, Page},
+    raster::{self, Frame, Page},
     session::Round,
 };
-use crate::rules::fight::{Fight, State, HEALTH};
+use crate::rules::{
+    burst::{Burst, Kind, Width},
+    fight::{Fight, State, HEALTH},
+};
+use glam::Vec3;
 use kumite_sdk::Align;
 use ok_tobal2_converter::{
     font::{Fonts, Size},
@@ -163,19 +167,21 @@ pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fig
     said.draw(out, mem, fonts, f, ready);
 }
 
-// The attack atlas stores a 16x16 spark. The disc draws multiple additive
-// copies around contact. Use a stable spread so captures and replays agree.
-pub fn impact(out: &mut Frame, mem: &Vram, x: i32, y: i32, blocked: bool, life: u8) {
-    let age = 10 - life.min(10);
-    for i in 0..32 {
-        let angle = i as f32 * 2.39996;
-        let r = (2. + f32::from(age) * 6.) * (0.35 + ((i * 17) % 11) as f32 * 0.065);
-        let size = if i % 5 == 0 { 16 } else { 8 };
-        let cx = x + (angle.cos() * r) as i32 - size / 2;
-        let cy = y + (angle.sin() * r) as i32 - size / 2;
-        let intensity = life.saturating_mul(12);
-        let color = if blocked { [intensity / 2, intensity, intensity] } else { [intensity; 3] };
-        out.spark(mem, [cx, cy], size, color);
+/// Sparks and dust, added to the picture. `unit` is how many units before the camera one of the world is.
+pub fn bursts(out: &mut Frame, mem: &Vram, bursts: &[Burst], unit: f32, project: impl Fn(Vec3) -> Vec3) {
+    for burst in bursts {
+        let look = if burst.kind == Kind::Hit { raster::SPARK } else { raster::GLOW };
+        for spark in burst.sparks() {
+            let at = project(spark.at);
+            if at.z <= 1. {
+                continue;
+            }
+            let size = match spark.width {
+                Width::Pixels(size) => size,
+                Width::World(width) => (width * unit * 512. / at.z) as i32,
+            };
+            out.spark(mem, look, [at.x as i32 - size / 2, at.y as i32 - size / 2], size, [spark.light; 3], at.z);
+        }
     }
 }
 

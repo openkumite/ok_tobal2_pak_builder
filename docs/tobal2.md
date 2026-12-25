@@ -293,6 +293,9 @@ What comes from the disc:
   A hit during startup deals one and a half times the damage, rounded down.
 - [Grabs, holds and throws](../game/src/rules/fight/pair.rs), with their paired clips.
 - [Music, voices and effects](../game/src/sound.rs), with the frames they are played on.
+- [Sparks](../game/src/rules/burst.rs) of a hit, the glow of a guard and the dust of a fall. Only the directions they
+  fly in are drawn by lot here as there, and so differ.
+- The three lights of each arena, and shadows: a coarse mesh of the fighter, black and flattened straight down.
 - [How the computer fights](../game/src/rules/fight/mind.rs): its plans, its odds for each opponent and level, and
   the lists of pads it presses.
 
@@ -304,9 +307,8 @@ What is our own and may differ from the PS1 game:
 - In training the computer is as strong as the sixth opponent of a tournament.
 - Which throw comes out of which pull, and how long one who is struck out of a
   hold staggers.
-- Secondary joints: the [rig](../game/src/rules/rig.rs) estimates bend planes.
-- Polygon order (a depth buffer is used), lighting, shadows, attack effects
-  and the damage trail.
+- Polygon order (a depth buffer is used) and the damage trail.
+- The effects of single moves (four clips have one) and of spells.
 - Quest encounters use the room meshes with provisional camera and bounds.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.

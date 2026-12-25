@@ -27,6 +27,9 @@ pub struct Frame {
     shades: Shades,
 }
 /// Nothing is drawn there yet. (Four times the same byte is the fastest to fill in.)
+/// The palette and place of a spark, and those of the glow of a guard and of dust.
+pub const SPARK: [usize; 3] = [302, 0, 16];
+pub const GLOW: [usize; 3] = [294, 80, 0];
 const FAR: i32 = 0x7f7f_7f7f;
 const ONE: i32 = 1 << 16;
 /// Added to the depth of what is behind all else. Half of the numbers are for each.
@@ -292,12 +295,16 @@ impl Frame {
 }
 
 impl Frame {
-    pub fn spark(&mut self, mem: &Vram, [dx, dy]: [i32; 2], size: i32, tint: [u8; 3]) {
-        let Some(([columns, rows], mut to)) = self.clip([dx, dy], [size; 2]) else { return };
-        let width = self.width();
+    /// A square of 16 texels, stretched and added to the picture where nothing is nearer than `depth`.
+    pub fn spark(&mut self, mem: &Vram, [clut, u, v]: [usize; 3], at: [i32; 2], size: i32, tint: [u8; 3], depth: f32) {
+        let Some(([columns, rows], mut to)) = self.clip(at, [size; 2]) else { return };
+        let (width, depth) = (self.width(), (depth * DEEP * ONE as f32) as i32);
         for y in rows {
-            for (dst, x) in self.pixels[to..].iter_mut().zip(columns.clone()) {
-                let word = mem.texel(29, 302 * 64 + 55, (x * 16 / size) as u8, (y * 16 / size + 16) as u8);
+            for ((dst, &z), x) in self.pixels[to..].iter_mut().zip(&self.z[to..]).zip(columns.clone()) {
+                if depth > z {
+                    continue;
+                }
+                let word = mem.texel(29, (clut * 64 + 55) as u16, u as u8 + (x * 16 / size) as u8, v as u8 + (y * 16 / size) as u8);
                 if word != 0 {
                     let light = shade(word, tint, 0);
                     for j in 0..3 {

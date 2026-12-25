@@ -120,12 +120,9 @@ impl MatchScene {
         }
         for spell in f.projectiles.iter().flatten() {
             let pt = project(spell.pos);
-            out.spark(&self.hud, [pt.x as i32 - 20, pt.y as i32 - 20], 40, if spell.stone { [210, 80, 255] } else { [95, 160, 255] });
+            out.spark(&self.hud, raster::SPARK, [pt.x as i32 - 20, pt.y as i32 - 20], 40, if spell.stone { [210, 80, 255] } else { [95, 160, 255] }, pt.z);
         }
-        if let Some((pt, block, life)) = f.flash {
-            let v = project(pt);
-            hud::impact(out, &self.hud, v.x as i32, v.y as i32, block, life);
-        }
+        hud::bursts(out, &self.hud, &f.bursts, 1., project);
         hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
         &out.pixels
     }
@@ -493,12 +490,9 @@ impl MatchScene {
         }
         for p in g.missiles.iter().flatten() {
             let pt = project(p.pos);
-            out.spark(&self.hud, [pt.x as i32 - 20, pt.y as i32 - 20], 40, if p.stone { [210, 80, 255] } else { [95, 160, 255] });
+            out.spark(&self.hud, raster::SPARK, [pt.x as i32 - 20, pt.y as i32 - 20], 40, if p.stone { [210, 80, 255] } else { [95, 160, 255] }, pt.z);
         }
-        if let Some((pt, block, life)) = g.flash {
-            let v = project(pt);
-            hud::impact(out, &self.hud, v.x as i32, v.y as i32, block, life);
-        }
+        hud::bursts(out, &self.hud, &g.bursts, if heroes.is_empty() { ACTOR } else { 1. }, project);
         Ok(&out.pixels)
     }
 }

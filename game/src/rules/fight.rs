@@ -5,6 +5,7 @@ use super::rig::{self, Bearing, Extra, PART, SLOTS};
 use super::{
     action::{Moves, Phase},
     body::{self, Shape, Volumes},
+    burst::{self, Burst},
     commands::{Directional, History},
     links::{FollowUp, Links},
     motion::MAX_CHANNELS,
@@ -513,7 +514,16 @@ pub struct Fighter {
     library: std::sync::Arc<Library>,
     mind: Mind,
 }
+impl Blow {
+    fn burst(&self, at: Vec3, seed: u32) -> Burst {
+        Burst::new(if self.guarded { burst::Kind::Guard } else { burst::Kind::Hit }, at, seed)
+    }
+}
 impl Fighter {
+    /// The dust it raised in this tick.
+    fn dust(&self, seed: u32) -> Option<Burst> {
+        self.heard.iter().any(|h| h.noise == Noise::Dust).then(|| Burst::new(burst::Kind::Dust, self.target(0), seed))
+    }
     fn new(lib: Library, shape: Shape, i: usize, pick: Pick) -> Self {
         let mut pose = lib.clips[&lib.idle].frames[0];
         pose.center();
@@ -977,7 +987,7 @@ pub struct Fight {
 
     pub ended: u16,
     pub winner: Option<usize>,
-    pub flash: Option<(Vec3, bool, u8)>,
+    pub bursts: Vec<Burst>,
     pub ring_out: bool,
     pub hits: [u16; 2],
     pub damage: [i32; 2],
@@ -1066,7 +1076,7 @@ impl Fight {
             pair: None,
             ended: 0,
             winner: None,
-            flash: None,
+            bursts: vec![],
             ring_out: false,
             hits: [0, 0],
             damage: [0, 0],
@@ -1138,9 +1148,8 @@ impl Fight {
         true
     }
     pub fn step(&mut self, pads: [Pad; 2]) {
-        if let Some((p, b, life)) = self.flash {
-            self.flash = (life > 1).then(|| (p, b, life - 1));
-        }
+        Burst::go_on(&mut self.bursts);
+        self.bursts.extend(self.players.iter().filter_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
             self.ended = self.ended.saturating_add(1);
             let pos = self.players.each_ref().map(|p| p.pos);
@@ -1222,7 +1231,7 @@ impl Fight {
             if let Some(stats) = self.quest.as_mut() {
                 b.damage = Self::quest_damage(stats, &self.players[0], i == 0, b.guarded, self.capture_hp.is_some(), point, b.damage);
             }
-            self.flash = Some((point, b.guarded, 10));
+            self.bursts.push(b.burst(point, self.ticks));
             let damage = self.players[1 - i].take(&b);
             if !b.guarded {
                 self.damage[i] = damage;
