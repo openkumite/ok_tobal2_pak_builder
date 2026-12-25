@@ -91,9 +91,9 @@ fn tobal2_four_heroes_collect_fight_and_resume() -> Result<()> {
     let mut p = select(&root, &m, Rule::Quest)?;
     assert_eq!(p.phase, Phase::Field);
     let idle = Default::default();
-    for b in [8, 1, 1, 2, 1] {
-        p.explore(&root, idle, [b, 0, 0, 0])?;
-    }
+    let mut heroes: Vec<_> = p.heroes.iter().map(|m| m.progress.clone()).collect();
+    heroes.iter_mut().filter_map(|h| h.quest.as_mut()).for_each(|q| q.visit(Place::Dungeon));
+    p.resume(&root, heroes)?;
     assert_eq!(p.heroes[1].progress.quest.as_ref().unwrap().place, Place::Dungeon);
     let sites = p.heroes[0].adventure.field.as_ref().unwrap().sites.clone();
     let monster = sites.iter().find(|s| matches!(s.event, Event::Encounter(_))).context("encounter")?;

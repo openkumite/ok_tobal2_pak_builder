@@ -178,22 +178,26 @@ entrance and individual encounter and pickup positions reset once.
 
 1. Select **Quest → New Game** and choose a starter and costume. Press
    an attack to advance dialogue or Back to skip the opening.
-2. Walk using the directional pad or WASD. Use the first attack (F) to
-   interact with a nearby marker or villager. You wake up in a room of the inn. Its door leads to the lobby,
-   and the door there to town.
-3. In town, press the second attack (G) to choose a destination. Select
-   Practice to enter the first dungeon. The other destinations are the
-   shop, inn, temple and the elder's house. You can also walk into a door, or press F near its marker.
-4. Approaching an enemy starts a fight in the room. Look for the hole that
-   leads down and step into it, or press F at its green marker. Press Start
-   after a battle to resume the expedition. The door behind the entrance of
-   a dungeon leads back to town. There is none on the floors below.
-5. Some opponents leave purple stones. For a capture, throw one while
+2. Walk using the directional pad or WASD. Use the first attack (F) to interact with a nearby marker
+   or villager. You wake up in a room of the inn. Its door leads to the lobby, and the door there to
+   town.
+3. Walk into a door or passage to go through it, or press F near its marker. Tagaro has the shop,
+   the inn, the temple, the elder's house, a warehouse, a gate in the west and one in the east, and
+   Practice, the first dungeon.
+4. Approaching an enemy starts a fight in the room. Look for the hole that leads down and step into
+   it, or press F at its green marker. Press Start after a battle to resume the expedition. As in
+   the original, there is no way back up: the way out is behind the last opponent, who leaves a
+   rock. Take it, and the door opens.
+5. The story opens the other dungeons one after the other. Show the rock to the archaeologist in the
+   west, who lets you into the ruins and then has the seal that the watchman in the east wants to
+   see. Behind the mountains are the crossroads, the hidden village, the shrine and the mines. Five
+   rocks open the castle, and after it the last cave opens in Tagaro, which takes all levels away.
+6. Some opponents leave purple stones. For a capture, throw one while
    standing still with Guard and Low together (B and V). It catches a monster that has a quarter of
    its life or less, even through its guard, and does nothing to others.
    Every throw costs a stone. In the Options
    monster list, F marks a fought opponent and C marks one you can play.
-6. The priest in the temple saves the quest once you have heard what he says. A hero who loses a fight, starves or
+7. The priest in the temple, or in the chapel over the mines, saves the quest once you have heard what he says. A hero who loses a fight, starves or
    dies of poison sees GAME OVER and the title screen, and **Continue** goes on from the last save, or from
    the beginning. Unlocked opponents stay. Leaving the game costs nothing: Continue goes on where you were.
 
@@ -264,16 +268,25 @@ The shapes that stop and carry the hero are those of the disc too: beds, houses,
 counters and cut corners push a body away, a step of up to 512 units is climbed,
 and grass, paths and platforms have their height. The same walls hold the
 fighters in an encounter, and there is no ring to fall from.
-The innkeeper, the shopkeeper, the priest and the elder stand where the original puts them, with their own bodies and
-words, and stop the hero. The doors of Tagaro are where its table of doors has them, and the hero comes out of the
-one taken before. One walks through a door as in the original, but how near is
-our estimate, and one who still holds the direction does not go back at once. The list of destinations, the bed
-that heals and the marker that lifts curses are ours too. They know when Practice and
-the Castle are won, and the quest keeps how far they have talked. The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the end of
-those, are drawn as the original makes them. Markers stand in for the other objects. The complete
-village, the crossroads between the mines, story branches, animated objects and original camera
-still require further work. The Food gem has no effect that we found, and no opponent leaves one. A throw does not fit a hero of another size well. A gem cannot be
-thrown: the original puts it on whom it hits. Nor do things mix that are thrown at each other. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
+All who live between the dungeons stand where the original puts them, with their own
+bodies and words, and stop the hero. What they say follows the story, and the quest keeps how far
+they have talked. All doors and passages are where the disc has them, lead to where its tables say,
+and are shut, ask or open by the original's rules. A test walks through each of them, from every
+door, and checks that the hero is never caught. The hero can jump down from what is high outside of
+the dungeons, and steep rocks push him away on the way. How near a door is walked through is our
+estimate, and one who still holds the direction does not go back at once. The names of the maps, the
+bed that heals and the marker that lifts curses are ours too.
+
+A quest from before these maps goes on where it was. What the hero must have done to come so far
+counts as done.
+
+The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the
+end of those, are drawn as the original makes them. Markers stand in for the other objects. The
+swinging doors, other animated objects, the warehouse that keeps things, and the original camera
+still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
+throw does not fit a hero of another size well. A gem cannot be thrown: the original puts it on whom
+it hits. Nor do things mix that are thrown at each other. The button that mixes is ours. What
+opponents carry beside what they leave is not used. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
 ### Other unlocks

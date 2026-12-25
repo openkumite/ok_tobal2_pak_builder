@@ -11,10 +11,13 @@ pub mod items;
 pub mod light;
 mod maze;
 pub mod walker;
+pub mod world;
 use field::{Place, Point};
 use items::{Item, Pack};
 pub use ok_tobal2_converter::replay::BATTLE_ARENAS as STAGES;
-use ok_tobal2_converter::rules::Enemy;
+use ok_tobal2_converter::{quest::TILE, rules::Enemy};
+use world::Story;
+use world::Way;
 
 pub const fn monster(number: usize) -> usize {
     QUEST_START - 1 + number
@@ -100,6 +103,7 @@ impl Progress {
         }
         if let Some(q) = &mut self.quest {
             q.pack.sanitize();
+            q.begin();
             if !q.terrain {
                 q.defeated = 0;
                 q.cell = 0;
@@ -121,6 +125,7 @@ impl Progress {
             }
             if let Some(saved) = &mut q.saved {
                 saved.pack.sanitize();
+                saved.begin();
                 saved.saved = None;
             } else {
                 // (saved before the priest did it)
@@ -224,8 +229,7 @@ impl Progress {
         if q.levels() {
             q.experience = q.experience.saturating_add(1);
             q.found = q.pack.loot(slot, q.dungeon);
-            // (a floor with a boss is over with it, and nothing can lie there)
-            if let Some(at) = at.filter(|_| !q.boss()) {
+            if let Some(at) = at {
                 q.litter.extend(q.found.take().map(|item| (item, at)));
             }
             q.found = q.found.filter(|&item| q.pack.insert(item));
@@ -253,17 +257,19 @@ impl Progress {
             }
             _ => {}
         }
-        q.pack.keys |= 1 << q.dungeon;
-        q.visit(Place::Town);
-        q.dungeon += 1;
-        q.floor = 0;
-        q.phase = 0;
-        q.reset();
-        if q.dungeon == 7 {
-            q.experience = 0;
-            (q.pack.levels, q.pack.xp) = ([1; 8], [0; 8]);
+        match q.dungeon {
+            // (the hero wakes up in Tagaro, 0x8009de34)
+            6 => q.travel(Way { place: Place::Town, dungeon: 0, floor: 0, at: [14 * TILE, 11 * TILE], height: 0 }),
+            7 => {
+                q.pack.keys |= 1 << 7;
+                q.reset();
+                q.dungeon = DUNGEONS.len();
+            }
+            _ => {
+                q.defeated |= 1 << q.cell;
+                q.leave_rock();
+            }
         }
-        q.hp = q.pack.max_hp;
     }
 }
 
@@ -327,6 +333,8 @@ pub struct Quest {
     /// How far the innkeeper, the shopkeeper, the priest and the elder have talked.
     #[serde(default)]
     met: [u8; 4],
+    #[serde(default)]
+    pub story: Story,
     /// The priest was asked right now.
     #[serde(skip)]
     pub told: bool,
@@ -363,8 +371,10 @@ impl Quest {
             litter: Vec::new(),
             saved: None,
             met: [0; 4],
+            story: Story::default(),
             told: false,
         };
+        new.begin();
         new.save();
         new
     }
@@ -372,12 +382,13 @@ impl Quest {
     /// (0x8009594c, 0x80095adc, 0x80095c14, 0x800959ec).
     pub fn say(&mut self) -> (usize, Vec<usize>) {
         // (the Practice dungeon and the demon in the Castle)
-        let (proven, peace) = (self.dungeon > 0, self.dungeon > 6);
+        let (proven, peace) = (self.won(0), self.won(6));
         let (who, group) = match self.place {
             Place::Lobby => (0, 16),
             Place::Store => (1, 14),
             Place::Temple => (2, 19),
             Place::Elder => (3, 45),
+            Place::Land(room) => return self.say_abroad(room),
             _ => return (53, Vec::new()),
         };
         let met = &mut self.met[who];
@@ -425,6 +436,7 @@ impl Quest {
             && self.dungeon <= DEPTH.len()
             && (self.finished() || (self.floor <= DEPTH[self.dungeon] && self.phase < self.boss_count()))
             && self.cell < 64
+            && (self.place == Place::Dungeon || self.place.room().is_some())
             && (1..=self.pack.max_hp).contains(&self.hp)
     }
     pub fn finished(&self) -> bool {
@@ -471,6 +483,14 @@ impl Quest {
         // (each hero of a party meets a mirror of their own)
         self.pending.map(|slot| if self.boss() { self.boss_slot() } else { slot })
     }
+    /// Where the quest is, for the menu.
+    pub fn whereabouts(&self) -> &'static str {
+        match self.place {
+            _ if self.finished() => "CLEARED",
+            Place::Dungeon => DUNGEONS[self.dungeon],
+            place => place.name(),
+        }
+    }
     /// Levels, items and gems count, except in the short dungeon between the mines.
     pub fn levels(&self) -> bool {
         self.dungeon != 4
@@ -482,7 +502,7 @@ impl Quest {
 }
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{world::Gate, *};
     use anyhow::{Context, Result};
     #[test]
     fn tournament_does_not_unlock_quest_bosses() {
@@ -519,28 +539,138 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn complete_each_dungeon_and_resume_between_floors() -> Result<()> {
+    fn the_story_opens_one_dungeon_after_the_other() -> Result<()> {
         let mut p = Progress { quest: Some(Quest::new(3, 2026)), ..Progress::default() };
-        for _ in 0..4000 {
+        let way = |place, dungeon| Way { place, dungeon, floor: 0, at: [0; 2], height: 0 };
+        let land = |room| way(Place::Land(room), 0);
+        let shut = |q: &mut Quest, from, to| {
+            q.place = from;
+            assert!(matches!(q.gate(&to), Gate::Shut(_)), "{from:?} to {to:?}");
+        };
+        let open = |q: &mut Quest, from, to: Way| {
+            q.place = from;
+            assert!(!matches!(q.gate(&to), Gate::Shut(_)), "{from:?} to {to:?}");
+            q.travel(to);
+        };
+        let take = |q: &mut Quest| {
+            for (item, _) in std::mem::take(&mut q.litter) {
+                assert!(q.pack.insert(item));
+            }
+        };
+        // Down to the last opponent of a dungeon, beaten, and out with what it leaves.
+        let beat = |p: &mut Progress, out: Way| -> Result<()> {
+            for _ in 0..4000 {
+                let q = p.quest.as_mut().context("Quest")?;
+                if let Some(enemy) = q.enemy() {
+                    let (last, phase) = (q.boss(), q.phase);
+                    p.victory(enemy, 100, None);
+                    // (some change their shape)
+                    let q = p.quest.as_ref().context("Quest")?;
+                    if last && q.phase == phase || q.finished() {
+                        break;
+                    }
+                } else if q.boss() || q.beaten() == 0 {
+                    q.pending = Some(monster(36));
+                } else {
+                    q.descend([0; 2]);
+                }
+                let bytes = serde_json::to_vec(&p)?;
+                *p = serde_json::from_slice(&bytes)?;
+                p.sanitize();
+            }
             let q = p.quest.as_mut().context("Quest")?;
-            if q.finished() {
-                break;
+            if let (Place::Dungeon, Some(_)) = (q.place, world::rock(q.dungeon)) {
+                assert_eq!(q.gate(&out), Gate::Shut(world::Words::None));
+                take(q);
+                let gate = q.gate(&out);
+                assert!(matches!(gate, Gate::Ask(_)), "{gate:?} {} {}", q.dungeon, q.pack.relics);
+                q.travel(out);
             }
-            if let Some(enemy) = q.enemy() {
-                p.victory(enemy, 100, None);
-            } else if q.place != Place::Dungeon {
-                q.visit(Place::Dungeon);
-            } else if q.boss() || q.beaten() == 0 {
-                q.pending = Some(monster(36));
-            } else {
-                q.descend([0; 2]);
-            }
-            let bytes = serde_json::to_vec(&p)?;
-            p = serde_json::from_slice(&bytes)?;
-            p.sanitize();
-        }
+            Ok(())
+        };
+        let (town, dungeon) = (way(Place::Town, 0), |d| way(Place::Dungeon, d));
+        let [house, watch, shrine, pass, cross, mines, decks, west, east] = [45, 31, 32, 25, 47, 24, 20, 7, 29].map(Place::Land);
+        let q = p.quest.as_mut().context("Quest")?;
+        shut(q, west, dungeon(1));
+        shut(q, east, land(1));
+        shut(q, Place::Town, dungeon(7));
+        open(q, Place::Town, dungeon(0));
+        beat(&mut p, town)?;
+        let q = p.quest.as_mut().context("Quest")?;
+        shut(q, Place::Town, dungeon(0));
+        shut(q, west, dungeon(1));
+        q.place = house;
+        q.say();
+        open(q, west, dungeon(1));
+        beat(&mut p, land(7))?;
+        let q = p.quest.as_mut().context("Quest")?;
+        shut(q, west, dungeon(1));
+        shut(q, east, land(1));
+        q.place = house;
+        q.say();
+        // (nobody goes without the seal)
+        shut(q, house, land(7));
+        take(q);
+        open(q, house, land(7));
+        shut(q, east, land(1));
+        q.place = watch;
+        q.say();
+        open(q, east, land(1));
+        shut(q, pass, land(24));
+        open(q, Place::Land(39), dungeon(2));
+        beat(&mut p, land(39))?;
+        let q = p.quest.as_mut().context("Quest")?;
+        q.place = shrine;
+        q.say();
+        shut(q, shrine, land(34));
+        take(q);
+        open(q, shrine, land(34));
+        shut(q, cross, land(9));
+        open(q, pass, land(24));
+        open(q, mines, dungeon(3));
+        beat(&mut p, land(20))?;
+        let q = p.quest.as_mut().context("Quest")?;
+        shut(q, decks, dungeon(5));
+        open(q, decks, Way { floor: 1, ..dungeon(4) });
+        take(q);
+        open(q, decks, dungeon(5));
+        beat(&mut p, land(24))?;
+        let q = p.quest.as_mut().context("Quest")?;
+        shut(q, mines, dungeon(3));
+        open(q, cross, land(9));
+        open(q, Place::Land(9), dungeon(6));
+        beat(&mut p, town)?;
+        let q = p.quest.as_mut().context("Quest")?;
+        assert_eq!(q.place, Place::Town);
+        shut(q, Place::Land(9), dungeon(6));
+        q.pack.levels = [9; 8];
+        open(q, Place::Town, dungeon(7));
+        assert_eq!(q.pack.levels, [1; 8]);
+        beat(&mut p, town)?;
         assert!(p.quest.context("Quest")?.finished());
         assert!(p.controlled.is_superset(&[13, 14, monster(1), monster(10)].into_iter().collect()));
+        Ok(())
+    }
+    #[test]
+    fn an_older_quest_finds_its_doors_open() -> Result<()> {
+        for next in 0..=8 {
+            let mut q = Quest::new(0, 1);
+            (q.dungeon, q.story, q.pack.keys, q.pack.relics) = (next, Story::default(), 0, 0);
+            let mut p = Progress { quest: Some(q), ..Progress::default() };
+            p.sanitize();
+            let q = p.quest.as_mut().context("Quest")?;
+            assert!((0..8).all(|d| q.won(d) == (d < next)));
+            let from = [Place::Town, Place::Land(7), Place::Land(39), Place::Land(24), Place::Land(20), Place::Land(20), Place::Land(9), Place::Town];
+            if let Some(&place) = from.get(next) {
+                // (the archaeologist wants to see the first rock)
+                q.place = Place::Land(45);
+                q.say();
+                q.place = place;
+                let way = Way { place: Place::Dungeon, dungeon: next, floor: 0, at: [0; 2], height: 0 };
+                let gate = q.gate(&way);
+                assert!(!matches!(gate, Gate::Shut(_)), "{next} {gate:?}");
+            }
+        }
         Ok(())
     }
 }
@@ -610,8 +740,8 @@ fn a_lost_quest_goes_on_from_the_last_save() -> serde_json::Result<()> {
 #[test]
 fn villagers_know_what_the_hero_has_done() {
     let mut q = Quest::new(0, 1);
-    let mut say = |place, dungeon| {
-        (q.place, q.dungeon) = (place, dungeon);
+    let mut say = |place, dungeon: u8| {
+        (q.place, q.pack.keys) = (place, ((1u16 << dungeon) - 1) as u8);
         q.say()
     };
     assert_eq!(say(Place::Lobby, 0), (16, vec![0, 1, 2, 3]));

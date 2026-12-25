@@ -1,6 +1,6 @@
 use super::*;
 use crate::paint::{Color, Painter, Rect, WHITE};
-use crate::rules::{fight::HEALTH, quest::DUNGEONS};
+use crate::rules::fight::HEALTH;
 use kumite_sdk::Align;
 const COLORS: [Color; 5] = [[255, 201, 63, 255], [111, 206, 255, 255], [172, 246, 111, 255], [255, 147, 210, 255], WHITE];
 const GOLD: Color = COLORS[0];
@@ -19,7 +19,7 @@ fn panel(m: &Menu) -> String {
     let desc = match a.panel {
         Panel::Walk => return a.field.as_ref().and_then(|f| f.near(q)).map_or(q.place.name().to_owned(), |(_, e)| e.label().to_owned()),
         Panel::Talk => return a.lines.get(a.line).cloned().unwrap_or_default(),
-        Panel::Travel => [DUNGEONS[q.dungeon], "SHOP", "INN", "TEMPLE", "ELDER"][n].to_owned(),
+        Panel::Ask(_) => format!("{} {}", a.lines.first().map_or(String::new(), |l| l.replace('\n', " ")), ["YES", "NO"][n]),
         Panel::Shop => ["BUY", "SELL", "TALK"][n].to_owned(),
         Panel::Status => ["BAG", "REST", "EQUIPMENT"][n].to_owned(),
         Panel::Rest => return "RESTING".into(),

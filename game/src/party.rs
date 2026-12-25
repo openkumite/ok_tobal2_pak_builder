@@ -405,7 +405,6 @@ impl Party {
             let q = m.progress.quest.as_mut().context("Missing hero")?;
             let told = std::mem::take(&mut q.told);
             let transition = (q.place, q.floor, q.dungeon, q.seed, q.pending) != before;
-            let defeated = q.defeated;
             let (a, b) = self.heroes.split_at_mut(i);
             let (leader, rest) = b.split_first_mut().context("Missing seat")?;
             let source = leader.progress.quest.as_ref().context("Missing hero")?;
@@ -413,20 +412,12 @@ impl Party {
                 let peer = other.progress.quest.as_mut().context("Missing hero")?;
                 // Share world events only. Inventory, health and learned
                 // techniques remain attached to the hero who earned them.
-                peer.defeated = defeated;
+                peer.share(source);
                 if told {
                     peer.save();
                 }
                 if transition {
-                    peer.visit(source.place);
-                    peer.floor = source.floor;
-                    peer.dungeon = source.dungeon;
-                    peer.seed = source.seed;
-                    peer.phase = source.phase;
-                    (peer.entry, peer.drop) = (source.entry, source.drop);
-                    peer.cell = source.cell;
-                    peer.pending = source.pending;
-                    peer.pack.keys |= source.pack.keys;
+                    peer.follow(source);
                     other.explore();
                 }
             }
