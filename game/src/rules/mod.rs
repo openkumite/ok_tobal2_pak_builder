@@ -3,6 +3,7 @@
 pub mod action;
 pub mod links;
 pub mod motion;
+pub mod noise;
 pub mod placement;
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ fn exported_banks(root: &std::path::Path) -> anyhow::Result<Vec<u64>> {
     ids.sort_unstable();
     Ok(ids)
 }
+pub mod body;
 mod commands;
 pub mod fight;
 pub mod quest;

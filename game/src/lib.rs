@@ -10,12 +10,14 @@ mod party;
 pub mod raster;
 pub mod rules;
 mod session;
+mod sound;
 mod view;
-use crate::rules::fight::{catalog, Fight};
+use crate::rules::fight::{self, catalog, Fight};
 use anyhow::{Context, Result};
 use kumite_sdk::{button, Game, Input, Key};
 use menu::{Action, Menu, Mode, Screen};
 use ok_pak_common::input::Pad;
+use sound::Sound;
 use std::path::Path;
 use view::Scene;
 
@@ -31,24 +33,6 @@ pub(crate) fn pad(bits: u16) -> Pad {
     Pad { up: on(button::UP), down: on(button::DOWN), left: on(button::LEFT), right: on(button::RIGHT), buttons: (bits & 15) as u8, start: on(button::START) }
 }
 
-// Temporary impact cues until the original sound bank events are mapped.
-// The mixer accepts interleaved stereo at 48 kHz on all hosts.
-fn impact(block: bool) -> Vec<f32> {
-    let mut phase = 0.0;
-    let mut noise = 234515_u32;
-    (0..7680)
-        .flat_map(|i| {
-            let t = i as f32 / 48000.;
-            let pitch = if block { 530. } else { 83. };
-            phase += std::f32::consts::TAU * (pitch + 191. * (-51. * t).exp()) / 48000.;
-            noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
-            let transient = (noise as i32 as f32 / i32::MAX as f32) * (-56. * t).exp();
-            let tone = phase.sin() * (-36. * t).exp();
-            [0.26 * transient + 0.22 * tone; 2]
-        })
-        .collect()
-}
-
 struct Play {
     scene: Scene,
     fight: Fight,
@@ -59,8 +43,11 @@ struct Play {
     tick: u32,
     paused: bool,
     countdown: u8,
-    impacts: [Vec<f32>; 2],
-    stereo: [[Vec<f32>; 2]; 2],
+    sound: sound::Sound,
+    /// A match was loaded in this tick.
+    loaded: bool,
+    /// Ticks the picture before has been going dark.
+    fade: Option<u8>,
 }
 impl Play {
     fn new() -> Result<Self> {
@@ -73,18 +60,21 @@ impl Play {
         menu.progress = kumite_sdk::saved(PROGRESS).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         // (the save is the player's file, edited or broken any way)
         menu.progress.sanitize();
-        let impacts = [impact(false), impact(true)];
-        let stereo = std::array::from_fn(|side| {
-            std::array::from_fn(|i| {
-                let mut samples = impacts[i].clone();
-                for pair in samples.as_chunks_mut::<2>().0 {
-                    pair[1 - side] *= 0.58;
-                }
-                samples
-            })
-        });
         let fight = Fight::load(root)?;
-        Ok(Self { scene: Scene::new(root, &fight)?, fight, party: None, server: wanted.server, menu, round: session::Round::default(), tick: 0, paused: false, countdown: 0, impacts, stereo })
+        Ok(Self {
+            scene: Scene::new(root, &fight)?,
+            fight,
+            party: None,
+            server: wanted.server,
+            menu,
+            round: session::Round::default(),
+            tick: 0,
+            paused: false,
+            countdown: 0,
+            sound: Sound::load(root)?,
+            loaded: false,
+            fade: None,
+        })
     }
     fn persist(&mut self) -> Result<()> {
         if std::mem::take(&mut self.menu.dirty) {
@@ -97,10 +87,69 @@ impl Play {
         let mut fight = Fight::matchup(root, self.menu.picks)?;
         self.round.start(&mut fight, &self.menu);
         self.scene.select(root, &fight, self.menu.arena)?;
+        fight.stage(self.scene.depth());
         self.scene.field(root, &self.menu)?;
         self.fight = fight;
         self.countdown = if self.menu.training() { 0 } else { 45 };
+        self.loaded = true;
         Ok(())
+    }
+    /// What is loaded for a screen. The pages of the menu are one.
+    fn place(&self) -> (bool, Screen) {
+        let screen = match self.menu.screen {
+            s @ (Screen::Select | Screen::Battle | Screen::Explore | Screen::Champion) => s,
+            _ => Screen::Title,
+        };
+        (self.party.is_some(), screen)
+    }
+    /// The song of what is on the screen.
+    fn song(&self) -> usize {
+        if let Some(party) = &self.party {
+            return match party.drawing() {
+                (Some(group), _, arena, false, _) => self.sound.arena_song(arena, group.players.iter().map(|p| p.pick.slot)),
+                (_, _, _, true, _) => sound::QUEST_SONG,
+                _ => sound::MENU_SONG,
+            };
+        }
+        match self.menu.screen {
+            Screen::Battle if self.menu.mode != Mode::Quest => self.sound.arena_song(self.menu.arena, self.menu.picks.map(|p| p.slot)),
+            Screen::Battle | Screen::Explore => sound::QUEST_SONG,
+            Screen::Champion => sound::ENDING_SONG,
+            _ => sound::MENU_SONG,
+        }
+    }
+    /// The voice that calls the end of a round. It says nothing when the time is up.
+    fn call(&self) -> Option<u16> {
+        let f = &self.fight;
+        let down = f.players.each_ref().map(|p| p.hp == 0);
+        Some(match f.winner {
+            _ if f.ring_out => sound::RING_OUT,
+            None if down == [true; 2] => sound::DOUBLE,
+            Some(i) if down[1 - i] && f.players[i].hp >= fight::HEALTH => sound::PERFECT,
+            Some(i) if down[1 - i] => sound::KNOCK_OUT,
+            _ => return None,
+        })
+    }
+    /// [`Self::command`], with the menu's sound for it.
+    fn press(&mut self, side: usize, key: Key) -> Result<bool> {
+        let state = |m: &Menu| (m.screen, m.mode, [m.title, m.cursor, m.dummy], m.picks.map(|p| (p.slot, p.alternate)), m.locked);
+        let before = state(&self.menu);
+        let (silent, party) = (matches!(before.0, Screen::Battle | Screen::Explore), self.party.is_some());
+        let taken = self.command(side, key)?;
+        let after = state(&self.menu);
+        let changed = before != after || party != self.party.is_some();
+        let noise = match key {
+            _ if party || silent => None,
+            Key::Up | Key::Down | Key::Left | Key::Right => changed.then_some(sound::CURSOR),
+            Key::Back | Key::Button(3) => changed.then_some(sound::CANCEL),
+            _ if after.0 == Screen::Select && before.0 != Screen::Select => Some(sound::SELECT),
+            Key::Start | Key::Button(0..=2) => Some(if changed { sound::CONFIRM } else { sound::REFUSED }),
+            _ => None,
+        };
+        if let Some(id) = noise {
+            self.sound.play(Path::new(ROOT), id);
+        }
+        Ok(taken)
     }
     /// A menu key. True: the menu took it, and the keys held with it.
     fn command(&mut self, side: usize, key: Key) -> Result<bool> {
@@ -135,12 +184,13 @@ impl Play {
                     self.menu.leave();
                     Action::None
                 }
-                Key::Start if self.fight.ended > 0 => self.menu.result(self.fight.winner, self.fight.players.each_ref().map(|p| p.hp)),
+                Key::Start | Key::Button(0..=2) if self.fight.ended > hud::VERDICT => self.menu.result(self.fight.winner, self.fight.players.each_ref().map(|p| p.hp)),
                 Key::Left | Key::Right if self.paused && self.menu.training() => {
                     self.menu.dummy = (self.menu.dummy + if key == Key::Left { 3 } else { 1 }) % 4;
                     return Ok(true);
                 }
                 Key::Button(0) if self.paused && self.menu.training() => Action::Load,
+                Key::Start if self.fight.ended > 0 => return Ok(false),
                 Key::Start => {
                     if self.countdown > 0 {
                         self.countdown = 0;
@@ -162,6 +212,29 @@ impl Play {
         Ok(true)
     }
     fn update(&mut self, input: &Input) -> Result<()> {
+        if let Some(ticks) = &mut self.fade {
+            // (the next picture stands still behind this one)
+            *ticks += 1;
+            if *ticks < view::FADE {
+                return Ok(());
+            }
+            self.fade = None;
+            kumite_sdk::release_keys();
+            if self.menu.screen == Screen::Battle && self.countdown > 0 {
+                self.sound.play(Path::new(ROOT), sound::READY);
+            }
+        }
+        let place = self.place();
+        self.play(input)?;
+        let next = self.place();
+        // (who practises again does not wait for it)
+        let again = std::mem::take(&mut self.loaded) && next.1 == Screen::Battle && !self.menu.training();
+        if next != place || again {
+            self.fade = Some(0);
+        }
+        Ok(())
+    }
+    fn play(&mut self, input: &Input) -> Result<()> {
         if input.blurred {
             self.paused = self.menu.screen == Screen::Battle && self.countdown == 0 && self.fight.ended == 0;
         }
@@ -170,22 +243,28 @@ impl Play {
         }
         let mut pads = input.pads.map(pad);
         for &(side, key) in &input.keys {
-            if self.command(usize::from(side), key)? {
+            if self.press(usize::from(side), key)? {
                 kumite_sdk::release_keys();
                 pads = Default::default();
             }
         }
         self.step(pads)?;
+        self.sound.music(Path::new(ROOT), self.song(), self.menu.progress.mono);
         kumite_sdk::typing(self.party.as_ref().is_some_and(|p| p.editing));
         kumite_sdk::share_keyboard(self.party.is_some() || (self.menu.screen == Screen::Battle && (self.menu.versus() || (self.menu.training() && self.menu.dummy == 3))));
         Ok(())
     }
     fn step(&mut self, pads: [Pad; 4]) -> Result<()> {
         self.tick = self.tick.wrapping_add(1);
+        if self.tick == 1 {
+            self.sound.play(Path::new(ROOT), sound::TITLE);
+        }
         if let Some(party) = &mut self.party {
             party.update(Path::new(ROOT), &self.menu, pads, self.tick);
-            if let Some(guard) = party.sound() {
-                kumite_sdk::sound(&self.impacts[usize::from(guard)]);
+            if let (Some(group), _, arena, false, _) = party.drawing() {
+                for p in &group.players {
+                    self.sound.heard(Path::new(ROOT), arena, &p.heard);
+                }
             }
             if party.exit {
                 self.party = None;
@@ -222,6 +301,9 @@ impl Play {
         }
         if self.countdown > 0 {
             self.countdown -= 1;
+            if self.countdown == 0 {
+                self.sound.play(Path::new(ROOT), sound::FIGHT);
+            }
             return Ok(());
         }
         if self.paused {
@@ -231,22 +313,37 @@ impl Play {
         self.persist()?;
         if self.fight.ended > 120 && matches!(self.menu.mode, Mode::Demo | Mode::Replay) {
             self.menu.leave();
+        } else if self.fight.ended > hud::VERDICT + 200 {
+            // (the original does not wait for a button for ever)
+            self.press(0, Key::Start)?;
+            kumite_sdk::release_keys();
         }
-        if let Some((point, blocked, 10)) = self.fight.flash {
-            let cues = if self.menu.progress.mono { &self.impacts } else { &self.stereo[usize::from(point.x > 0.)] };
-            kumite_sdk::sound(&cues[usize::from(blocked)]);
+        if self.menu.screen == Screen::Battle {
+            for p in &self.fight.players {
+                self.sound.heard(Path::new(ROOT), self.menu.arena, &p.heard);
+            }
+            if self.fight.ended == 1
+                && let Some(id) = self.call()
+            {
+                self.sound.play(Path::new(ROOT), id);
+            }
         }
         Ok(())
     }
     fn paint(&mut self, view: [f32; 2]) -> Result<()> {
         let mut p = paint::Painter::default();
-        if let Some(party) = &self.party {
+        if let Some(ticks) = self.fade {
+            self.scene.fade(&mut p, ticks);
+        } else if let Some(party) = &self.party {
             self.scene.party(&mut p, view, Path::new(ROOT), party, &self.menu)?;
         } else {
             self.scene.paint(&mut p, view, &self.fight, &self.menu, self.paused, self.countdown == 0, self.tick);
             if self.menu.screen == Screen::Battle {
                 hud::status(&mut p, view, &self.menu, &self.round, &self.fight, self.paused);
             }
+        }
+        if self.fade.is_none() {
+            self.scene.keep(&p);
         }
         kumite_sdk::draw(p.0);
         Ok(())

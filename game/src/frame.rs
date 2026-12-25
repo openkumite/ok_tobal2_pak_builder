@@ -1,11 +1,12 @@
 //! Native match view. Stage coordinates are one quarter of motion units.
-use super::raster::{Frame, Page, Pixel, Vertex, H, W};
+use super::raster::{Frame, Page, Pixel, Vertex};
 use crate::rules::fight::{Fight, Fighter, Pick, DEFAULT_MATCH};
 use crate::rules::rig;
 use anyhow::{ensure, Context, Result};
 use glam::{Mat3, Vec2, Vec3};
 use ok_tobal2_converter::{
     blocks::parts,
+    font::{self, Fonts},
     geometry::{Dimensions, Geometry},
     texture,
     vram::Vram,
@@ -202,6 +203,8 @@ pub struct Stage {
     pub lights: Lights,
     pub mesh: Model,
     pub sky: super::backdrop::Backdrop,
+    /// How far below the ring its ground is.
+    pub depth: Option<i32>,
     pub id: usize,
 }
 impl Stage {
@@ -216,8 +219,9 @@ impl Stage {
         for t in &maps {
             mem.tim(t)?;
         }
-        let sky = super::backdrop::Backdrop::new(id, header, &maps)?;
-        Ok(Self { id, lights, mesh: Model::new(g, mem), sky })
+        let sky = super::backdrop::Backdrop::new(header, blocks[3], &maps)?;
+        let depth = header.get(216..220).and_then(|b| Some(-i32::from_le_bytes(b.try_into().ok()?))).filter(|&d| d > 0);
+        Ok(Self { id, depth, lights, mesh: Model::new(g, mem), sky })
     }
     pub fn draw(&mut self, out: &mut Frame, cam: &Camera) {
         self.sky.draw(out, cam.right.to_angle());
@@ -231,59 +235,42 @@ impl Stage {
         self.mesh.draw(out, None, false);
     }
 }
-// Cache only the two static environments. The camera, logos and portraits
-// remain separate from the match render resources.
-pub(super) fn menu_background(root: &Path, id: usize) -> Result<Vec<Pixel>> {
-    let raw = kumite_fs::read(&root.join(format!("raw/{id:04}.bin")))?;
-    let g = Geometry::arena(&parts(&raw)).context("Missing menu scenery")?;
-    let mut mem = Vram::default();
-    for (_, t) in texture::scan(&raw) {
-        mem.tim(&t)?;
+/// What stands still behind a menu, kept as the picture of the last size.
+pub(super) struct MenuStage {
+    pub stage: Stage,
+    title: bool,
+    kept: (usize, Vec<Pixel>),
+}
+impl MenuStage {
+    pub fn load(root: &Path, id: usize) -> Result<Self> {
+        Ok(Self { stage: Stage::load(root, id)?, title: id == 635, kept: (0, Vec::new()) })
     }
-    let mut out = Frame::new();
-    let title = id == 635;
-    let white = [128; 3];
-    if title {
-        out.rect([0, 0, W, H], [115, 165, 239]);
-        out.rect([0, 296, W, 50], [41, 66, 16]);
-        out.rect([0, 346, W, 134], [20, 20, 10]);
-        for i in 1..6 {
-            out.sprite(&mem, Page { page: if i < 4 { 168 + i } else { 180 + i }, clut: (480 + i) * 64 + 16 }, [i32::from(i) * 128 - 192, 136], [0, 0], [128, 160], white);
+    pub fn draw(&mut self, out: &mut Frame) {
+        if self.kept.0 != out.width() {
+            // The central 256-unit floor tile spans 171 pixels on the title
+            // screen and 121 on selection. Each backdrop has its own camera.
+            let (distance, height) = if self.title { (768., 311.) } else { (1088., 250.) };
+            let camera = Camera { center: Vec2::ZERO, right: Vec2::X, distance };
+            out.clear_depth();
+            self.stage.sky.draw(out, 0.);
+            let mesh = &mut self.stage.mesh;
+            for (dst, &(_, p)) in mesh.projected.iter_mut().zip(&mesh.vertices) {
+                *dst = camera.project(p, 1., 1.25, height);
+            }
+            mesh.draw(out, None, false);
+            self.kept = (out.width(), out.pixels.clone());
         }
-    } else {
-        out.rect([0, 0, W, H], [140, 140, 183]);
-        out.rect([0, 324, W, 156], [24, 16, 8]);
-        for (x, u, v, row) in [(128, 128, 64, 496), (0, 128, 108, 495), (384, 128, 64, 496), (256, 128, 108, 495)] {
-            out.sprite(&mem, Page { page: 59, clut: row * 64 + 24 }, [x, 280], [u, v], [128, 44], white);
-        }
-        for (i, (page, u, v, row)) in
-            [(169, 64, 0, 492), (169, 0, 0, 493), (168, 64, 0, 494), (168, 0, 0, 495), (170, 64, 120, 480), (170, 0, 120, 481), (169, 64, 120, 482), (169, 0, 120, 483)].into_iter().enumerate()
-        {
-            out.sprite(&mem, Page { page, clut: row * 64 + 16 }, [64 * i as i32, 160], [u, v], [64, 120], white);
-        }
-        for (x, u, pal) in [(256, 0, 31773), (384, 128, 31772)] {
-            out.sprite(&mem, Page { page: 43, clut: pal }, [x, 96], [u, 120], [128, 64], white);
-        }
+        out.pixels.copy_from_slice(&self.kept.1);
     }
-    let mut mesh = Model::new(g, mem);
-    // The central 256-unit floor tile spans 171 pixels on the title
-    // screen and 121 on selection. Each backdrop has its own camera.
-    let (distance, height) = if title { (768., 311.) } else { (1088., 250.) };
-    let camera = Camera { center: Vec2::ZERO, right: Vec2::X, distance };
-    for (dst, &(_, p)) in mesh.projected.iter_mut().zip(&mesh.vertices) {
-        *dst = camera.project(p, 1., 1.25, height);
-    }
-    mesh.draw(&mut out, None, false);
-    out.rect([0, 0, W, 12], [0; 3]);
-    out.rect([0, 470, W, 10], [0; 3]);
-    Ok(out.pixels)
 }
 
 pub(super) struct MatchScene {
     room: Option<rooms::Room>,
     frame: Frame,
-    stage: Stage,
+    pub stage: Stage,
     hud: Vram,
+    fonts: Fonts,
+    said: super::hud::Captions,
     party: Vec<(usize, Body)>,
     bodies: [Body; 2],
     picks: [Pick; 2],
@@ -300,12 +287,26 @@ impl MatchScene {
             frame: Frame::new(),
             stage: Stage::load(root, 632)?,
             hud,
+            fonts: Fonts::read(&kumite_fs::read(&root.join(font::FILE))?, &kumite_fs::read(&root.join(format!("raw/{}.bin", font::RECORD)))?)?,
+            said: Default::default(),
             picks: DEFAULT_MATCH,
             party: Vec::new(),
             bodies: [Body::load(root, crate::rules::fight::STARTERS[0].models[0])?, Body::load(root, crate::rules::fight::STARTERS[1].models[0])?],
         })
     }
-    pub fn menu(&mut self, art: &super::art::Art, menu: &super::menu::Menu, fight: &Fight, tick: u32) -> &[Pixel] {
+    /// The words over the next picture.
+    pub fn say(&mut self, said: super::hud::Captions) {
+        self.said = said;
+    }
+    /// Every picture from now on is so wide.
+    /// What was drawn last.
+    pub fn picture(&self) -> &[Pixel] {
+        &self.frame.pixels
+    }
+    pub fn resize(&mut self, width: usize) {
+        self.frame.resize(width);
+    }
+    pub fn menu(&mut self, art: &mut super::art::Art, menu: &super::menu::Menu, fight: &Fight, tick: u32) -> &[Pixel] {
         if menu.screen == super::menu::Screen::Explore {
             self.exploration(menu, fight, tick);
             return &self.frame.pixels;
@@ -361,10 +362,7 @@ impl MatchScene {
             super::hud::impact(out, &self.hud, pos.x as i32, pos.y as i32, blocked, life);
         }
         if !f.training {
-            super::hud::draw(out, &self.hud, f, ready);
-        }
-        for y in [0, 470] {
-            out.rect([0, y, W, if y == 0 { 12 } else { 10 }], [0; 3])
+            super::hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
         }
         &out.pixels
     }
@@ -372,6 +370,7 @@ impl MatchScene {
 
 #[cfg(test)]
 mod tests {
+    use super::super::raster::{H, W};
     use super::*;
 
     #[test]
@@ -404,7 +403,7 @@ mod tests {
         use kumite_sdk::Key;
         let path = std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?;
         let root = Path::new(&path);
-        let art = Art::load(root)?;
+        let mut art = Art::load(root)?;
         let mut scene = MatchScene::load(root)?;
         let mut portraits = std::collections::HashSet::new();
         for slot in 0..STARTERS.len() {
@@ -430,7 +429,7 @@ mod tests {
             let f = Fight::matchup(root, m.picks)?;
             scene.select(root, &f)?;
             scene.field(root, &m)?;
-            let pixels = scene.menu(&art, &m, &f, 360);
+            let pixels = scene.menu(&mut art, &m, &f, 360);
             let portrait: Vec<_> = (362..448).flat_map(|y| &pixels[y * W + 132..y * W + 201]).copied().collect();
             assert!(portrait.iter().filter(|px| px[0] > 40).count() > 10, "missing figure for starter {slot}");
             assert!(portraits.insert(portrait), "repeated figure for starter {slot}");
@@ -449,23 +448,23 @@ mod tests {
         use kumite_sdk::Key;
         let path = std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?;
         let root = Path::new(&path);
-        let art = Art::load(root)?;
+        let mut art = Art::load(root)?;
         let mut scene = MatchScene::load(root)?;
         let f = Fight::load(root)?;
         let mut menu = Menu::new(false);
-        let title = scene.menu(&art, &menu, &f, 0).to_vec();
+        let title = scene.menu(&mut art, &menu, &f, 0).to_vec();
         // Portraits and the right half of the logo occupy overlapping VRAM.
         // A return to the title must still show the red edge of the 2.
         let red = title[50 * W..260 * W].as_chunks::<W>().0.iter().flat_map(|row| &row[280..420]).filter(|p| p[0] > 100 && p[1] < 30 && p[2] < 30).count();
         assert!(red > 1000);
         menu.input(0, Key::Down);
         menu.input(0, Key::Start);
-        let vs = scene.menu(&art, &menu, &f, 0).to_vec();
+        let vs = scene.menu(&mut art, &menu, &f, 0).to_vec();
         for x in [50, 360] {
             assert!(vs[395 * W + x][1] > 180);
         }
         assert_eq!(menu.input(0, Key::Start), Action::Preview);
-        let preview = scene.menu(&art, &menu, &f, 0);
+        let preview = scene.menu(&mut art, &menu, &f, 0);
         for y in 100..170 {
             assert_eq!(&vs[y * W + 256..(y + 1) * W], &preview[y * W + 256..(y + 1) * W]);
         }
@@ -473,7 +472,7 @@ mod tests {
         menu.input(0, Key::Back);
         menu.input(0, Key::Back);
         assert_eq!(menu.screen, crate::menu::Screen::Title);
-        assert!(title[..296 * W] == scene.menu(&art, &menu, &f, 0)[..296 * W]);
+        assert!(title[..296 * W] == scene.menu(&mut art, &menu, &f, 0)[..296 * W]);
         for slot in 0..STARTERS.len() {
             let picks = [Pick::first(slot), Pick { slot, alternate: true }];
             let fight = Fight::matchup(root, picks)?;
@@ -511,7 +510,6 @@ mod tests {
         let mut scene = MatchScene::load(root)?;
         let initial = scene.render(&f, true).to_vec();
         assert_eq!(initial.len(), W * H);
-        assert!(initial[..12 * W].iter().all(|p| *p == [0, 0, 0, 255]));
         for x in [26, 215, 296, 485] {
             assert!(initial[59 * W + x][1] > 200);
         }
@@ -525,6 +523,19 @@ mod tests {
         }
         assert!(f.flash.is_some());
         assert_ne!(&scene.render(&f, true)[160 * W..400 * W], &initial[160 * W..400 * W]);
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn stages_have_grounds_of_their_own() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?);
+        for (id, depth) in [(632, 10240), (634, 2355), (643, 1024)] {
+            assert_eq!(Stage::load(&root, id)?.depth, Some(depth), "{id}");
+        }
         Ok(())
     }
 }

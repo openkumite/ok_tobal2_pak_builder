@@ -1,9 +1,9 @@
 //! Title and selection screens drawn in the game's 512×480 coordinate space.
 use super::{
-    frame::menu_background,
+    frame::MenuStage,
     hud,
     menu::{Menu, Screen, DUMMIES, TITLES},
-    raster::{Frame, Page, Pixel, W},
+    raster::{Frame, Page, W},
 };
 use crate::rules::{
     fight::{QUEST_START, STARTERS},
@@ -15,8 +15,8 @@ use std::path::Path;
 
 pub struct Art {
     logo: Vram,
-    pub(super) title: Vec<Pixel>,
-    pub(super) select: Vec<Pixel>,
+    title: MenuStage,
+    select: MenuStage,
 }
 const WHITE: [u8; 3] = [128; 3];
 const SILVER: [u8; 3] = [217, 216, 224];
@@ -26,14 +26,17 @@ impl Art {
         for id in [1089, 1093, 1097] {
             logo.hud(id, &kumite_fs::read(&root.join(format!("raw/{id}.bin")))?)?;
         }
-        Ok(Self { logo, title: menu_background(root, 635)?, select: menu_background(root, 636)? })
+        Ok(Self { logo, title: MenuStage::load(root, 635)?, select: MenuStage::load(root, 636)? })
     }
-    pub fn draw(&self, out: &mut Frame, mem: &Vram, m: &Menu, tick: u32) {
+    pub fn selection_stage(&mut self, out: &mut Frame) {
+        self.select.draw(out);
+    }
+    pub fn draw(&mut self, out: &mut Frame, mem: &Vram, m: &Menu, tick: u32) {
         if m.screen == Screen::Select {
-            out.pixels.copy_from_slice(if m.training() { &self.title } else { &self.select });
+            if m.training() { &mut self.title } else { &mut self.select }.draw(out);
             selection(out, mem, m, tick);
         } else {
-            out.pixels.copy_from_slice(&self.title);
+            self.title.draw(out);
             if matches!(m.screen, Screen::Title | Screen::Champion) {
                 title(out, &self.logo, m, tick);
             } else {
@@ -43,8 +46,8 @@ impl Art {
     }
 }
 fn dark(out: &mut Frame, x: usize, y: usize, w: usize, h: usize) {
-    for row in out.pixels.as_chunks_mut::<W>().0.iter_mut().skip(y).take(h) {
-        for px in &mut row[x..x + w] {
+    for y in y..y + h {
+        for px in &mut out.row(x, y)[..w] {
             for c in &mut px[..3] {
                 *c = (*c / 2) + 8
             }
@@ -59,7 +62,7 @@ fn title(out: &mut Frame, mem: &Vram, m: &Menu, tick: u32) {
             for col in 0..177 {
                 let pixel = mem.texel(page, clut, (col * 188 / 177) as u8, (y * 256 / 241) as u8);
                 if pixel != 0 {
-                    out.pixels[(y + 49 + (drift + 2.) as usize - 2) * W + x + col] = super::raster::shade(pixel, [121; 3], 0);
+                    out.row(x + col, y + 49 + (drift + 2.) as usize - 2)[0] = super::raster::shade(pixel, [121; 3], 0);
                 }
             }
         }
