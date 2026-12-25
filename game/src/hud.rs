@@ -181,7 +181,11 @@ pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fig
 /// Sparks and dust, added to the picture. `unit` is how many units before the camera one of the world is.
 pub fn bursts(out: &mut Frame, mem: &Vram, bursts: &[Burst], unit: f32, project: impl Fn(Vec3) -> Vec3) {
     for burst in bursts {
-        let look = if burst.kind == Kind::Hit { raster::SPARK } else { raster::GLOW };
+        let look = match burst.kind {
+            Kind::Hit => raster::SPARK,
+            Kind::Blast => raster::EMBER,
+            Kind::Guard | Kind::Dust => raster::GLOW,
+        };
         for spark in burst.sparks() {
             flash(out, mem, look, &spark, unit, project(spark.at));
         }

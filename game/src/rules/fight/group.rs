@@ -21,7 +21,7 @@ impl Rule {
 pub struct Group {
     pub rule: Rule,
     pub players: Vec<Fighter>,
-    pub missiles: Vec<Option<Projectile>>,
+    pub missiles: Missiles,
     pub ticks: u32,
     pub ended: u16,
     pub winning_team: Option<usize>,
@@ -87,7 +87,7 @@ impl Group {
         Self {
             rule,
             players,
-            missiles: vec![None; n],
+            missiles: Missiles::new(n),
             ticks: 0,
             ended: 0,
             winning_team: None,
@@ -164,13 +164,12 @@ impl Group {
                 if held {
                     pad.buttons = 0;
                     if !self.throwing[i]
-                        && let Some(damage) = q.missile()
-                        && a.state == State::Idle
-                        && self.missiles[i].is_none()
+                        && let Some(thing) = q.missile()
+                        && self.missiles.free(i)
+                        && a.hurl(thing)
                     {
                         q.throw();
                         self.throwing[i] = true;
-                        self.missiles[i] = Some(Projectile::hurl(&self.players[i], &self.players[j], damage));
                     }
                 }
                 self.throwing[i] &= held;
@@ -198,34 +197,24 @@ impl Group {
             }
         }
         let mut hits = Vec::with_capacity(n);
+        self.missiles.settle();
         for (i, &target) in targets.iter().enumerate().take(n) {
             let Some(j) = target else { continue };
+            self.missiles.release(i, &mut self.players[i]);
             let a = &self.players[i];
             let b = &self.players[j];
-            let missile = &mut self.missiles[i];
-            if a.state == State::Strike
-                && !a.connected
-                && missile.is_none()
-                && let Some((at, damage)) = a.library.clips[&a.id].cast
-                && a.frame == at
-            {
-                *missile = Some(Projectile::cast(a, damage));
-            }
             let mut contact = a.hit(b);
             let (mut melee, mut thrown) = (true, false);
-            if let Some(p) = missile {
-                let hit = p.step(b);
-                if let Some(hit) = p.catch(hit, b, self.rival) {
-                    if p.stone && self.capture.is_none() {
-                        self.capture = Some((i, b.hp));
-                    }
-                    thrown = p.thrown;
-                    contact = Some(hit);
-                    melee = false;
+            if let Some(strike) = self.missiles.fly(i, b, self.rival) {
+                if strike.catches() && self.capture.is_none() {
+                    self.capture = Some((i, b.hp));
                 }
-                if p.life == 0 {
-                    *missile = None;
+                if strike.thing.is_some_and(|t| t.blast) {
+                    self.bursts.push(Burst::new(burst::Kind::Blast, strike.touch.point, self.ticks));
                 }
+                thrown = strike.thing.is_some();
+                contact = Some(strike.touch);
+                melee = false;
             }
             if let Some(mut touch) = contact {
                 let point = touch.point;
@@ -275,7 +264,7 @@ impl Group {
             couple.catch(0);
             if let Some(grip) = couple.grip {
                 self.pairs.push(([i, j], grip));
-                (self.missiles[i], self.missiles[j]) = (None, None);
+                (self.missiles.flying[i], self.missiles.flying[j]) = (None, None);
             }
         }
         self.ticks += 1;

@@ -8,6 +8,8 @@ pub enum Kind {
     Hit,
     Guard,
     Dust,
+    /// Of dynamite (0x80098e68).
+    Blast,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Burst {
@@ -37,7 +39,7 @@ impl Kind {
     /// How many sparks, how far each flies per tick, and for how many ticks.
     const fn flight(self) -> (u8, f32, u8) {
         match self {
-            Self::Hit => (32, 57., 16),
+            Self::Hit | Self::Blast => (32, 57., 16),
             Self::Guard => (1, 0., 15),
             Self::Dust => (8, 64., 16),
         }
@@ -75,6 +77,7 @@ impl Burst {
                 Kind::Hit => (Width::Pixels(if i % 4 == 0 { 16 } else { 8 }), 128),
                 Kind::Guard => (Width::World(409. * left), (128. * left) as u8),
                 Kind::Dust => (Width::World(614. * left), 128),
+                Kind::Blast => (Width::World(921. * left), 128),
             };
             Spark { at: at.with_y(at.y.max(0.)), width, light }
         })

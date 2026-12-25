@@ -198,6 +198,9 @@ Saves made before this update count earlier walking and resting time only.
 - To mix two things of the bag, press high on the first one and choose the second. Two potions become the one whose
   color is nearest to the sum of both. Two gems add up their plus, and the first one stays; stones only go with stones.
 - Bones, bolts and dynamite are thrown with Guard and Low, like stones, once they are chosen in the bag.
+  Both hands lift the thing and throw it straight ahead. It flies in an arc, and dynamite goes off on whom it hits. What
+  misses bounces off walls and the floor, does no harm any more and stays there. It cannot be picked up again yet. One who
+  is struck before the throw drops the thing.
 - In a dungeon the corner of the picture has a map, as in the original. It gets the tiles the hero comes near: walls are
   light blue, gates, doors and the hole down are red, and the arrow is the hero. Super shows the whole floor. The map is
   empty again after a game is left and continued. A party has none.
@@ -239,8 +242,8 @@ and grass, paths and platforms have their height. The same walls hold the
 fighters in an encounter, and there is no ring to fall from.
 Interaction markers stand in for many objects and NPCs. The complete
 village, the crossroads between the mines, story branches, animated objects and original camera
-still require further work. The Food gem has no effect that we found. A throw does not fit a hero of another size well. Things that are thrown fly straight at the
-opponent, look alike, and dynamite has no blast. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
+still require further work. The Food gem has no effect that we found. A throw does not fit a hero of another size well. Food and potions cannot be
+thrown. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
 ### Other unlocks

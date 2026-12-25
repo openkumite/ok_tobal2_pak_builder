@@ -354,7 +354,7 @@ impl Fight {
         let first = (self.ticks & 1) as usize;
         let mut couple = Couple { players: [a, b], grip: None, done: None };
         if couple.catch(first) || couple.catch(1 - first) {
-            self.projectiles = [None; 2];
+            self.missiles.flying = vec![None; 2];
         }
         self.pair = couple.grip;
     }
