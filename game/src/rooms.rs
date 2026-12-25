@@ -4,9 +4,18 @@ use super::*;
 use ok_tobal2_converter::quest::{self, Scene, TILE};
 use std::sync::Arc;
 
+/// A floor or a wall of a tile.
+struct Piece {
+    /// By level of detail, the coarsest first.
+    meshes: [usize; 3],
+    turn: u8,
+    base: Vec2,
+    /// Walls show only from the inside of their tile, which is on this side of them.
+    inside: Option<Vec2>,
+}
 pub(super) struct Room {
     id: (usize, usize),
-    tiles: Vec<(usize, Vec2)>,
+    pieces: Vec<Piece>,
     meshes: Vec<Model>,
 }
 impl Room {
@@ -21,27 +30,62 @@ impl Room {
         }
         let mem = Arc::new(mem);
         let bytes = read(geometry)?;
-        let meshes = quest::tile_meshes(&bytes, 0)?.into_iter().map(|g| Model::new(g, mem.clone())).collect::<Vec<_>>();
+        let mut meshes = Vec::new();
+        let mut lists = [0..0, 0..0];
+        for (layer, list) in lists.iter_mut().enumerate() {
+            let start = meshes.len();
+            meshes.extend(quest::tile_meshes(&bytes, layer)?.into_iter().map(|g| Model::new(g, mem.clone())));
+            *list = start..meshes.len();
+        }
         let bytes = read(map)?;
         let scene = Scene::read(&bytes)?;
         let layout = scene.floors.get(floor).context("Missing Quest floor")?;
-        let mut tiles = Vec::new();
-        for (x, y, k, _) in layout.tiles() {
-            let i = scene.resolve(k).filter(|&i| i < meshes.len()).context("Missing Quest tile")?;
-            tiles.push((i, Vec2::new(x as f32, y as f32) * TILE as f32));
+        let find = |layer: usize, id| -> Result<[usize; 3]> {
+            let mut found = [0; 3];
+            for (detail, slot) in found.iter_mut().enumerate() {
+                *slot = scene.resolve(layer, id, detail).and_then(|i| lists[layer].clone().nth(i)).context("Missing Quest tile")?;
+            }
+            Ok(found)
+        };
+        let mut pieces = Vec::new();
+        for tile in layout.tiles() {
+            let base = Vec2::new(tile.x as f32, tile.y as f32) * TILE as f32;
+            pieces.push(Piece { meshes: find(0, tile.floor)?, turn: tile.turn, base, inside: None });
+            let sides = [Vec2::Y, Vec2::X, Vec2::NEG_Y, Vec2::NEG_X];
+            for (turn, (id, side)) in tile.walls.into_iter().zip(sides).enumerate() {
+                if id != 0 {
+                    pieces.push(Piece { meshes: find(1, id)?, turn: turn as u8, base, inside: Some(side) });
+                }
+            }
         }
-        Ok(Self { id: (id, floor), tiles, meshes })
+        Ok(Self { id: (id, floor), pieces, meshes })
     }
     pub(super) fn draw(&mut self, out: &mut Frame, cam: &View) {
         out.fill(0, H, [0; 3]);
         out.clear_depth();
-        for &(id, base) in &self.tiles {
+        let eye = cam.eye();
+        for piece in &self.pieces {
+            let base = piece.base;
             if (base - cam.center).length_squared() > (cam.distance * 1.6 + 4000.).powi(2) {
                 continue;
             }
-            let tile = &mut self.meshes[id];
+            if let Some(side) = piece.inside
+                && (eye - base).dot(side) <= -TILE as f32 / 2.
+            {
+                continue;
+            }
+            // (the levels of detail are by the depth in tiles, 0x800d4940)
+            let depth = cam.project(world(base)).z / TILE as f32;
+            let detail = if depth < 2. { 2 } else { usize::from(depth < 4.) };
+            let tile = &mut self.meshes[piece.meshes[detail]];
             for (dst, &(_, p)) in tile.projected.iter_mut().zip(&tile.vertices) {
-                *dst = cam.project(Vec3::new(p.x + base.x, p.y, p.z + base.y));
+                let [x, z] = match piece.turn {
+                    0 => [p.x, p.z],
+                    1 => [p.z, -p.x],
+                    2 => [-p.x, -p.z],
+                    _ => [-p.z, p.x],
+                };
+                *dst = cam.project(Vec3::new(x + base.x, p.y, z + base.y));
             }
             tile.draw(out, None, false);
         }
@@ -55,6 +99,10 @@ pub(super) struct View {
     pub lift: f32,
 }
 impl View {
+    /// Where the camera is above the ground.
+    fn eye(&self) -> Vec2 {
+        self.center + self.right.perp() * self.distance * self.pitch.cos()
+    }
     pub fn project(&self, p: Vec3) -> Vec3 {
         let d = Vec2::new(p.x, p.z) - self.center;
         let dz = d.dot(self.right.perp());
