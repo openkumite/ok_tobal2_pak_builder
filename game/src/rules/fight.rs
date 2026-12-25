@@ -782,11 +782,9 @@ impl Fighter {
     /// One tick of a Quest's hero without an opponent: the pad is seen from a camera with this heading, and the hero
     /// turns with it (0x8003ad14, 0x80036154). How far the hero goes.
     pub fn stroll(&mut self, pad: Pad, camera: i32) -> Vec2 {
-        self.heard.clear();
-        self.pos = Vec2::ZERO;
-        let way = toward(pad, camera, eye::heading(self.face));
-        self.history.record(way.map_or_else(Pad::default, ahead), false);
-        self.roam(pad, camera);
+        // (the original has the same rules for it, 0x80038c44: it strikes and guards as in a fight)
+        (self.pos, self.free) = (Vec2::ZERO, Some(camera));
+        self.advance(pad, self.face * NEAR);
         std::mem::take(&mut self.pos)
     }
     fn roam(&mut self, pad: Pad, camera: i32) {
@@ -1907,6 +1905,15 @@ mod tests {
         assert_eq!(hero.state, State::Walk);
         go(hero, Pad::default(), 160, None);
         assert_eq!(hero.state, State::Idle);
+        // It strikes there as in a fight, once for each press, and guards while the button is held.
+        go(hero, Pad { buttons: 1, ..Pad::default() }, 1, None);
+        assert_eq!((hero.state, hero.id), (State::Strike, 1112));
+        go(hero, Pad { buttons: 1, ..Pad::default() }, 200, None);
+        assert_eq!(hero.state, State::Idle);
+        let way = go(hero, Pad { buttons: 8, up: true, ..Pad::default() }, 30, None);
+        assert_eq!((hero.state, way), (State::Guard, Vec2::ZERO));
+        go(hero, up, 40, None);
+        assert_eq!(hero.state, State::Walk);
         Ok(())
     }
     // No disc files are needed to exercise the round state machine in CI.

@@ -222,9 +222,14 @@ impl Projectile {
     }
     /// One tick of a spell.
     fn conjured(&mut self, spell: Spell, opponent: &Fighter) -> Option<Touch> {
+        let (from, to) = self.glide(spell)?;
+        self.touch(from, to, opponent)
+    }
+    /// The way of a spell in this tick, if it can hit something there.
+    fn glide(&mut self, spell: Spell) -> Option<(Vec3, Vec3)> {
         let old = self.pos;
         if spell == Spell::Breath {
-            return self.touch(old, old + self.velocity, opponent);
+            return Some((old, old + self.velocity));
         }
         self.life = self.life.saturating_sub(u8::from(!self.held));
         if spell != Spell::Beam || self.life < Spell::Beam.life() - WAITS {
@@ -249,7 +254,7 @@ impl Projectile {
         if (self.held && !spell.handy()) || (old == self.pos && spell == Spell::Beam && !self.held) {
             return None;
         }
-        self.touch(old, self.pos, opponent)
+        Some((old, self.pos))
     }
     fn touch(&self, from: Vec3, to: Vec3, opponent: &Fighter) -> Option<Touch> {
         let (_, point) = body::meet(from, to, self.thick(), &opponent.volumes).filter(|_| !opponent.safe())?;
@@ -347,7 +352,23 @@ impl Missiles {
     }
     /// Everything, to go on elsewhere.
     pub fn take(&mut self) -> Vec<Projectile> {
-        self.flying.iter_mut().filter_map(Option::take).chain(self.fallen.drain(..)).collect()
+        self.flying.iter_mut().filter_map(|p| p.take_if(|p| p.thing.is_some())).chain(self.fallen.drain(..)).collect()
+    }
+    /// One tick of the spells where nobody fights. Points are about the hero, who has gone so far.
+    pub fn roam(&mut self, by: Vec3, open: impl Fn(f32, f32) -> bool) {
+        for flying in &mut self.flying {
+            let Some(p) = flying else { continue };
+            let Some((spell, _, from)) = &mut p.magic else { continue };
+            if !p.held {
+                *from -= by;
+                p.pos -= by;
+            }
+            let spell = *spell;
+            p.glide(spell);
+            if p.life == 0 || !p.held && !open(p.pos.x, p.pos.z) {
+                *flying = None;
+            }
+        }
     }
     /// What a fighter has thrown goes into something that lies in its way, if the two mix. False where nothing does.
     pub fn mix(&mut self, i: usize, at: Vec3, lies: &mut Item, pack: &Pack) -> bool {

@@ -346,6 +346,7 @@ impl MatchScene {
     pub fn menu(&mut self, art: &mut super::art::Art, menu: &super::menu::Menu, fight: &Fight, tick: u32) -> &[Pixel] {
         if menu.screen == super::menu::Screen::Explore {
             self.exploration(menu, fight, tick);
+            self.said.rest(&mut self.frame, &self.hud, &self.fonts);
             return &self.frame.pixels;
         }
         art.draw(&mut self.frame, &self.hud, menu, tick);
