@@ -227,9 +227,12 @@ Saves made before this update count earlier walking and resting time only.
   back in need.
 - To mix two things of the bag, press high on the first one and choose the second. Two potions become the one whose
   color is nearest to the sum of both. Two gems add up their plus, and the first one stays; stones only go with stones.
-- Everything but gems can be thrown with Guard and Low, like stones: press low on it in the bag to choose it.
+- Everything can be thrown with Guard and Low, like stones: press low on it in the bag to choose it.
   A potion works on the opponent it hits as on one who drinks it: it heals, hurts, poisons, puts to sleep, changes size or
   levels, and then the hero knows it. Food does one point of damage and falls down.
+  A gem hurts nobody. The opponent wears it from then on, up to five of them, so a bad gem makes it weaker. An empty
+  Life gem leaves a healthy opponent one point of life, but brings it back once. When it is beaten it leaves the
+  gems, and the bad ones have become up to four better.
   Both hands lift the thing and throw it straight ahead. It flies in an arc, and dynamite goes off on whom it hits. What
   misses bounces off walls and the floor, does no harm any more and stays there. One who is struck before the throw drops the thing.
 - In a dungeon the corner of the picture has a map, as in the original. It gets the tiles the hero comes near: walls are
@@ -238,7 +241,7 @@ Saves made before this update count earlier walking and resting time only.
 - Hyper takes the recovery from every strike. What works on the hero is written beside the name, as the original does:
   `X2` for Double, `MUTEKI` (no damage), `HYPER` with the time left, `TETSUJIN` (no guard helps) and `GUARD X2`.
 - Opponents have the life and levels of the disc, and leave what they do on the disc: food, potions, gems, stones or
-  Mol, the money. It lies where they fell, like what was thrown and missed, until the hero takes it with the Mid button or leaves
+  Mol, the money. Some wear a gem of their own, which works for them and which they leave too. The heroes of a party share those. It lies where they fell, like what was thrown and missed, until the hero takes it with the Mid button or leaves
   the floor. What a boss leaves, and all loot of a party, goes into the bag at once. The shop has six things from the disc's list, new ones with every visit, and buys for half the price.
 - The difference between the level of an attack and that of the defence scales the damage. A hit earns one point of
   experience for its part of the body, or four when it is the last, if the opponent is not five levels
@@ -288,9 +291,7 @@ The flames in the palace, the elder's house and on the last floors, and the ring
 end of those, are drawn as the original makes them. Markers stand in for the other objects. The houses have their doors, which swing open as the
 original's do while the hero waits, but he has no motion of his own for it and a shut one is no wall. Other animated
 objects and the original camera still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
-throw does not fit a hero of another size well. A gem cannot be thrown: the original puts it on whom
-it hits. Nor do things mix that are thrown at each other. The button that mixes is ours. What
-opponents carry beside what they leave is not used. The route tests exercise the native progression
+throw does not fit a hero of another size well. Things do not mix that are thrown at each other. The button that mixes is ours. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
 ### Other unlocks

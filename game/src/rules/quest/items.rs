@@ -43,6 +43,8 @@ pub struct Item(u32);
 impl Item {
     const UNKNOWN: u32 = 0x200;
     const CURSED: u32 = 0x400;
+    /// An opponent had it from the start.
+    const OWN: u32 = 0x800;
     const LAST_POTION: u8 = 30;
     const LIFE: u8 = 31;
     const STAMINA: u8 = 32;
@@ -81,6 +83,9 @@ impl Item {
     }
     pub fn gem(self) -> bool {
         (Self::LIFE..Self::STONE).contains(&self.id())
+    }
+    fn filled(self) -> Self {
+        Self(self.0 & !0xff | u32::from(Self::FULL))
     }
     pub fn potion(self) -> bool {
         (1..=Self::LAST_POTION).contains(&self.id())
@@ -244,12 +249,57 @@ impl Status {
 /// An opponent of Quest: what the disc says about it, and what thrown potions made of that.
 #[derive(Clone, Debug)]
 pub struct Rival {
+    /// With what its gems add to its life.
     pub enemy: Enemy,
+    /// Its life without them.
+    life: u16,
     pack: Pack,
 }
 impl Rival {
     pub fn new(enemy: &Enemy) -> Self {
-        Self { enemy: enemy.clone(), pack: Pack::new(u32::from(enemy.life)) }
+        Self { enemy: enemy.clone(), life: enemy.life, pack: Pack::new(u32::from(enemy.life)) }
+    }
+    pub fn dressed(enemy: &Enemy, gems: [Option<Item>; 5]) -> Self {
+        let mut new = Self::new(enemy);
+        new.pack.gems = gems;
+        new.measure();
+        new
+    }
+    /// Levels that its gems add to its blows with a part of the body, and to its defence.
+    pub fn plus(&self, part: usize) -> [i32; 2] {
+        [part, DEFENCE].map(|part| self.pack.bonus(part))
+    }
+    pub fn gems(&self) -> [Option<Item>; 5] {
+        self.pack.gems
+    }
+    fn measure(&mut self) {
+        self.enemy.life = self.pack.whole(self.life, Item::LIFE, 1, LIFE);
+    }
+    /// A gem that hits an opponent goes into a free slot (0x80094410). False where it falls down.
+    pub fn accepts(&self, gem: Item, hp: i32) -> bool {
+        gem.gem() && hp > 0 && self.pack.gems.contains(&None) && (gem.id() != Item::EMPTY || hp >= self.enemy.life.into())
+    }
+    pub fn wear(&mut self, gem: Item, hp: &mut i32) {
+        if !self.accepts(gem, *hp) {
+            return;
+        }
+        let gem = if gem.id() == Item::EMPTY {
+            *hp = 1;
+            gem.filled()
+        } else {
+            gem
+        };
+        if let Some(slot) = self.pack.gems.iter_mut().find(|g| g.is_none()) {
+            *slot = Some(gem);
+        }
+        self.measure();
+        *hp = (*hp).min(self.enemy.life.into());
+    }
+    /// The full gem works for an opponent too.
+    pub fn revive(&mut self, hp: &mut i32) {
+        if *hp == 0 && self.pack.revive() {
+            *hp = self.enemy.life.into();
+        }
     }
     pub fn status(&self) -> &Status {
         &self.pack.status
@@ -263,24 +313,25 @@ impl Rival {
         let amount = rules().item(id).map_or(0, |r| r.amount.into());
         self.apply(id, amount, hp);
         self.pack.status.double(id);
+        self.measure();
         *hp = (*hp).clamp(0, self.enemy.life.into());
     }
     fn apply(&mut self, id: u8, amount: i32, hp: &mut i32) {
         let much = amount * i32::from(self.pack.dose());
-        let life = i32::from(self.enemy.life);
+        let life = i32::from(self.life);
         // (the last ones are for the defence, 9 against throws)
         let levels = &mut self.enemy.levels;
         let train = |levels: &mut [u8], by: i32| levels.iter_mut().for_each(|l| *l = (i32::from(*l) + by).clamp(1, TOP.into()) as u8);
         match id {
-            1 => self.enemy.life = (life + much).min(LIFE.max(life)) as u16,
-            2 => self.enemy.life = (life - much).max(20.min(life)) as u16,
+            1 => self.life = (life + much).min(LIFE.max(life)) as u16,
+            2 => self.life = (life - much).max(20.min(life)) as u16,
             6 => train(&mut levels[..9], much),
             7 => train(&mut levels[..9], -much),
             8 => train(&mut levels[9..], much),
             9 => train(&mut levels[9..], -much),
             11 => *hp += much,
             12 if self.pack.status.safe == 0 => *hp -= much,
-            13 => *hp = life,
+            13 => *hp = self.enemy.life.into(),
             30 => {
                 self.pack.status.poison = 0;
                 let id = 1 + self.pack.random(7) as u8;
@@ -422,15 +473,18 @@ impl Pack {
         }
         self.measure();
     }
+    fn whole(&self, base: u16, id: u8, low: i32, top: i32) -> u16 {
+        let plus = self.gems.iter().flatten().filter(|g| g.id() == id).map(|g| i32::from(g.plus()));
+        match plus.map(|n| 5 * if n < 0 { n } else { n + 1 }).sum::<i32>() {
+            // (no limit for one without such gems)
+            0 => base,
+            percent => (i32::from(base) + i32::from(base) * percent / 100).clamp(low, top) as u16,
+        }
+    }
     /// Life and stamina with what the gems add (0x80094f38).
     fn measure(&mut self) {
-        let percent = |id| {
-            let plus = self.gems.iter().flatten().filter(|g| g.id() == id).map(|g| i32::from(g.plus()));
-            plus.map(|n| 5 * if n < 0 { n } else { n + 1 }).sum::<i32>()
-        };
-        let whole = |base: u16, id, low, top| (i32::from(base) + i32::from(base) * percent(id) / 100).clamp(low, top) as u16;
-        self.max_hp = whole(self.base_hp, Item::LIFE, 1, LIFE);
-        self.max_stamina = whole(self.base_stamina, Item::STAMINA, 4, STAMINA);
+        self.max_hp = self.whole(self.base_hp, Item::LIFE, 1, LIFE);
+        self.max_stamina = self.whole(self.base_stamina, Item::STAMINA, 4, STAMINA);
         self.stamina = self.stamina.min(self.max_stamina);
     }
     /// Levels that gems add to a part of the body.
@@ -477,9 +531,9 @@ impl Pack {
     fn foe_guard(foe: Option<&Enemy>, part: usize) -> i32 {
         foe.map_or(1, |e| e.levels[if part == GRAB { 9 } else { 12 }].into())
     }
-    /// What the hero's blow does to an opponent.
-    pub fn strike(&self, part: usize, foe: Option<&Enemy>, damage: i32) -> i32 {
-        Self::scale(self.status.swings(damage), self.level(part), Self::foe_guard(foe, part))
+    /// What the hero's blow does to an opponent whose gems add so much to its defence.
+    pub fn strike(&self, part: usize, foe: Option<&Enemy>, plus: i32, damage: i32) -> i32 {
+        Self::scale(self.status.swings(damage), self.level(part), Self::foe_guard(foe, part) + plus)
     }
     /// What the hero learns from a hit (0x80038768).
     pub fn learn(&mut self, part: usize, foe: Option<&Enemy>, last: bool) {
@@ -487,13 +541,13 @@ impl Pack {
             self.gain(part, if last { 4 } else { 1 } * self.dose());
         }
     }
-    /// What an opponent's blow does to the hero.
-    pub fn suffer(&mut self, part: usize, foe: Option<&Enemy>, damage: i32) -> i32 {
+    /// What an opponent's blow does to the hero, if its gems add so much to it.
+    pub fn suffer(&mut self, part: usize, foe: Option<&Enemy>, plus: i32, damage: i32) -> i32 {
         if self.status.safe > 0 {
             return 0;
         }
         let attack = foe.map_or(1, |e| i32::from(e.levels[part]));
-        Self::scale(self.status.bears(damage), attack, self.level(DEFENCE))
+        Self::scale(self.status.bears(damage), attack + plus, self.level(DEFENCE))
     }
     /// The hero stopped a blow: something to learn from who is better.
     pub fn guard(&mut self, part: usize, foe: Option<&Enemy>, life: i32) {
@@ -570,11 +624,12 @@ impl Pack {
     pub fn stones(&self) -> usize {
         self.bag.iter().filter(|i| i.id() == Item::STONE).map(|i| i.plus().max(1) as usize).sum()
     }
-    /// Choose what is thrown next: anything but a gem.
+    /// Choose what is thrown next.
     pub fn arm(&mut self, i: usize) -> &'static str {
-        let Some(item) = self.bag.get(i) else { return "Empty" };
-        if item.gem() && item.id() != Item::STONE {
-            return "Not to throw";
+        let Some(&item) = self.bag.get(i) else { return "Empty" };
+        // (the first one of a kind is thrown first)
+        if let Some(first) = self.bag.iter().position(|other| other.id() == item.id()) {
+            self.bag.swap(first, i);
         }
         self.hand = if item.id() == Item::STONE { 0 } else { item.id() };
         "Guard + Low in a fight"
@@ -587,14 +642,14 @@ impl Pack {
     }
     /// What is thrown next beside stones: its name, how many there are and their damage.
     pub fn ready(&self) -> Option<(String, usize, Thing)> {
-        let item = Item::new(self.hand);
+        let mut all = self.bag.iter().filter(|i| i.id() == self.hand);
+        let item = *all.next()?;
         let row = item.row()?;
-        let n = self.bag.iter().filter(|i| i.id() == self.hand).count();
-        let thing = Thing { id: self.hand, kind: self.kind(item) as u8, damage: row.damage.into(), blast: row.action == Use::Dynamite };
-        (n > 0).then(|| (self.name(item), n, thing))
+        let thing = Thing { item, kind: self.kind(item) as u8, damage: row.damage.into(), blast: row.action == Use::Dynamite };
+        Some((self.name(item), 1 + all.count(), thing))
     }
     pub fn stone() -> Thing {
-        Thing { id: Item::STONE, kind: Item::new(Item::STONE).row().map_or(0, |r| r.kind), damage: 0, blast: false }
+        Thing { item: Item::with(Item::STONE, 1), kind: Item::new(Item::STONE).row().map_or(0, |r| r.kind), damage: 0, blast: false }
     }
     pub fn hurl(&mut self) {
         if let Some(i) = self.bag.iter().position(|i| i.id() == self.hand) {
@@ -654,6 +709,30 @@ impl Pack {
             at = at.saturating_sub(usize::from(*chance));
             hit
         })?;
+        self.roll(*id, dungeon)
+    }
+    /// What an opponent wears when it comes (0x8008cf3c).
+    pub fn dress(&mut self, slot: usize, dungeon: usize) -> [Option<Item>; 5] {
+        let dungeon = dungeon - usize::from(dungeon > 4);
+        let worn = enemy(slot).map_or(&[][..], |e| &e.worn);
+        std::array::from_fn(|i| self.roll(*worn.get(i)?, dungeon).map(|item| Item(item.0 | Item::OWN)))
+    }
+    /// The worn gems that a beaten opponent leaves. A bad one that the hero threw at it has become better (0x8008d888).
+    pub fn strip(&mut self, gems: [Option<Item>; 5]) -> Vec<Item> {
+        let mut left = Vec::new();
+        for gem in gems.into_iter().flatten().filter(|g| g.id() != Item::FOOD) {
+            left.push(if gem.is(Item::OWN) {
+                Item(gem.0 & !Item::OWN)
+            } else if gem.plus() < 0 {
+                let plus = (i32::from(gem.plus()) + 1 + self.random(4) as i32).min(0);
+                Item(gem.0 & 0xff_ffff | u32::from(plus as i8 as u8) << 24)
+            } else {
+                gem
+            });
+        }
+        left
+    }
+    fn roll(&mut self, id: u8, dungeon: usize) -> Option<Item> {
         Some(match id {
             255 => Item::new(self.pick(dungeon, 1, 29)),
             254 => Item::with(Item::MONEY, 1 + self.random(64) as i8),
@@ -669,8 +748,8 @@ impl Pack {
             }
             252 => Item::with(Item::STONE, 1 + self.random(4) as i8),
             // (0x80093798 never puts it down)
-            &Item::FOOD => return None,
-            _ => Item::new(*id),
+            Item::FOOD => return None,
+            _ => Item::new(id),
         })
         .filter(|item| item.id() != Item::FOOD)
     }
@@ -838,7 +917,7 @@ impl Pack {
                 if *hp < self.max_hp {
                     return "Only with full life".into();
                 }
-                gem.0 = gem.0 & !0xff | u32::from(Item::FULL);
+                gem = gem.filled();
                 *hp = 1;
             }
             self.gems[index] = Some(gem);
@@ -961,9 +1040,9 @@ mod tests {
         p.gain(2, 60_000);
         assert_eq!(p.levels[2], TOP);
         // (nothing to learn from who is much weaker)
-        let foe = Enemy { speed: 128, life: 50, levels: [1; 13], drops: vec![] };
+        let foe = Enemy { speed: 128, life: 50, levels: [1; 13], drops: vec![], worn: vec![] };
         p.levels[3] = 6;
-        assert_eq!(p.strike(3, Some(&foe), 8), 18);
+        assert_eq!(p.strike(3, Some(&foe), 0, 8), 18);
         p.learn(3, Some(&foe), true);
         assert_eq!(p.xp[3], 0);
         p.levels[3] = 5;
@@ -1078,7 +1157,7 @@ mod tests {
         p.bag = vec![Item::new(Item::BONE), Item::with(Item::STONE, 1)];
         assert_eq!(p.ready(), None);
         p.use_item(0, &mut hp, None);
-        assert_eq!(p.ready(), Some(("Sm Bone".into(), 1, Thing { id: Item::BONE, kind: 42, damage: 30, blast: false })));
+        assert_eq!(p.ready(), Some(("Sm Bone".into(), 1, Thing { item: Item::new(Item::BONE), kind: 42, damage: 30, blast: false })));
         p.hurl();
         assert_eq!((p.ready(), p.stones()), (None, 1));
         Ok(())
@@ -1143,5 +1222,35 @@ mod tests {
         assert!(!p.reveals);
         p.use_item(0, &mut hp, None);
         assert!(p.reveals && p.bag.is_empty());
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn opponents_leave_what_they_wear() -> anyhow::Result<()> {
+        use anyhow::Context;
+        load(&std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?));
+        let mut p = Pack::new(9);
+        // (the gem that is full of life)
+        let own = p.dress(114, 5);
+        assert_eq!(p.strip(own), [Item::new(Item::FULL)]);
+        let all: Vec<_> = (0..200).filter(|&s| p.dress(s, 1)[0].is_some()).collect();
+        assert_eq!(all.len(), 22);
+        for _ in 0..200 {
+            let worn = p.dress(108, 5);
+            assert!(worn[0].is_some_and(|g| g.is(Item::OWN)) && worn[1..] == [None; 4]);
+            assert!(p.strip(worn).iter().all(|g| !g.is(Item::OWN)));
+            // What the hero threw comes back better, but not good.
+            let bad = Item(Item::with(Item::HAND, -6).0 | Item::CURSED);
+            let better = p.strip([Some(bad), Some(Item::with(Item::FOOT, 3)), None, None, None]);
+            assert!((-5..=-2).contains(&better[0].plus()) && better[0].cursed() && better[1].plus() == 3);
+            assert_eq!(p.strip([Some(Item::with(Item::HAND, -1)); 5]), [Item::with(Item::HAND, 0); 5]);
+        }
+        // Its gems count for its blows, and against those of the hero.
+        let foe = enemy(114).context("opponent")?;
+        let gems = [Item::HAND, Item::ATTACK, Item::DEFENCE].map(|id| Some(Item::with(id, 3)));
+        let foe = Rival::dressed(foe, [gems[0], gems[1], gems[2], None, None]);
+        assert_eq!((foe.plus(2), foe.plus(4), foe.plus(GRAB)), ([8, 4], [4, 4], [4, 4]));
+        assert!(p.suffer(2, Some(&foe.enemy), 8, 40) > p.suffer(2, Some(&foe.enemy), 0, 40));
+        assert!(p.strike(2, Some(&foe.enemy), 4, 40) < p.strike(2, Some(&foe.enemy), 0, 40));
+        Ok(())
     }
 }

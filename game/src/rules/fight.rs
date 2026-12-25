@@ -1282,12 +1282,13 @@ impl Duel<'_> {
     fn damage(&self, hero: &mut Pack, part: usize, damage: i32) -> i32 {
         let foe = self.foe.map(|f| &f.enemy);
         let status = self.foe.map(Rival::status);
+        let [attack, defence] = self.foe.map_or([0; 2], |f| f.plus(part));
         match (self.offensive, self.guard) {
             (true, false) => {
-                let damage = hero.strike(part, foe, damage);
+                let damage = hero.strike(part, foe, defence, damage);
                 status.map_or(damage, |s| s.bears(damage))
             }
-            (false, false) => hero.suffer(part, foe, status.map_or(damage, |s| s.swings(damage))),
+            (false, false) => hero.suffer(part, foe, attack, status.map_or(damage, |s| s.swings(damage))),
             (false, true) => {
                 hero.guard(part, foe, self.life);
                 damage
@@ -1534,6 +1535,11 @@ impl Fight {
                 self.quest.iter_mut().for_each(|q| q.learned(id));
                 continue;
             }
+            if let (Some(gem), Some(rival)) = (strike.gem(), &mut self.rival) {
+                self.bursts.push(Burst::new(burst::Kind::Guard, strike.touch.point, self.ticks));
+                rival.wear(gem, &mut self.players[1].hp);
+                continue;
+            }
             if strike.catches() {
                 self.capture_hp = Some(foe.hp);
             }
@@ -1600,6 +1606,9 @@ impl Fight {
             && stats.revive()
         {
             self.players[0].hp = stats.max_hp.into();
+        }
+        if let Some(rival) = self.rival.as_mut().filter(|_| self.capture_hp.is_none()) {
+            rival.revive(&mut self.players[1].hp);
         }
         // (a throw is played to its end)
         if self.pair.is_some() {

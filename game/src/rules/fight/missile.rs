@@ -110,8 +110,7 @@ impl Cast {
 /// Something a hero can throw. A stone does no damage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thing {
-    /// The number of the item.
-    pub id: u8,
+    pub item: Item,
     /// Its model.
     pub kind: u8,
     pub damage: i32,
@@ -119,19 +118,15 @@ pub struct Thing {
     pub blast: bool,
 }
 impl Thing {
-    /// As it lies on the floor.
-    pub fn item(&self) -> Item {
-        Item::with(self.id, i8::from(self.stone()))
-    }
     fn potion(&self) -> bool {
-        self.item().potion()
+        self.item.potion()
     }
     /// Food hardly hurts, and falls down after it (0x80094248).
     fn food(&self) -> bool {
         self.damage == 1
     }
     fn stone(&self) -> bool {
-        self.id == Item::STONE
+        self.item.id() == Item::STONE
     }
 }
 #[derive(Clone, Copy)]
@@ -158,7 +153,11 @@ pub(super) struct Strike {
 impl Strike {
     /// The potion that broke on somebody.
     pub fn potion(&self) -> Option<u8> {
-        self.thing.filter(Thing::potion).map(|t| t.id)
+        self.thing.filter(Thing::potion).map(|t| t.item.id())
+    }
+    /// The gem that somebody wears from now on.
+    pub fn gem(&self) -> Option<Item> {
+        self.thing.map(|t| t.item).filter(|item| item.gem())
     }
     pub fn catches(&self) -> bool {
         self.thing.is_some_and(|t| t.stone())
@@ -314,7 +313,10 @@ impl Missiles {
         let touch = p.step(foe);
         let thing = p.thing;
         let stone = thing.is_some_and(|t| t.stone());
-        let hit = touch.filter(|_| !stone || foe.hp <= Progress::weak(rival.map(|r| &r.enemy)));
+        let hit = touch.filter(|_| match thing.map(|t| t.item) {
+            Some(item) if item.gem() => rival.is_some_and(|r| r.accepts(item, foe.hp)),
+            _ => !stone || foe.hp <= Progress::weak(rival.map(|r| &r.enemy)),
+        });
         if hit.is_some() {
             if thing.is_some_and(|t| t.food()) {
                 let back = p.velocity * Vec3::new(-0.5, 0.5, -0.5);
@@ -453,7 +455,7 @@ impl Motion {
 mod tests {
     use super::*;
     fn thrown(damage: i32) -> Projectile {
-        let thing = Thing { id: 59, kind: 42, damage, blast: false };
+        let thing = Thing { item: Item::new(59), kind: 42, damage, blast: false };
         Projectile::thrown(thing, Vec3::Y * 1400., Vec3::new(0., UP, AHEAD))
     }
     #[test]
@@ -546,7 +548,7 @@ mod tests {
     #[ignore = "requires OK_TOBAL2_EXPORT"]
     fn the_hands_let_go_in_the_middle_of_the_clip() -> Result<()> {
         let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
-        let bone = Thing { id: 59, kind: 42, damage: 30, blast: false };
+        let bone = Thing { item: Item::new(59), kind: 42, damage: 30, blast: false };
         let mut f = Fight::load(&root)?;
         f.players[1].hp = HEALTH;
         assert!(f.hurl(bone));
@@ -622,6 +624,48 @@ mod tests {
         let food = throw(75, 0.)?;
         assert_eq!((food.hits[0], food.missiles.fallen.len()), (1, 1));
         assert_eq!(food.players[1].hp, life - 1);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn an_opponent_wears_the_gem_that_hits_it() -> Result<()> {
+        use crate::rules::quest::items::{self, Pack};
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        items::load(&root);
+        let slot = (0..200).find(|&s| items::enemy(s).is_some_and(|e| e.life == 100)).context("opponent")?;
+        let throw = |gem: Item, worn: [Option<Item>; 5], hp: i32| -> Result<Fight> {
+            let mut pack = Pack::new(1);
+            pack.insert(gem);
+            pack.arm(0);
+            let mut f = Fight::matchup(&root, [Pick::first(0), Pick::first(slot)])?;
+            f.rival = Some(Rival::dressed(items::enemy(slot).context("opponent")?, worn));
+            f.quest = Some(Pack::new(1));
+            f.players[1].hp = hp;
+            assert!(f.hurl(pack.ready().context("in hand")?.2));
+            for _ in 0..75 {
+                f.step([Pad::default(); 2]);
+            }
+            Ok(f)
+        };
+        let gems = |f: &Fight| f.rival.as_ref().map(|r| r.gems().into_iter().flatten().collect::<Vec<_>>()).unwrap_or_default();
+        // A bad gem of life: 5 percent less for each, and no other damage.
+        let bad = Item::with(31, -4);
+        let f = throw(bad, [None; 5], 100)?;
+        assert_eq!((f.players[1].hp, gems(&f), f.missiles.all().count()), (80, vec![bad], 0));
+        // It takes no sixth one.
+        let full = [Some(Item::with(33, 2)); 5];
+        let f = throw(bad, full, 100)?;
+        assert_eq!((f.players[1].hp, gems(&f).len(), f.missiles.all().count()), (100, 5, 1));
+        // The empty gem takes a full life only, and gives it back once.
+        let f = throw(Item::new(39), [None; 5], 99)?;
+        assert_eq!((f.players[1].hp, gems(&f).len()), (99, 0));
+        let mut f = throw(Item::new(39), [None; 5], 100)?;
+        assert_eq!((f.players[1].hp, gems(&f)), (1, vec![Item::new(40)]));
+        for life in [100, 0] {
+            f.players[1].hp = 0;
+            f.step([Pad::default(); 2]);
+            assert_eq!((f.players[1].hp, gems(&f).len()), (life, 0));
+        }
         Ok(())
     }
 }
