@@ -81,6 +81,8 @@ const EDGED: f32 = 3.38;
 const BRINK: f32 = 1536.;
 /// What a body in the air falls faster by, per tick (0x800f8414).
 const GRAVITY: f32 = 677. / 64.;
+/// The angle at which a fall begins (0x8004eec8).
+const THROWN: f32 = 853. / 4096. * std::f32::consts::TAU;
 /// How far one turns to its opponent per tick (0x80036154).
 const TURN: f32 = 32. / 4096. * std::f32::consts::TAU;
 /// An angle of the disc, which counts the other way round.
@@ -1162,7 +1164,10 @@ impl Fighter {
             _ => 983,
         };
         let part = if b.guarded { 1. } else { b.push[usize::from(last)] } * if self.low { 0.5 } else { 1. };
-        self.slide = b.way * part * 4. * ((2 * raw * force) as f32 / weight).sqrt();
+        // (most of what throws one off its feet goes up)
+        let falls = !b.guarded && (last || b.drops);
+        let (power, ahead) = if falls { (damage, THROWN.cos()) } else { (raw, 1.) };
+        self.slide = b.way * part * ahead * 4. * ((2 * power * force) as f32 / weight).sqrt();
         if b.guarded {
             self.taken = 0;
             self.stun = (raw * 3 / 8 + b.left / 8 + 5).clamp(0, 192) as u8;
@@ -2082,6 +2087,24 @@ mod roster_tests {
             assert!(top(&high) > top(&low), "{id}");
             assert!(high.iter().chain(&low).all(|y| *y > -50.), "{id}: {high:?}");
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_spell_from_the_middle_leaves_one_in_the_ring() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut f = Fight::matchup(&root, [Pick::first(0), Pick::first(3)])?;
+        f.step([Pad::default(); 2]);
+        f.step([Pad { buttons: 3, ..Pad::default() }, Pad::default()]);
+        let from = f.players[1].pos;
+        let mut far = 0_f32;
+        for _ in 0..200 {
+            f.step([Pad::default(); 2]);
+            if f.players[1].hp < HEALTH && f.players[1].fallen().is_some() {
+                far = far.max(f.players[1].pos.distance(from));
+            }
+        }
+        assert!((800. ..3000.).contains(&far) && !f.ring_out, "{far}");
         Ok(())
     }
 }
