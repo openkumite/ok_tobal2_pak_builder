@@ -137,9 +137,9 @@ use super::super::{
     menu::{adventure::Panel, Menu, Mode},
 };
 use crate::rules::quest::{
-    field::{Event, Place},
+    field::{Event, Place, Plot, Side},
     items::{rules, Item, Pack, Status, SHELF, STATS},
-    DUNGEONS,
+    Quest, DUNGEONS,
 };
 const GOLD: [u8; 3] = [255, 200, 35];
 const WHITE: [u8; 3] = [232, 240, 255];
@@ -272,6 +272,12 @@ impl MatchScene {
         let bag = &q.pack;
         hud::name(out, &self.hud, &player.name, 16, 42, false, [255, 116, 17]);
         effects(out, 120, 44, &bag.status, tick);
+        let chart = field.chart();
+        // The line of text leaves the corner of the map free.
+        let bar = |out: &mut Frame, s: &str| if chart.is_some() { bar_in(out, 306, s) } else { bar(out, s) };
+        if let Some(plots) = &chart {
+            map(out, &self.hud, plots, field.width, q, tick);
+        }
         out.rect([10, 65, 196, 17], [165, 170, 186]);
         out.rect([12, 67, 192, 13], [23, 16, 23]);
         out.rect([14, 69, 188, 9], [140, 12, 24]);
@@ -472,8 +478,39 @@ fn diamond(out: &mut Frame, x: i32, y: i32, color: [u8; 3]) {
     }
 }
 fn bar(out: &mut Frame, s: &str) {
-    window(out, 34, 411, 444, 37);
-    text(out, 256 - 17 * s.len().min(24) / 2, 422, s, GOLD);
+    bar_in(out, 444, s);
+}
+fn bar_in(out: &mut Frame, width: usize, s: &str) {
+    window(out, 34, 411, width, 37);
+    text(out, 34 + width / 2 - 17 * s.len().min(width / 17 - 2) / 2, 422, s, GOLD);
+}
+/// The map of a floor, and on it the hero as an arrow (0x8006ac04).
+fn map(out: &mut Frame, mem: &Vram, plots: &[Plot], width: usize, q: &Quest, tick: u32) {
+    const AT: [i32; 2] = [352, 336];
+    let size = if width < 17 { 8 } else { 5 };
+    for plot in plots {
+        let [x, y] = [0, 1].map(|i| AT[i] + plot.at[i] * size);
+        out.block([x, y], [size; 2], if plot.shaft { [255, 0, 0] } else { [0, 0, 80] });
+        let far = size - 1;
+        let lines = [([x, y], [size, 1]), ([x, y], [1, size]), ([x, y + far], [size, 1]), ([x + far, y], [1, size])];
+        for (side, (at, size)) in plot.sides.into_iter().zip(lines) {
+            match side {
+                Side::Open => {}
+                Side::Wall => out.block(at, size, [128, 128, 255]),
+                Side::Door => out.block(at, size, [255, 0, 0]),
+            }
+        }
+    }
+    let middle = Vec2::from_array([0, 1].map(|i| (AT[i] + size / 2 + (q.pos[i] * size).div_euclid(TILE)) as f32));
+    let ahead = coords(q.face).normalize_or(Vec2::NEG_Y);
+    let pulse = (tick << 3 & 255) as f32;
+    let corner = |by: Vec2, color| {
+        let at = middle + by;
+        raster::Vertex { pos: Vec3::new(at.x, at.y, 1.), uv: Vec2::ZERO, color }
+    };
+    let back = Vec3::new(255., pulse, pulse);
+    out.clear_depth();
+    out.triangle(mem, None, [corner(ahead * 9., Vec3::new(pulse, 255., 255.)), corner((-ahead + ahead.perp()) * 5., back), corner((-ahead - ahead.perp()) * 5., back)]);
 }
 fn window(out: &mut Frame, x: usize, y: usize, w: usize, h: usize) {
     out.rect([x, y, w, h], [204, 208, 221]);

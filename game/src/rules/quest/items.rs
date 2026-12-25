@@ -220,6 +220,9 @@ pub struct Pack {
     /// Ticks since the last bit of stamina was used.
     hunger: u16,
     pub status: Status,
+    /// The whole floor is to come on the map.
+    #[serde(skip)]
+    pub reveals: bool,
     /// Ticks during which stamina and poison advance.
     pub time: u32,
     /// Dialogue and inventory ticks count towards play time only.
@@ -253,6 +256,7 @@ impl Default for Pack {
             base_stamina: 400,
             hunger: 0,
             status: Status::default(),
+            reveals: false,
             time: 0,
             other_ticks: 0,
             colors: Vec::new(),
@@ -681,6 +685,7 @@ impl Pack {
             25 => self.polish(true, -1),
             26 => self.poison(dose as u8 - 1, ticks),
             27 => self.poison(dose as u8, ticks),
+            28 => self.reveals = true,
             30 => {
                 self.bless();
                 let id = 1 + self.random(7) as u8;
@@ -1023,5 +1028,15 @@ mod tests {
             }
         }
         Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn super_shows_the_whole_floor() {
+        let mut p = Pack { bag: vec![Item::new(11), Item::new(28)], ..Pack::default() };
+        let mut hp = 100;
+        p.use_item(0, &mut hp, None);
+        assert!(!p.reveals);
+        p.use_item(0, &mut hp, None);
+        assert!(p.reveals && p.bag.is_empty());
     }
 }

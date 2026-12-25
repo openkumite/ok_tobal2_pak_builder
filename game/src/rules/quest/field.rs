@@ -100,9 +100,27 @@ pub struct Field {
     pub cells: Vec<u8>,
     pub spawn: Point,
     pub sites: Vec<Site>,
+    /// Whether there is a map of it in the corner of the picture.
+    charted: bool,
+    /// The tiles that are on this map, a bit each.
+    seen: Vec<u64>,
     walkable: BTreeSet<Point>,
     walls: BTreeSet<Edge>,
     ground: Ground,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Open,
+    Wall,
+    Door,
+}
+/// A tile on the map in the corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plot {
+    pub at: Point,
+    pub shaft: bool,
+    /// At -z, -x, +z and +x.
+    pub sides: [Side; 4],
 }
 /// Two neighbouring tiles, the lower one first.
 type Edge = [Point; 2];
@@ -183,7 +201,21 @@ impl Field {
         let shaft = floor.tiles().find(|t| t.floor == SHAFT).map(|t| [t.x as i32, t.y as i32]).filter(|t| order.contains(t));
         let of = (q.place, q.dungeon, q.floor, q.seed);
         let made = plan.level.is_some();
-        let mut field = Self { of, made, dice: q.seed | 1, room, width: floor.width, spawn: [0; 2], sites: Vec::new(), walkable: order.iter().copied().collect(), walls, ground, cells };
+        let mut field = Self {
+            of,
+            made,
+            dice: q.seed | 1,
+            room,
+            width: floor.width,
+            charted: scene.header.get(72).is_some_and(|&n| n == 1),
+            seen: vec![0; floor.height],
+            spawn: [0; 2],
+            sites: Vec::new(),
+            walkable: order.iter().copied().collect(),
+            walls,
+            ground,
+            cells,
+        };
         let beside = |tile| field.beside(tile).with_context(|| format!("No room on {tile:?} of Quest room {room}"));
         let mut sites = Vec::new();
         let mut spawn = beside(entry)?;
@@ -377,9 +409,35 @@ impl Field {
         let to = if narrow { center(tile) } else { at };
         self.settle(to, 0).map_or(at, |s| s.0)
     }
-    /// One tick of what moves by itself.
-    pub fn step(&mut self) {
+    /// One tick of what moves by itself, and of the map, which gets the tiles about the hero (0x8006ae78).
+    pub fn step(&mut self, hero: Point) {
         self.ground.gates.step();
+        let [x, y] = walker::tile(hero);
+        for (row, seen) in (0..).zip(&mut self.seen) {
+            if (row - y).abs() <= 1 {
+                *seen |= (x - 1..=x + 1).filter(|n| (0..64).contains(n)).map(|n| 1 << n).sum::<u64>();
+            }
+        }
+    }
+    /// The whole floor comes on the map.
+    pub fn reveal(&mut self) {
+        self.seen.fill(!0);
+    }
+    /// The tiles of the map, if there is one.
+    pub fn chart(&self) -> Option<Vec<Plot>> {
+        let floor = Floor { width: self.width, height: self.seen.len(), entry: [0; 2], cells: &self.cells, events: &[] };
+        let plot = |tile: Tile| {
+            let at = [tile.x as i32, tile.y as i32];
+            let door = |side: u8| self.cells[(tile.y * self.width + tile.x) * 17 + 6 + usize::from(side)] != 0 || self.ground.gates.at.contains(&(at, side));
+            let sides = [0, 1, 2, 3].map(|side| match tile.walls[usize::from(side)] {
+                _ if door(side) => Side::Door,
+                0 => Side::Open,
+                _ => Side::Wall,
+            });
+            Plot { at, shaft: tile.floor == SHAFT, sides }
+        };
+        let seen = |tile: &Tile| tile.area != 0 && self.seen[tile.y] >> tile.x & 1 != 0;
+        self.charted.then(|| floor.tiles().filter(seen).map(plot).collect())
     }
     /// The same floor after a fight: those who walk about are where they were.
     pub fn go_on(&mut self, old: &Self) {
@@ -387,6 +445,7 @@ impl Field {
             self.sites.clone_from(&old.sites);
             self.dice = old.dice;
             self.ground.gates.clone_from(&old.ground.gates);
+            self.seen.clone_from(&old.seen);
         }
     }
     /// One tick of the opponents, who look for the nearest of the heroes.
@@ -693,6 +752,40 @@ mod tests {
     }
     #[test]
     #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_map_grows_with_every_step_and_is_kept_after_a_fight() -> Result<()> {
+        let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut q = Quest::new(0, 11);
+        for place in [Place::Town, Place::Inn, Place::Temple] {
+            q.visit(place);
+            assert_eq!(Field::load(&path, &q)?.chart(), None);
+        }
+        q.visit(Place::Dungeon);
+        q.floor = 1;
+        let mut field = Field::load(&path, &q)?;
+        let count = |f: &Field| f.chart().map_or(0, |c| c.len());
+        assert_eq!(count(&field), 0);
+        field.step(field.spawn);
+        let first = count(&field);
+        assert!((3..=9).contains(&first), "{first}");
+        field.step([field.spawn[0] + TILE, field.spawn[1]]);
+        field.step([field.spawn[0], field.spawn[1] + TILE]);
+        assert!(count(&field) > first);
+        let mut next = Field::load(&path, &q)?;
+        next.go_on(&field);
+        assert_eq!(next.chart(), field.chart());
+        next.reveal();
+        let all = next.chart().context("map")?;
+        assert_eq!(all.len(), next.walkable.len());
+        // (some holes come later)
+        let holes = next.sites.iter().filter(|s| s.event == Event::Stairs && s.after == 0).count();
+        assert_eq!(all.iter().filter(|p| p.shaft).count(), holes);
+        assert!(all.iter().all(|p| !p.sides.contains(&Side::Door)));
+        next.shut(next.spawn);
+        assert!(next.chart().context("map")?.iter().any(|p| p.sides.contains(&Side::Door)));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
     fn gates_keep_a_fight_in_its_room_and_open_after_it() -> Result<()> {
         let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
         for dungeon in 0..DEPTH.len() as u8 {
@@ -738,7 +831,7 @@ mod tests {
                 assert!(!field.gates().at.is_empty(), "{dungeon} {at:?}");
                 assert_eq!(left(&field), 0, "{dungeon} {at:?}");
                 field.unshut();
-                (0..200).for_each(|_| field.step());
+                (0..200).for_each(|_| field.step(from));
                 assert!(field.gates().at.is_empty());
                 assert!(left(&field) > 0, "{dungeon} {at:?}");
             }
