@@ -934,11 +934,7 @@ impl Pack {
         if self.status.poison > 0 {
             self.said.say("Cured");
         }
-        self.bless();
-    }
-    /// The priest, or a White potion, makes cursed gems usual ones.
-    pub fn bless(&mut self) {
-        for gem in self.gems.iter_mut().flatten().chain(&mut self.bag).chain(&mut self.held) {
+        for gem in self.gems.iter_mut().flatten() {
             gem.0 &= !Item::CURSED;
         }
         self.status.poison = 0;
@@ -947,10 +943,6 @@ impl Pack {
     pub fn calm(&mut self) {
         self.status = Status::default();
         self.hunger = 0;
-    }
-    pub fn rested(&mut self) {
-        self.stamina = self.max_stamina;
-        self.status.poison = 0;
     }
     /// By how much the stamina changes, as the game shows it.
     fn feed(&mut self, amount: i32) -> i32 {
@@ -1293,7 +1285,7 @@ mod tests {
         p.use_item(0, &mut hp, None);
         assert_eq!(p.bonus(DEFENCE), -1);
         assert!(!p.frees(0));
-        p.bless();
+        p.cure();
         assert!(p.frees(0) && p.change(0, 1, &mut hp));
         assert!(p.gems[0].is_none());
         // A full life goes into the gem, and comes back in need.

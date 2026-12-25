@@ -180,14 +180,14 @@ entrance and individual encounter and pickup positions reset once.
    an attack to advance dialogue or Back to skip the opening.
 2. Walk using the directional pad or WASD. The camera follows behind the hero: up walks ahead, down
    back, and left and right go around to that side. Tap up twice and hold it to run, and bend the run
-   with left and right. It takes a moment to run down. Use the first attack (F) to interact with a nearby marker
-   or villager. You wake up in a room of the inn. Its door leads to the lobby, and the door there to
+   with left and right. It takes a moment to run down. Use the first attack (F) to talk to a villager
+   or take a thing. You wake up in a room of the inn. Its door leads to the lobby, and the door there to
    town.
-3. Walk into a door or passage to go through it, or press F near its marker. Tagaro has the shop,
+3. Walk into a door or passage to go through it, or press F near it. Tagaro has the shop,
    the inn, the temple, the elder's house, a warehouse, a gate in the west and one in the east, and
    Practice, the first dungeon.
 4. Approaching an enemy starts a fight in the room. Look for the hole that leads down and step into
-   it, or press F at its green marker. Press Start after a battle to resume the expedition. As in
+   it, or press F at it. Press Start after a battle to resume the expedition. As in
    the original, there is no way back up: the way out is behind the last opponent, who leaves a
    rock. Take it, and the door opens.
 5. The story opens the other dungeons one after the other. Show the rock to the archaeologist in the
@@ -239,7 +239,7 @@ Saves made before this update count earlier walking and resting time only.
 - **Equip** has five slots. Choose a slot and a gem in the bag: the two change places, and an empty place of the bag
   takes the gem off. Its plus shows once it is worn. Gems raise life
   and stamina by percents, or the levels of hands, feet, throws, all attacks or the defence. A cursed one stays
-  until the priest or a White potion lifts the curse. An empty Life gem takes the life of a healthy hero and gives it
+  until a White potion lifts the curse. An empty Life gem takes the life of a healthy hero and gives it
   back in need.
 - To mix two things of the bag, press high on the first one and choose the second. Two potions become the one whose
   color is nearest to the sum of both. Two gems add up their plus, and the first one stays; stones only go with stones.
@@ -305,8 +305,8 @@ they have talked. All doors and passages are where the disc has them, lead to wh
 and are shut, ask or open by the original's rules. A test walks through each of them, from every
 door, and checks that the hero is never caught. The hero can jump down from what is high outside of
 the dungeons, and steep rocks push him away on the way. How near a door is walked through is our
-estimate, and one who still holds the direction does not go back at once. The names of the maps, the
-bed that heals and the marker that lifts curses are ours too.
+estimate, and one who still holds the direction does not go back at once. The names that a door shows are
+ours too.
 
 The camera and the walk of a single hero are the original's. The camera stands behind him, 4915
 units back and 7800 up in the open and in houses, 6041 back and 1228 up in the dungeons, as the map
@@ -320,9 +320,8 @@ A quest from before these maps goes on where it was. What the hero must have don
 counts as done.
 
 The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the
-end of those, are drawn as the original makes them. Markers stand in for the other objects. The houses have their doors, which the hero
-opens with his hand and walks through as in the original; a shut one is a wall. Heroes of a party wait while it swings open. Other animated
-objects still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
+end of those, are drawn as the original makes them. The houses have their doors, which the hero
+opens with his hand and walks through as in the original; a shut one is a wall. Heroes of a party wait while it swings open. The Food gem has no effect that we found, and no opponent leaves one. A
 throw does not fit a hero of another size well, and the original has nothing for that either: its scale changes the body, not the way of a motion. The button that mixes in the bag is ours. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
