@@ -147,6 +147,12 @@ impl Group {
             }
             self.players[i].advance(pad, pos[j]);
         }
+        for (i, target) in targets.iter().enumerate().take(n) {
+            let Some(j) = target.filter(|&j| j != i) else { continue };
+            let (left, right) = self.players.split_at_mut(i.max(j));
+            let (a, b) = if i < j { (&mut left[i], &right[0]) } else { (&mut right[0], &left[j]) };
+            a.watch(b);
+        }
         self.players.iter_mut().for_each(Fighter::measure);
         for i in 0..n {
             for j in i + 1..n {

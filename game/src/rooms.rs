@@ -453,7 +453,7 @@ impl MatchScene {
         };
         let project = |p| if heroes.is_empty() { cam.actor(p) } else { view.project(p + world(offset)) };
         if heroes.is_empty() {
-            self.stage.draw(out, &cam);
+            self.stage.sky.draw(out, cam.right.to_angle());
         } else if let Some(room) = &mut self.room {
             room.draw(out, &view);
         } else {
@@ -476,6 +476,15 @@ impl MatchScene {
             }
             let shift = world(places[i] - a.pos);
             body.draw_pose(out, a, &self.stage.lights, |v| project(v + shift));
+        }
+        if heroes.is_empty() {
+            self.stage.ground(out, &cam);
+        }
+        for (i, a) in g.players.iter().enumerate() {
+            if a.hp == 0 && g.ended == 0 {
+                continue;
+            }
+            let shift = world(places[i] - a.pos);
             let tag = project(a.target(3) + shift + Vec3::Y * if walking { 870. } else { 480. });
             if tag.z > 1. && (14.0..490.).contains(&tag.x) && (52.0..450.).contains(&tag.y) {
                 let name = if !heroes.is_empty() && i == heroes.len() { "CPU".into() } else { format!("P{}", i + 1) };

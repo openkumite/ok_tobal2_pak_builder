@@ -48,6 +48,8 @@ struct Play {
     loaded: bool,
     /// Ticks the picture before has been going dark.
     fade: Option<u8>,
+    /// The size and the shapes of the last picture, as long as no tick changed anything: a screen may be faster.
+    last: Option<([f32; 2], Vec<kumite_sdk::Draw>)>,
 }
 impl Play {
     fn new() -> Result<Self> {
@@ -74,6 +76,7 @@ impl Play {
             sound: Sound::load(root)?,
             loaded: false,
             fade: None,
+            last: None,
         })
     }
     fn persist(&mut self) -> Result<()> {
@@ -212,6 +215,7 @@ impl Play {
         Ok(true)
     }
     fn update(&mut self, input: &Input) -> Result<()> {
+        self.last = None;
         if let Some(ticks) = &mut self.fade {
             // (the next picture stands still behind this one)
             *ticks += 1;
@@ -331,6 +335,10 @@ impl Play {
         Ok(())
     }
     fn paint(&mut self, view: [f32; 2]) -> Result<()> {
+        if let Some((_, shapes)) = self.last.as_ref().filter(|(size, _)| *size == view) {
+            kumite_sdk::draw(shapes.clone());
+            return Ok(());
+        }
         let mut p = paint::Painter::default();
         if let Some(ticks) = self.fade {
             self.scene.fade(&mut p, ticks);
@@ -345,6 +353,7 @@ impl Play {
         if self.fade.is_none() {
             self.scene.keep(&p);
         }
+        self.last = Some((view, p.0.clone()));
         kumite_sdk::draw(p.0);
         Ok(())
     }

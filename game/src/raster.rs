@@ -22,8 +22,23 @@ pub struct Vertex {
 pub struct Frame {
     pub pixels: Vec<Pixel>,
     margin: usize,
-    z: Vec<f32>,
+    z: Vec<i32>,
+    behind: bool,
+    shades: Shades,
 }
+/// Nothing is drawn there yet. (Four times the same byte is the fastest to fill in.)
+const FAR: i32 = 0x7f7f_7f7f;
+const ONE: i32 = 1 << 16;
+/// Added to the depth of what is behind all else. Half of the numbers are for each.
+const BEHIND: i32 = 1 << 30;
+/// A quarter of [`ONE`] for a unit of depth, which goes to 65535 then.
+const DEEP: f32 = 0.25;
+/// How far beside a side a pixel still belongs to the triangle, in shares of a corner.
+const EDGE: f32 = 0.0001;
+/// Twice the pixels from which on [`Shades`] are worth it.
+const LARGE: f32 = 4000.;
+/// Steps of a corner's place between two pixels.
+const GRID: i64 = 16;
 fn expand(c: u32) -> u8 {
     let c = c.min(31) as u8;
     c << 3 | c >> 2
@@ -38,10 +53,40 @@ pub fn shade(word: u16, tint: [u8; 3], offset: i32) -> Pixel {
     let channel = |shift: u32, light: u8| quantize((((i32::from(word) >> shift) & 31) * i32::from(light)) >> 4, offset);
     [channel(0, tint[0]), channel(5, tint[1]), channel(10, tint[2]), 255]
 }
+/// What [`shade`] makes of all colors with one tint, for each step of the dither. A pixel is the sum of three.
+#[derive(Default)]
+struct Shades {
+    tint: Option<[u8; 3]>,
+    rows: Vec<[[u32; 32]; 3]>,
+}
+impl Shades {
+    fn tint(&mut self, tint: [u8; 3]) {
+        if self.tint == Some(tint) {
+            return;
+        }
+        self.tint = Some(tint);
+        let row = |i: usize| {
+            let of = |channel: usize, value: usize| {
+                let mut only = shade((value << (5 * channel)) as u16, tint, DITHER[i / 4][i % 4]);
+                (0..3).filter(|c| *c != channel).for_each(|c| only[c] = 0);
+                only[3] = if channel == 0 { 255 } else { 0 };
+                u32::from_le_bytes(only)
+            };
+            std::array::from_fn(|channel| std::array::from_fn(|value| of(channel, value)))
+        };
+        self.rows = (0..16).map(row).collect();
+    }
+    #[inline(always)]
+    fn of(&self, word: u16, [x, y]: [usize; 2]) -> Pixel {
+        let row = &self.rows[(y & 3) * 4 + (x & 3)];
+        let [r, g, b] = [0, 5, 10].map(|shift| usize::from(word >> shift) & 31);
+        (row[0][r] | row[1][g] | row[2][b]).to_le_bytes()
+    }
+}
 impl Frame {
     #[allow(clippy::new_without_default)] // (a megabyte: never by accident)
     pub fn new() -> Self {
-        Self { pixels: vec![[0, 0, 0, 255]; W * H], z: vec![f32::INFINITY; W * H], margin: 0 }
+        Self { pixels: vec![[0, 0, 0, 255]; W * H], z: vec![FAR; W * H], margin: 0, behind: false, shades: Shades::default() }
     }
     /// Pixels beside the game's own screen, on each side.
     pub fn margin(&self) -> i32 {
@@ -55,7 +100,7 @@ impl Frame {
         if margin != self.margin {
             self.margin = margin;
             self.pixels = vec![[0, 0, 0, 255]; self.width() * H];
-            self.z = vec![f32::INFINITY; self.width() * H];
+            self.z = vec![FAR; self.width() * H];
         }
     }
     /// The pixels of a row from `x` on.
@@ -100,7 +145,12 @@ impl Frame {
         }
     }
     pub fn clear_depth(&mut self) {
-        self.z.fill(f32::INFINITY)
+        self.behind = false;
+        self.z.fill(FAR)
+    }
+    /// All triangles until the depth is cleared are behind all from before. What is covered costs no color.
+    pub fn behind(&mut self) {
+        self.behind = true;
     }
     pub fn rect(&mut self, [x, y, w, h]: [usize; 4], rgb: [u8; 3]) {
         self.block([x as i32, y as i32], [w as i32, h as i32], rgb);
@@ -119,53 +169,123 @@ impl Frame {
         }
     }
     pub fn triangle(&mut self, mem: &Vram, page: Option<Page>, corners: [Vertex; 3]) {
-        let (width, margin) = (self.width(), Vec3::X * self.margin as f32);
-        let [a, b, c] = corners.map(|v| Vertex { pos: v.pos + margin, ..v });
-        let lo = a.pos.min(b.pos).min(c.pos).max(Vec3::ZERO);
-        let hi = a.pos.max(b.pos).max(c.pos).min(Vec3::new(width as f32, H as f32, f32::MAX));
-        let ab = (b.pos - a.pos).truncate();
-        let ac = (c.pos - a.pos).truncate();
-        let area = ab.perp_dot(ac);
-        if area.abs() < 0.5 || lo.x >= hi.x || lo.y >= hi.y {
+        // (one color is common: an arena has no light of its own)
+        let flat = corners.iter().all(|c| c.color == corners[0].color);
+        let tint = corners[0].color.to_array().map(|c| (c + 0.5) as u8);
+        let Some(Page { page, clut }) = page else {
+            let plain = |[r, g, b]: [u8; 3], offset| {
+                let [r, g, b] = [r, g, b].map(|c| quantize(i32::from(c), offset));
+                Some([r, g, b, 255])
+            };
+            return if flat {
+                let colors = DITHER.map(|row| row.map(|offset| plain(tint, offset)));
+                self.fill_triangle::<true>(corners, |_, _, _, [x, y]| colors[y & 3][x & 3])
+            } else {
+                self.fill_triangle::<false>(corners, |_, _, tint, [x, y]| plain(tint, DITHER[y & 3][x & 3]))
+            };
+        };
+        let texels = mem.sampler(page, clut);
+        let [ab, ac] = [1, 2].map(|i| (corners[i].pos - corners[0].pos).truncate());
+        if flat && ab.perp_dot(ac).abs() > LARGE {
+            let mut shades = std::mem::take(&mut self.shades);
+            shades.tint(tint);
+            self.fill_triangle::<true>(corners, |u, v, _, at| {
+                let word = texels.texel(u, v);
+                (word != 0).then(|| shades.of(word, at))
+            });
+            self.shades = shades;
+        } else if flat {
+            self.fill_triangle::<true>(corners, |u, v, _, [x, y]| {
+                let word = texels.texel(u, v);
+                (word != 0).then(|| shade(word, tint, DITHER[y & 3][x & 3]))
+            });
+        } else {
+            self.fill_triangle::<false>(corners, |u, v, tint, [x, y]| {
+                let word = texels.texel(u, v);
+                (word != 0).then(|| shade(word, tint, DITHER[y & 3][x & 3]))
+            });
+        }
+    }
+    /// Whole numbers do most of the work: the engine makes sure that every sum of floats is the same on all
+    /// processors, which costs more than the sum.
+    /// `color`: of a texel, with a tint unless it is `FLAT`, at a place on the screen; none where it is transparent.
+    #[inline(always)]
+    fn fill_triangle<const FLAT: bool>(&mut self, corners: [Vertex; 3], color: impl Fn(u8, u8, [u8; 3], [usize; 2]) -> Option<Pixel>) {
+        let (width, margin) = (self.width(), self.margin as f32);
+        // (corners are on whole pixels nearly always, and otherwise on sixteenths of them)
+        let grid = |v: f32| (v.clamp(-1e6, 1e6) * GRID as f32) as i64;
+        let [a, b, c] = corners.map(|v| [grid(v.pos.x + margin), grid(v.pos.y)]);
+        let ends = |i: usize, size: usize| (a[i].min(b[i]).min(c[i]).max(0) / GRID, (a[i].max(b[i]).max(c[i]) / GRID).min(size as i64));
+        let ((left, right), (top, bottom)) = (ends(0, width), ends(1, H));
+        // How much the shares of b and c change along a row and from row to row; `area` is a whole one.
+        let mut area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if 2 * area.abs() < GRID * GRID || left >= right || top >= bottom {
             return;
         }
-        let dx = Vec2::new(ac.y, -ab.y) / area;
-        let dy = Vec2::new(-ac.x, ab.x) / area;
-        let offset = lo.truncate() - a.pos.truncate();
-        let mut row = dx * offset.x + dy * offset.y;
-        let bz = b.pos.z - a.pos.z;
-        let cz = c.pos.z - a.pos.z;
-        for y in lo.y as usize..hi.y as usize {
-            let mut uv = row;
-            row += dy;
-            for x in lo.x as usize..hi.x as usize {
-                let Vec2 { x: s, y: t } = uv;
-                uv += dx;
-                if s < -0.0001 || t < -0.0001 || s + t > 1.0001 {
-                    continue;
-                }
-                let i = width * y + x;
-                let z = a.pos.z + bz * s + cz * t;
-                if z >= self.z[i] {
-                    continue;
-                }
-                let w = 1. - s - t;
-                let color = a.color * w + b.color * s + c.color * t;
-                let tint = color.round().to_array().map(|c| c as u8);
-                let offset = DITHER[y & 3][(x + 4 * W - self.margin) & 3];
-                let rgb = if let Some(page) = page {
-                    let uv = (a.uv * w + b.uv * s + c.uv * t).round();
-                    let word = mem.texel(page.page, page.clut, uv.x as u8, uv.y as u8);
-                    if word == 0 {
-                        continue;
+        let sign = area.signum();
+        area *= sign;
+        let [dx, dy] = [[c[1] - a[1], a[1] - b[1]], [a[0] - c[0], b[0] - a[0]]].map(|d| d.map(|v| v * sign * GRID));
+        let near = (area as f32 * EDGE) as i64;
+        let start = [0, 1].map(|i| (dx[i] * (left * GRID - a[0]) + dy[i] * (top * GRID - a[1])) / GRID);
+        // (above none of these its pixel is in the triangle)
+        let mut sides = [start[0] + near, start[1] + near, area - start[0] - start[1] + near];
+        let along = [dx[0], dx[1], -dx[0] - dx[1]];
+        let down = [dy[0], dy[1], -dy[0] - dy[1]];
+        // All that changes over the triangle: texel, color, depth. (Too large a step for a few pixels is right again
+        // after all of them, as whole numbers go round.)
+        let values = |v: &Vertex| [v.uv.x, v.uv.y, v.color.x, v.color.y, v.color.z, v.pos.z * DEEP];
+        let [from, to_b, to_c] = [&corners[0], &corners[1], &corners[2]].map(values);
+        let unit = ONE as f32 / area as f32;
+        let change = |by: [i64; 2]| -> [i32; 6] {
+            let [s, t] = by.map(|v| v as f32 * unit);
+            std::array::from_fn(|i| ((to_b[i] - from[i]) * s + (to_c[i] - from[i]) * t) as i64 as i32)
+        };
+        let (step, fall, begin) = (change(dx), change(dy), change(start));
+        // (half more, to round)
+        let mut line: [i32; 6] = std::array::from_fn(|i| begin[i].wrapping_add((from[i] * ONE as f32) as i32 + if i < 5 { ONE / 2 } else { 0 }));
+        if self.behind {
+            line[5] = line[5].wrapping_add(BEHIND);
+        }
+        for y in top as usize..bottom as usize {
+            let (mut first, mut end) = (0, right - left);
+            for (side, slope) in sides.into_iter().zip(along) {
+                if slope > 0 {
+                    if side < 0 {
+                        first = first.max((slope - 1 - side) / slope);
                     }
-                    shade(word, tint, offset)
-                } else {
-                    let [r, g, b] = tint.map(|c| quantize(i32::from(c), offset));
-                    [r, g, b, 255]
-                };
-                self.z[i] = z;
-                self.pixels[i] = rgb;
+                } else if side < 0 {
+                    end = 0;
+                } else if slope < 0 {
+                    end = end.min(side / -slope + 1);
+                }
+            }
+            let mut now: [i32; 6] = std::array::from_fn(|i| line[i].wrapping_add(step[i].wrapping_mul(first as i32)));
+            line = std::array::from_fn(|i| line[i].wrapping_add(fall[i]));
+            sides = std::array::from_fn(|i| sides[i] + down[i]);
+            if first >= end {
+                continue;
+            }
+            let row = y * width;
+            let (x0, x1) = ((left + first) as usize, (left + end) as usize);
+            let shift = 4 * W - self.margin;
+            let whole = |v: i32| (v >> 16).clamp(0, 255) as u8;
+            for (i, (pixel, z)) in self.pixels[row + x0..row + x1].iter_mut().zip(&mut self.z[row + x0..row + x1]).enumerate() {
+                let [u, v, r, g, b, depth] = now;
+                now[0] = u.wrapping_add(step[0]);
+                now[1] = v.wrapping_add(step[1]);
+                if !FLAT {
+                    now[2] = r.wrapping_add(step[2]);
+                    now[3] = g.wrapping_add(step[3]);
+                    now[4] = b.wrapping_add(step[4]);
+                }
+                now[5] = depth.wrapping_add(step[5]);
+                if depth >= *z {
+                    continue;
+                }
+                let tint = if FLAT { [0; 3] } else { [whole(r), whole(g), whole(b)] };
+                let Some(color) = color(whole(u), whole(v), tint, [x0 + i + shift, y]) else { continue };
+                *z = depth;
+                *pixel = color;
             }
         }
     }
@@ -229,6 +349,19 @@ mod tests {
     }
 
     #[test]
+    fn prepared_shades_are_those_of_each_pixel() {
+        let mut shades = Shades::default();
+        for tint in [[128; 3], [255, 90, 3]] {
+            shades.tint(tint);
+            for (i, word) in [1, 0x7fff, 0x1234, 0xfc1f].into_iter().enumerate() {
+                for (x, offset) in DITHER[i].into_iter().enumerate() {
+                    assert_eq!(shades.of(word, [x + 4, i + 8]), shade(word, tint, offset));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn clipped_triangles_keep_the_closest_visible_texel() {
         let mut frame = Frame::new();
         let mem = Vram::default();
@@ -240,6 +373,9 @@ mod tests {
         assert_eq!(frame.pixels[12 * W + 12], [0, 0, 0, 255]);
         frame.clear_depth();
         frame.triangle(&mem, None, triangle(6., Vec3::Y * 255.));
+        assert_eq!(frame.pixels[W + 1], [0, 255, 0, 255]);
+        frame.behind();
+        frame.triangle(&mem, None, triangle(1., Vec3::X * 255.));
         assert_eq!(frame.pixels[W + 1], [0, 255, 0, 255]);
     }
 }
