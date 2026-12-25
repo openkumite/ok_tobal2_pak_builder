@@ -1525,6 +1525,9 @@ impl Fight {
         self.missiles.settle();
         for i in 0..2 {
             self.missiles.release(i, &mut self.players[i]);
+            if let Some(pack) = self.quest.as_ref().filter(|_| i == 0) {
+                self.missiles.blend(i, pack);
+            }
             let foe = &self.players[1 - i];
             let Some(strike) = self.missiles.fly(i, foe, self.rival.as_ref()) else { continue };
             if let Some(id) = strike.potion() {

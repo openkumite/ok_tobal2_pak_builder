@@ -234,7 +234,8 @@ Saves made before this update count earlier walking and resting time only.
   Life gem leaves a healthy opponent one point of life, but brings it back once. When it is beaten it leaves the
   gems, and the bad ones have become up to four better.
   Both hands lift the thing and throw it straight ahead. It flies in an arc, and dynamite goes off on whom it hits. What
-  misses bounces off walls and the floor, does no harm any more and stays there. One who is struck before the throw drops the thing.
+  misses bounces off walls and the floor, does no harm any more and stays there. If it meets something on the floor
+  before that, and the two mix, the one on the floor takes it up. One who is struck before the throw drops the thing.
 - In a dungeon the corner of the picture has a map, as in the original. It gets the tiles the hero comes near: walls are
   light blue, gates, doors and the hole down are red, and the arrow is the hero. Super shows the whole floor. The map is
   empty again after a game is left and continued. A party has none.
@@ -291,7 +292,7 @@ The flames in the palace, the elder's house and on the last floors, and the ring
 end of those, are drawn as the original makes them. Markers stand in for the other objects. The houses have their doors, which swing open as the
 original's do while the hero waits, but he has no motion of his own for it and a shut one is no wall. Other animated
 objects and the original camera still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
-throw does not fit a hero of another size well. Things do not mix that are thrown at each other. The button that mixes is ours. The route tests exercise the native progression
+throw does not fit a hero of another size well. The button that mixes in the bag is ours. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
 ### Other unlocks

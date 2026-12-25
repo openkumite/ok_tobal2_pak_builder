@@ -207,6 +207,9 @@ impl Group {
         for (i, &target) in targets.iter().enumerate().take(n) {
             let Some(j) = target else { continue };
             self.missiles.release(i, &mut self.players[i]);
+            if let Some(q) = heroes.get(i) {
+                self.missiles.blend(i, &q.pack);
+            }
             let a = &self.players[i];
             let b = &self.players[j];
             let mut contact = a.hit(b);

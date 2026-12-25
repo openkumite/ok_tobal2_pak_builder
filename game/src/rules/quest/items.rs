@@ -644,9 +644,12 @@ impl Pack {
     pub fn ready(&self) -> Option<(String, usize, Thing)> {
         let mut all = self.bag.iter().filter(|i| i.id() == self.hand);
         let item = *all.next()?;
+        Some((self.name(item), 1 + all.count(), self.thing(item)?))
+    }
+    /// An item to throw.
+    pub fn thing(&self, item: Item) -> Option<Thing> {
         let row = item.row()?;
-        let thing = Thing { item, kind: self.kind(item) as u8, damage: row.damage.into(), blast: row.action == Use::Dynamite };
-        Some((self.name(item), 1 + all.count(), thing))
+        Some(Thing { item, kind: self.kind(item) as u8, damage: row.damage.into(), blast: row.action == Use::Dynamite })
     }
     pub fn stone() -> Thing {
         Thing { item: Item::with(Item::STONE, 1), kind: Item::new(Item::STONE).row().map_or(0, |r| r.kind), damage: 0, blast: false }
@@ -659,10 +662,15 @@ impl Pack {
     /// Mix two potions to the one with the nearest color, or add the plus of a gem to another one (0x80093e8c).
     pub fn mix(&mut self, first: usize, second: usize) -> String {
         let (Some(&a), Some(&b)) = (self.bag.get(first), self.bag.get(second)) else { return "Empty".into() };
+        let Some(mixed) = self.blend(a, b).filter(|_| first != second) else { return "These do not mix".into() };
+        self.bag[first] = mixed;
+        self.bag.remove(second);
+        self.name(mixed)
+    }
+    /// What becomes of the first one with the second one in it.
+    pub fn blend(&self, a: Item, b: Item) -> Option<Item> {
         let is = |item: Item, flag| item.row().is_some_and(|r| r.flags & flag != 0);
-        let mixed = if first == second {
-            None
-        } else if is(a, Row::GEM) && is(b, Row::GEM) {
+        if is(a, Row::GEM) && is(b, Row::GEM) {
             // (stones go with stones only)
             let fits = b.plus() != 0 && (b.id() != Item::STONE || a.id() == b.id());
             let plus = (i32::from(a.plus()) + i32::from(b.plus())).clamp(-99, 99) as i8;
@@ -678,11 +686,7 @@ impl Pack {
             (1..=Item::LAST_POTION).min_by_key(|&id| (away(id), self.color(Item::new(id)))).map(Item::new)
         } else {
             None
-        };
-        let Some(mixed) = mixed else { return "These do not mix".into() };
-        self.bag[first] = mixed;
-        self.bag.remove(second);
-        self.name(mixed)
+        }
     }
     pub fn throw(&mut self) {
         let Some(i) = self.bag.iter().position(|i| i.id() == Item::STONE) else { return };

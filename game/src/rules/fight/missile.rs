@@ -1,6 +1,6 @@
 //! What flies: the spells of some fighters, and what a hero of Quest throws (0x8002e230, 0x80093ce0, 0x8008f89c).
 use super::*;
-use crate::rules::quest::items::Item;
+use crate::rules::quest::items::{Item, Pack};
 
 /// The clip in which both hands throw something.
 pub(super) const THROW: u16 = 404;
@@ -13,6 +13,8 @@ const RUB: f32 = 0.75;
 /// A thing lies this high.
 pub const REST: f32 = 100.;
 const LIFE: u8 = 92;
+/// Two things touch if their middles are not farther apart (0x800d5864).
+const MEETS: Vec3 = Vec3::new(512., 400., 512.);
 /// What each point of health in a spell does (0x8004e2dc), and the health that every one costs. It never takes the last point.
 const POWER: i32 = 3;
 const COST: i32 = 20;
@@ -289,6 +291,26 @@ impl Missiles {
     }
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Projectile> {
         self.flying.iter_mut().flatten().chain(&mut self.fallen)
+    }
+    /// What a fighter has thrown goes into something that lies in its way, if the two mix. False where nothing does.
+    pub fn mix(&mut self, i: usize, at: Vec3, lies: &mut Item, pack: &Pack) -> bool {
+        // (what has bounced is too slow for it)
+        let thrown = self.flying[i].as_ref().filter(|p| p.life > 0 && (p.pos - at).abs().cmplt(MEETS).all());
+        let Some(mixed) = thrown.and_then(|p| pack.blend(*lies, p.thing?.item)) else { return false };
+        *lies = mixed;
+        self.flying[i] = None;
+        true
+    }
+    /// The same with what fell down in this fight.
+    pub(super) fn blend(&mut self, i: usize, pack: &Pack) {
+        for k in 0..self.fallen.len() {
+            let p = self.fallen[k];
+            let Some(mut item) = p.thing.map(|t| t.item) else { continue };
+            if self.mix(i, p.pos, &mut item, pack) {
+                self.fallen[k].thing = pack.thing(item);
+                return;
+            }
+        }
     }
     pub fn free(&self, i: usize) -> bool {
         self.flying[i].is_none()
@@ -583,7 +605,7 @@ mod tests {
     #[test]
     #[ignore = "requires OK_TOBAL2_EXPORT"]
     fn a_potion_works_on_whom_it_hits_and_food_falls_down() -> Result<()> {
-        use crate::rules::quest::items::{self, Pack};
+        use crate::rules::quest::items;
         let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
         items::load(&root);
         let slot = (0..200).find(|&s| items::enemy(s).is_some_and(|e| e.life > 150)).context("opponent")?;
@@ -629,7 +651,7 @@ mod tests {
     #[test]
     #[ignore = "requires OK_TOBAL2_EXPORT"]
     fn an_opponent_wears_the_gem_that_hits_it() -> Result<()> {
-        use crate::rules::quest::items::{self, Pack};
+        use crate::rules::quest::items;
         let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
         items::load(&root);
         let slot = (0..200).find(|&s| items::enemy(s).is_some_and(|e| e.life == 100)).context("opponent")?;
@@ -666,6 +688,41 @@ mod tests {
             f.step([Pad::default(); 2]);
             assert_eq!((f.players[1].hp, gems(&f).len()), (life, 0));
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn thrown_things_mix_with_those_on_the_floor() -> Result<()> {
+        use crate::rules::quest::items;
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        items::load(&root);
+        let throw = |lies: Item, thrown: Item, ahead: f32| -> Result<Vec<Item>> {
+            let mut f = Fight::matchup(&root, [Pick::first(0), Pick::first(1)])?;
+            let mut pack = Pack::new(1);
+            pack.insert(thrown);
+            pack.arm(0);
+            let (at, face) = (f.players[0].pos + f.players[0].face * ahead, f.players[0].face);
+            // (nobody is in the way)
+            f.players[1].pos = f.players[0].pos - face * 3000.;
+            f.missiles.fallen.push(Projectile { life: 0, ..Projectile::thrown(pack.thing(lies).context("thing")?, Vec3::new(at.x, REST, at.y), Vec3::ZERO) });
+            f.players[0].face = face;
+            assert!(f.players[0].hurl(pack.ready().context("in hand")?.2));
+            f.quest = Some(pack);
+            for _ in 0..90 {
+                f.missiles.settle();
+                f.players[0].frame += 1;
+                f.missiles.release(0, &mut f.players[0]);
+                f.missiles.blend(0, f.quest.as_ref().context("bag")?);
+                f.missiles.fly(0, &f.players[1], None);
+            }
+            Ok(f.missiles.all().filter_map(|p| Some(p.thing?.item)).collect())
+        };
+        let gem = |plus| Item::with(33, plus);
+        assert_eq!(throw(gem(2), gem(3), 3000.)?, [gem(5)]);
+        assert_eq!(throw(gem(2), gem(3), 8000.)?.len(), 2);
+        assert_eq!(throw(gem(2), Item::new(11), 3000.)?.len(), 2);
+        let potion = throw(Item::new(11), Item::new(12), 3000.)?;
+        assert!(potion.len() == 1 && potion[0].potion());
         Ok(())
     }
 }
