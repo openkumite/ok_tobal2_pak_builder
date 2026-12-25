@@ -137,11 +137,14 @@ impl Play {
     fn press(&mut self, side: usize, key: Key) -> Result<bool> {
         let state = |m: &Menu| (m.screen, m.mode, [m.title, m.cursor, m.dummy], m.picks.map(|p| (p.slot, p.alternate)), m.locked);
         let before = state(&self.menu);
+        let lying = |m: &Menu| m.progress.quest.as_ref().map_or(0, |q| q.litter.len());
+        let litter = lying(&self.menu);
         let (silent, party) = (matches!(before.0, Screen::Battle | Screen::Explore), self.party.is_some());
         let taken = self.command(side, key)?;
         let after = state(&self.menu);
         let changed = before != after || party != self.party.is_some();
         let noise = match key {
+            _ if !party && before.0 == Screen::Explore && lying(&self.menu) + 1 == litter => Some(sound::PICK_UP),
             _ if party || silent => None,
             Key::Up | Key::Down | Key::Left | Key::Right => changed.then_some(sound::CURSOR),
             Key::Back | Key::Button(3) => changed.then_some(sound::CANCEL),

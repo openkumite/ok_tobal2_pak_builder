@@ -432,8 +432,8 @@ impl Party {
             let slot = m.progress.quest.as_ref().and_then(Quest::enemy).context("Missing encounter")?;
             if b.winning_team == Some(0) {
                 let hp = b.players[i].hp.max(1);
-                if !b.capture.is_some_and(|(seat, before)| seat == i && m.progress.capture(slot, before, hp)) {
-                    m.progress.victory(slot, hp);
+                if !b.capture.is_some_and(|(seat, before)| seat == i && m.progress.capture(slot, before, hp, None)) {
+                    m.progress.victory(slot, hp, None);
                 }
             } else {
                 m.progress.quest.as_mut().context("Missing hero")?.fail();

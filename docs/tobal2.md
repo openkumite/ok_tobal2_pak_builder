@@ -199,15 +199,15 @@ Saves made before this update count earlier walking and resting time only.
   color is nearest to the sum of both. Two gems add up their plus, and the first one stays; stones only go with stones.
 - Bones, bolts and dynamite are thrown with Guard and Low, like stones, once they are chosen in the bag.
   Both hands lift the thing and throw it straight ahead. It flies in an arc, and dynamite goes off on whom it hits. What
-  misses bounces off walls and the floor, does no harm any more and stays there. It cannot be picked up again yet. One who
-  is struck before the throw drops the thing.
+  misses bounces off walls and the floor, does no harm any more and stays there. One who is struck before the throw drops the thing.
 - In a dungeon the corner of the picture has a map, as in the original. It gets the tiles the hero comes near: walls are
   light blue, gates, doors and the hole down are red, and the arrow is the hero. Super shows the whole floor. The map is
   empty again after a game is left and continued. A party has none.
 - Hyper takes the recovery from every strike. What works on the hero is written beside the name, as the original does:
   `X2` for Double, `MUTEKI` (no damage), `HYPER` with the time left, `TETSUJIN` (no guard helps) and `GUARD X2`.
 - Opponents have the life and levels of the disc, and leave what they do on the disc: food, potions, gems, stones or
-  Mol, the money. The shop has six things from the disc's list, new ones with every visit, and buys for half the price.
+  Mol, the money. It lies where they fell, like what was thrown and missed, until the hero takes it with the Mid button or leaves
+  the floor. What a boss leaves, and all loot of a party, goes into the bag at once. The shop has six things from the disc's list, new ones with every visit, and buys for half the price.
 - The difference between the level of an attack and that of the defence scales the damage. A hit earns one point of
   experience for its part of the body, or four when it is the last, if the opponent is not five levels
   weaker. Throws train Grab. Guard learns from stopped blows of better opponents. A level takes ten points more than
@@ -242,7 +242,7 @@ and grass, paths and platforms have their height. The same walls hold the
 fighters in an encounter, and there is no ring to fall from.
 Interaction markers stand in for many objects and NPCs. The complete
 village, the crossroads between the mines, story branches, animated objects and original camera
-still require further work. The Food gem has no effect that we found. A throw does not fit a hero of another size well. Food and potions cannot be
+still require further work. The Food gem has no effect that we found, and no opponent leaves one. A throw does not fit a hero of another size well. Food and potions cannot be
 thrown. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
