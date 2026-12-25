@@ -802,6 +802,9 @@ impl Quest {
         } else {
             self.shift(field, by);
         }
+        if self.drop == 0 {
+            self.touch();
+        }
     }
     fn shift(&mut self, field: &Field, by: Point) {
         for (i, step) in by.into_iter().enumerate() {
@@ -885,15 +888,29 @@ impl Quest {
     }
     /// Pick it up, if there is something (0x80093c24).
     pub fn pick_up(&mut self) -> bool {
-        let Some((i, item)) = self.at_feet() else { return false };
+        let Some((i, _)) = self.at_feet() else { return false };
+        self.take(i);
+        true
+    }
+    /// Mol and what opens doors need only a touch: things are boxes of this size to each side (0x80094248).
+    fn touch(&mut self) {
+        const SIZE: i32 = 256;
+        let touched = |&(item, at): &(Item, Point)| {
+            let gap = [0, 1].map(|i| f64::from(((at[i] - self.pos[i]).abs() - SIZE).max(0)));
+            (item.id() == Item::MONEY || world::RELICS.contains(&item.id())) && gap[0].hypot(gap[1]) < f64::from(ground::RADIUS)
+        };
+        if let Some(i) = self.litter.iter().position(touched) {
+            self.take(i);
+        }
+    }
+    fn take(&mut self, i: usize) {
+        let item = self.litter[i].0;
         if !self.pack.insert(item) {
-            self.pack.said.both(board::REFUSED, "Bag is full");
-            return true;
+            return self.pack.said.both(board::REFUSED, "Bag is full");
         }
         let (_, at) = self.litter.remove(i);
         self.story.gifted |= self.place == Place::Town && (item.id(), at) == (world::GIFT, world::GIFT_AT);
         self.got(item);
-        true
     }
     /// Money and what opens doors have a sound of their own.
     pub fn got(&mut self, item: Item) {
@@ -956,6 +973,22 @@ mod tests {
         assert!(q.pos[0] < 2 * TILE + TILE / 2 - 400 && q.pos[1] >= 3 * TILE);
         q.walk(&field, 0, 0);
         assert!(!q.moving);
+    }
+    #[test]
+    fn mol_and_rocks_are_taken_by_a_touch() {
+        let field = Field { room: 10, spawn: center([2, 2]), walkable: BTreeSet::from([[2, 2], [3, 2]]), ground: flat(), ..Field::default() };
+        let mut q = Quest::new(0, 5);
+        q.visit(Place::Dungeon);
+        q.pos = field.spawn;
+        let [x, z] = q.pos;
+        let bone = (Item::new(59), [x + 900, z]);
+        q.litter = vec![bone, (Item::with(Item::MONEY, 7), [x + 1000, z]), (Item::new(110), [x + 1400, z + 300])];
+        for (left, gold) in [(3, 0), (2, 7), (1, 7), (1, 7)] {
+            q.stride(&field, [230, 0]);
+            assert_eq!((q.litter.len(), q.pack.gold), (left, gold), "{:?}", q.pos);
+        }
+        assert!(q.holds(110) && q.litter == [bone]);
+        assert_eq!((q.pack.said.noises, q.pack.said.lines[0].as_str()), (vec![board::GOT; 2], "Got 7 Mol"));
     }
     #[test]
     fn a_wall_between_two_tiles_stops_the_hero() {
