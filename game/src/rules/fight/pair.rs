@@ -8,8 +8,10 @@ use ok_tobal2_converter::bodies::SPHERES;
 
 /// Entries of a fighter's command block: the grab with guard and the middle attack (0x8003a954), and what it becomes by
 /// where the other one is caught (0x800504c8: in front, on two sides, from behind).
-pub(super) const GRAB: usize = 327;
-pub(super) const HOLDS: [usize; 4] = [339, 340, 341, 342];
+/// (0x80050578: the last one is for one who crouches in front).
+/// The grabs: standing, for one who crouches, and both out of a dash (0x8003a92c).
+pub(super) const GRABS: [usize; 4] = [327, 332, 337, 338];
+pub(super) const HOLDS: [usize; 5] = [339, 340, 341, 342, 343];
 /// What one who holds can do in each [`Place`]: a throw, and a high and a low strike (0x800c5a78).
 const THROWS: [[usize; 3]; 5] = [[393, 394, 395], [382, 422, 423], [383, 424, 425], [384, 426, 427], [491, 492, 493]];
 /// Out of a hold from the front, with the pad forward and back.
@@ -26,8 +28,8 @@ const PUSH: usize = 429;
 const ESCAPES: [[usize; 4]; 5] = [[451, 453, 454, 452], [445, 455, 456, 446], [447, 457, 458, 448], [449, 459, 460, 450], [499, 500, 501, 498]];
 /// After so many ticks in which it is not moved (0x80037cf4).
 const PATIENCE: [u16; 4] = [11, 5, 5, 6];
-/// The spheres of a body that can be caught (0x8004d428).
-const CAUGHT: u32 = 0x1bc47;
+/// The spheres of a body that can be caught, standing (0x8004d428) and crouching (0x8004d3dc).
+const CAUGHT: [u32; 2] = [0x1bc47, 0x1bccf];
 /// Who is struck out of a hold staggers so long (0x8003d120).
 pub(super) const STAGGER: (u16, u8) = (686, 30);
 /// The flags of a clip: it goes on until its end, it holds, and it is held.
@@ -270,11 +272,12 @@ impl Fighter {
     /// From which side a grab catches the other one: the row of [`HOLDS`].
     fn catches(&self, enemy: &Self) -> Option<usize> {
         let clip = &self.library.clips[&self.id];
-        let stands = matches!(enemy.state, State::Idle | State::Walk | State::Guard | State::Strike) && !enemy.low;
+        // (one for those who crouch catches nobody else, 0x8004d33c)
+        let stands = matches!(enemy.state, State::Idle | State::Walk | State::Guard | State::Strike) && enemy.low == clip.low();
         if !clip.grab || self.state != State::Strike || self.connected || self.pose.phase != Phase::Active || !stands {
             return None;
         }
-        let body: body::Volumes = std::array::from_fn(|i| enemy.volumes[i].filter(|_| i < SPHERES && CAUGHT >> i & 1 != 0));
+        let body: body::Volumes = std::array::from_fn(|i| enemy.volumes[i].filter(|_| i < SPHERES && CAUGHT[usize::from(enemy.low)] >> i & 1 != 0));
         self.strikes().into_iter().find_map(|(from, to, r)| body::meet(from, to, r, &body))?;
         let way = (self.pos - enemy.pos).normalize_or(enemy.face);
         let (ahead, aside) = (way.dot(enemy.face), way.dot(enemy.face.perp()));
@@ -285,18 +288,66 @@ impl Fighter {
                 2
             }
         } else if ahead > 0. {
-            0
+            if clip.low() {
+                4
+            } else {
+                0
+            }
         } else {
             3
         })
     }
 }
 
-impl Fight {
-    /// Both have the clips of a grab, and bodies they fit.
-    pub(super) fn wrestlers(&self) -> bool {
-        self.players.iter().all(|p| !p.creature() && p.library.clips.contains_key(&p.library.grab))
+/// The two of a hold, out of all who fight. The first one is 0 in its [`Grip`].
+pub(super) struct Couple<'a> {
+    pub players: [&'a mut Fighter; 2],
+    pub grip: Option<Grip>,
+    /// Who was hurt by whom in this tick: the one who did it, and how much.
+    pub done: Option<(usize, i32)>,
+}
+/// What a hit really does, by who does it.
+pub(super) type Scale<'a> = &'a mut dyn FnMut(&[&mut Fighter; 2], usize, i32) -> i32;
+
+impl Fighter {
+    /// It has a grab, and the other one a body that can be held.
+    pub(super) fn wrestles(&self, other: &Self) -> bool {
+        let library = &self.library;
+        let mate = library.clips.get(&library.holds[0]).and_then(|m| m.pair).map(|p| p.mate);
+        library.clips.contains_key(&library.grabs[0]) && other.library.holds[0] != 0 && mate.is_some_and(|id| other.library.clips.contains_key(&id))
     }
+}
+impl Fight {
+    /// The two hold each other.
+    pub fn held(&self) -> bool {
+        self.pair.is_some()
+    }
+    pub(super) fn wrestle(&mut self, pads: [Pad; 2]) {
+        let Self { players: [a, b], pair, quest, capture_hp, damage, hits, .. } = self;
+        let mut couple = Couple { players: [a, b], grip: *pair, done: None };
+        couple.wrestle(pads, &mut |players, by, damage| match quest {
+            Some(stats) => Self::quest_damage(stats, players[0], by == 0, false, capture_hp.is_some(), players[1 - by].target(0), damage),
+            None => damage,
+        });
+        *pair = couple.grip;
+        if let Some((by, n)) = couple.done {
+            damage[by] = n;
+            hits[by] = hits[by].saturating_add(1);
+        }
+    }
+    /// Does one of them catch the other in this tick?
+    pub(super) fn catch(&mut self) {
+        let [a, b] = &mut self.players;
+        // (of two at once, one is first by turns, as 0x8004c8cc has it)
+        let first = (self.ticks & 1) as usize;
+        let mut couple = Couple { players: [a, b], grip: None, done: None };
+        if couple.catch(first) || couple.catch(1 - first) {
+            self.projectiles = [None; 2];
+        }
+        self.pair = couple.grip;
+    }
+}
+impl Couple<'_> {
     /// Start a clip of one of them and the one that belongs to it.
     fn play(&mut self, by: usize, id: u16) -> bool {
         let mate = self.players[by].library.clips.get(&id).and_then(|m| m.pair).map(|p| p.mate);
@@ -329,25 +380,22 @@ impl Fight {
         (g.from, g.hurt, g.free) = (by, false, [0; 2]);
         true
     }
-    /// Does one of them catch the other in this tick?
-    pub(super) fn catch(&mut self) {
-        let sides = [0, 1].map(|i| self.players[i].catches(&self.players[1 - i]));
-        // (of two at once, one is first by turns, as 0x8004c8cc has it)
-        let first = (self.ticks & 1) as usize;
-        let Some((by, side)) = [first, 1 - first].into_iter().find_map(|i| Some((i, sides[i]?))) else { return };
+    /// Does this one catch the other in this tick?
+    pub fn catch(&mut self, by: usize) -> bool {
+        let Some(side) = self.players[by].catches(self.players[1 - by]) else { return false };
         let was = self.players.each_ref().map(|p| p.pos);
         if !self.play(by, self.players[by].library.holds[side]) {
-            return;
+            return false;
         }
         let front = -self.players[1 - by].face;
         let origin = was[1 - by] - across(front, self.players[1 - by].root());
         let slip = std::array::from_fn(|i| was[i] - origin - across(front, self.players[i].root()));
-        self.projectiles = [None; 2];
-        self.pair = Some(Grip { by, from: by, origin, front, slip, free: [0; 2], pulls: 0, way: 0, hurt: false });
+        self.grip = Some(Grip { by, from: by, origin, front, slip, free: [0; 2], pulls: 0, way: 0, hurt: false });
+        true
     }
     /// One tick of a hold or a throw.
-    pub(super) fn wrestle(&mut self, pads: [Pad; 2]) {
-        let Some(mut g) = self.pair else { return };
+    pub fn wrestle(&mut self, pads: [Pad; 2], scale: Scale) {
+        let Some(mut g) = self.grip else { return };
         let (a, b) = (g.by, 1 - g.by);
         for (n, p) in g.free.iter_mut().zip(&self.players) {
             *n = if p.loose() { n.saturating_add(1) } else { 0 };
@@ -356,13 +404,13 @@ impl Fight {
         let flags = self.players[a].library.clips[&self.players[a].id].flags;
         let holds = flags & HOLDER != 0 && (flags & BUSY == 0 || self.players[a].paired().pulls());
         let wish = if holds {
-            let held = self.players[b].escapes(&g, pads[b], &self.players[a]).map(|id| (b, id));
+            let held = self.players[b].escapes(&g, pads[b], self.players[a]).map(|id| (b, id));
             self.players[a].throws(&g, pads[a]).map(|id| (a, id)).or(held)
         } else {
             None
         };
         let struck = 1 - g.from;
-        if let Some(id) = self.players[struck].resists(&self.players[g.from], pads[struck]) {
+        if let Some(id) = self.players[struck].resists(self.players[g.from], pads[struck]) {
             if !self.go_on(&mut g, struck, id) {
                 return self.part();
             }
@@ -381,7 +429,7 @@ impl Fight {
                 (g.pulls, g.way) = (count + 1, way);
             }
         } else {
-            let p = &self.players[g.from];
+            let p = &*self.players[g.from];
             let clip = p.paired();
             if holds && g.free[a] > 0 && !clip.pulls() {
                 if pads[a].buttons & 8 == 0 {
@@ -415,8 +463,8 @@ impl Fight {
             }
             // One who is thrown lies until its clip is over, but one who stands again can go on before.
             let over = |p: &Fighter| p.library.clips[&p.id].flags & BUSY != 0 && (p.done() || p.pose.phase == Phase::Complete);
-            if self.players.iter().all(over) && self.players[g.from].paired().next.is_none() {
-                self.hurt(&mut g);
+            if self.players.iter().all(|p| over(p)) && self.players[g.from].paired().next.is_none() {
+                self.hurt(&mut g, scale);
                 return self.part();
             }
         }
@@ -426,10 +474,10 @@ impl Fight {
         }
         let hit = &self.players[1 - g.from];
         if hit.frame >= hit.paired().lands.max(1) && !g.hurt {
-            self.hurt(&mut g);
+            self.hurt(&mut g, scale);
             let (a, b) = (g.from, 1 - g.from);
             if self.players[b].hp == 0 && self.players[b].paired().beaten.is_some() {
-                self.pair = None;
+                self.grip = None;
                 self.players[b].drop();
                 // (the other one ends its strike)
                 self.players[a].state = State::Strike;
@@ -437,10 +485,10 @@ impl Fight {
                 return;
             }
         }
-        self.pair = Some(g);
+        self.grip = Some(g);
     }
     fn strike(&mut self, by: usize, id: u16) {
-        self.pair = None;
+        self.grip = None;
         self.players[by].begin(id, State::Strike);
         let p = &mut self.players[1 - by];
         if p.library.clips.contains_key(&STAGGER.0) {
@@ -450,27 +498,24 @@ impl Fight {
             p.begin(p.library.idle, State::Idle);
         }
     }
-    fn hurt(&mut self, g: &mut Grip) {
+    fn hurt(&mut self, g: &mut Grip, scale: Scale) {
         if std::mem::replace(&mut g.hurt, true) {
             return;
         }
         let (a, b) = (g.from, 1 - g.from);
-        let mut damage = self.players[a].paired().damage;
+        let damage = self.players[a].paired().damage;
         if damage == 0 {
             return;
         }
-        if let Some(stats) = self.quest.as_mut() {
-            damage = Self::quest_damage(stats, &self.players[0], a == 0, false, self.capture_hp.is_some(), self.players[b].target(0), damage);
-        }
+        let damage = scale(&self.players, a, damage);
         let p = &mut self.players[b];
         p.hp = (p.hp - damage).max(0);
         p.say(Noise::Contact { kind: 1, damage, guarded: false });
-        self.damage[a] = damage;
-        self.hits[a] = self.hits[a].saturating_add(1);
+        self.done = Some((a, damage));
     }
     /// Let go. One who was thrown lies on the ground and gets up.
     fn part(&mut self) {
-        self.pair = None;
+        self.grip = None;
         for p in &mut self.players {
             let lies = p.pose.points[0].y < 500.;
             let id = p.library.rises[usize::from(p.pose.lean.sin() < 0.)];
@@ -568,7 +613,7 @@ mod tests {
     }
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
-    fn a_hold_opens_without_guard_and_one_who_crouches_is_not_caught() -> Result<()> {
+    fn a_hold_opens_without_guard_and_one_who_crouches_needs_a_low_grab() -> Result<()> {
         let mut f = wrestle()?;
         f.step([hold(8), NONE]);
         f.step([hold(9), NONE]);
@@ -578,14 +623,35 @@ mod tests {
         assert!(f.pair.is_some());
         f.step([NONE; 2]);
         assert!(f.pair.is_none() && f.players.iter().all(|p| p.state == State::Idle));
-        let mut f = wrestle()?;
+        // One who crouches is caught by one who crouches, and nobody else is.
         let low = Pad { down: true, ..hold(8) };
-        f.step([hold(8), low]);
-        f.step([hold(9), low]);
-        for _ in 0..40 {
-            f.step([hold(8), low]);
-            assert!(f.pair.is_none());
+        for (pads, caught) in [([hold(8), low], false), ([low, low], true), ([low, hold(8)], false)] {
+            let mut f = wrestle()?;
+            f.step(pads);
+            f.step([Pad { buttons: 9, ..pads[0] }, pads[1]]);
+            let ever = (0..40).any(|_| {
+                f.step(pads);
+                f.pair.is_some()
+            });
+            assert_eq!(ever, caught, "{pads:?}");
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn a_dash_goes_on_into_a_grab() -> Result<()> {
+        let mut f = wrestle()?;
+        (f.players[0].pos.x, f.players[1].pos.x) = (-6000., 3000.);
+        let forward = Pad { right: true, ..NONE };
+        for (pad, ticks) in [(forward, 4), (NONE, 4), (forward, 60), (Pad { right: true, ..hold(9) }, 1)] {
+            (0..ticks).for_each(|_| f.step([pad, NONE]));
+        }
+        assert_eq!(f.players[0].id, f.players[0].library.grabs[2]);
+        f.players[1].pos = f.players[0].pos + Vec2::X * 1300.;
+        assert!((0..40).any(|_| {
+            f.step([hold(8), NONE]);
+            f.pair.is_some()
+        }));
         Ok(())
     }
     #[test]
@@ -750,6 +816,62 @@ mod tests {
             (0..40).for_each(|_| f.step([NONE, NONE]));
             assert!(f.players[1].hp < super::super::HEALTH, "{buttons}");
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn creatures_hold_and_can_be_held() -> Result<()> {
+        // (all of them take 15 seconds)
+        const STEP: usize = 5;
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?);
+        let slots = super::super::catalog(&root)?.len();
+        let (mut held, mut holds, mut none) = (vec![], vec![], vec![]);
+        for slot in (ok_tobal2_converter::roster::QUEST_START..slots).step_by(STEP) {
+            for by in 0..2 {
+                let mut f = Fight::matchup(&root, [0, slot].map(crate::rules::fight::Pick::first))?;
+                if !f.players[by].wrestles(&f.players[1 - by]) {
+                    none.push((slot, by));
+                    continue;
+                }
+                for (i, p) in f.players.iter_mut().enumerate() {
+                    p.pos = Vec2::X * if i == 0 { -450. } else { 450. };
+                }
+                let pads = |buttons| {
+                    let mut pads = [NONE; 2];
+                    pads[by] = hold(buttons);
+                    pads
+                };
+                f.step(pads(8));
+                f.step(pads(9));
+                let mut last = f.players.each_ref().map(|p| p.pos);
+                let mut caught = false;
+                for tick in 0..260 {
+                    // (some have no throw, and let go)
+                    f.step(pads(if tick == 60 {
+                        9
+                    } else if tick < 150 {
+                        8
+                    } else {
+                        0
+                    }));
+                    caught |= f.pair.is_some();
+                    for (p, was) in f.players.iter().zip(&mut last) {
+                        assert!(p.pos.distance(*was) < 900., "{slot} {by}: a jump of {} in {}", p.pos.distance(*was), p.id);
+                        *was = p.pos;
+                    }
+                }
+                if caught {
+                    assert!(f.pair.is_none(), "{slot} {by} {:?}", f.players.each_ref().map(|p| p.id));
+                    if by == 0 {
+                        held.push((slot, 208 - f.players[1].hp))
+                    } else {
+                        holds.push((slot, 208 - f.players[0].hp))
+                    }
+                }
+            }
+        }
+        println!("held {held:?}\nholds {holds:?}\nnone {none:?}");
+        assert!(held.len() > 20 && holds.len() > 15, "{} {}", held.len(), holds.len());
         Ok(())
     }
 }

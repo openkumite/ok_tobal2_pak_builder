@@ -77,7 +77,8 @@ impl Round {
                 }
                 // Guard + low throws the selected purple stone. It must
                 // actually reach the target, and the target can guard.
-                let throwing = input[0].buttons & 12 == 12;
+                // In a hold the same buttons strike.
+                let throwing = input[0].buttons & 12 == 12 && !f.held();
                 if throwing {
                     input[0].buttons = 0;
                     if !self.held
