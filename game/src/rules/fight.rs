@@ -675,14 +675,14 @@ impl Fighter {
     fn dust(&self, seed: u32) -> Option<Burst> {
         self.heard.iter().any(|h| h.noise == Noise::Dust).then(|| Burst::new(burst::Kind::Dust, self.target(0), seed))
     }
-    fn new(lib: Library, shape: Shape, i: usize, pick: Pick) -> Self {
-        let mut pose = lib.clips[&lib.idle].frames[0];
+    fn new(library: std::sync::Arc<Library>, shape: std::sync::Arc<Shape>, i: usize, pick: Pick) -> Self {
+        let mut pose = library.clips[&library.idle].frames[0];
         pose.center();
         Self {
             pos: START[i],
             model: 0,
             name: String::new(),
-            shape: shape.into(),
+            shape,
             volumes: [None; bodies::SPHERES],
             before: [None; bodies::SPHERES],
             aim: -START[i].normalize(),
@@ -697,7 +697,7 @@ impl Fighter {
             trail: HEALTH,
             drains: false,
             state: State::Idle,
-            id: lib.idle,
+            id: library.idle,
             frame: 0,
             side: if i == 0 { 1. } else { -1. },
             prev: 0,
@@ -730,7 +730,7 @@ impl Fighter {
             charged: false,
             cast: false,
             mark: Vec2::ZERO,
-            library: lib.into(),
+            library,
             mind: Mind::default(),
         }
     }
@@ -1466,6 +1466,17 @@ impl Fight {
         let players = <[Fighter; 2]>::try_from(players).ok().context("Two fighters")?;
         Ok(Self { reactions, ..Self::new(players) })
     }
+    /// A new fight, of the same two if it can be: loading them takes longer than a tick.
+    pub fn after(&mut self, root: &Path, picks: [Pick; 2]) -> Result<Self> {
+        if self.players.each_ref().map(|p| p.pick) != picks {
+            return Self::matchup(root, picks);
+        }
+        let players = [0, 1].map(|i| {
+            let old = &self.players[i];
+            Fighter { name: old.name.clone(), model: old.model, stats: old.stats, ..Fighter::new(old.library.clone(), old.shape.clone(), i, picks[i]) }
+        });
+        Ok(Self { reactions: self.reactions.take(), ..Self::new(players) })
+    }
     /// All who fight each other, each with the clips the others call.
     pub fn fighters(root: &Path, picks: &[Pick]) -> Result<(Vec<Fighter>, Option<Reactions>)> {
         let entries = catalog(root)?;
@@ -1495,7 +1506,7 @@ impl Fight {
             let mut library = Library::load(root, entry.bank, &tables, &shared, &shape.dimensions, disc).with_context(|| entry.name.clone())?;
             library.brain = Some(Brain::read(&wits, pick.slot)?);
             library.frame = bodies.frame(roster::disc_id(pick.slot));
-            let mut f = Fighter::new(library, shape, i % 2, pick);
+            let mut f = Fighter::new(library.into(), shape.into(), i % 2, pick);
             f.name = entry.name.clone();
             f.model = model;
             f.stats = stats;
@@ -1892,8 +1903,9 @@ mod tests {
                     steps: STEPS,
                     brain: None,
                     frame: Frame::default(),
-                },
-                Shape::plain(),
+                }
+                .into(),
+                Shape::plain().into(),
                 side,
                 DEFAULT_MATCH[side],
             );
@@ -1928,6 +1940,30 @@ mod tests {
         assert_eq!(f.players[1].hp, HEALTH - 22);
         f.step([Pad::default(); 2]);
         assert_eq!((f.players[0].frame, f.ticks), (2, 2));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_second_fight_of_the_same_two_is_like_a_new_one() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let picks = [Pick::first(0), Pick::first(40)];
+        let run = |mut f: Fight| {
+            for tick in 0..400 {
+                let pads = [Pad { right: true, buttons: [0, 1, 2, 4][tick / 9 % 4], ..Pad::default() }, f.cpu(1, mind::Foe::usual(3))];
+                f.step(pads);
+            }
+            let state = f.players.each_ref().map(|p| (p.pos.to_array(), p.hp, p.id, p.frame, p.name.clone(), p.model));
+            (f, state)
+        };
+        let (mut f, first) = run(Fight::matchup(&root, picks)?);
+        assert!(first.iter().any(|p| p.1 < HEALTH));
+        let library = f.players[1].library.clone();
+        let again = f.after(&root, picks)?;
+        assert!(std::sync::Arc::ptr_eq(&library, &again.players[1].library));
+        let (mut f, second) = run(again);
+        assert_eq!(first, second);
+        let other = f.after(&root, [picks[0], Pick::first(41)])?;
+        assert_eq!((other.players[1].pick, other.players[1].hp), (Pick::first(41), HEALTH));
         Ok(())
     }
     #[test]

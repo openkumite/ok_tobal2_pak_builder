@@ -90,7 +90,7 @@ impl Play {
     }
     fn load_match(&mut self) -> Result<()> {
         let root = Path::new(ROOT);
-        let mut fight = Fight::matchup(root, self.menu.picks)?;
+        let mut fight = self.fight.after(root, self.menu.picks)?;
         let quest = self.menu.mode == Mode::Quest;
         if quest {
             fight.players[0].go_on(&self.fight.players[0]);

@@ -4,7 +4,7 @@ use crate::rules::{
     fight::{Pick, HEALTH},
     quest::{
         eye::{self, Eye},
-        field::{Event, Field, Place},
+        field::{distance, Event, Field, Place},
         items,
         world::{self, Gate, Way, Words},
         Quest,
@@ -143,10 +143,10 @@ impl Menu {
         q.dress();
         self.starting_hp = [i32::from(q.hp), q.opponent().map_or(HEALTH, |r| r.enemy.life.into())];
         let enemy = q.enemy();
-        let preview = field.sites.iter().enumerate().find_map(|(i, s)| match s.event {
-            Event::Encounter(slot) if field.open(q, i) => Some(slot),
-            _ => None,
-        });
+        // The nearest opponent is loaded before the fight.
+        let there = field.sites.iter().enumerate().filter(|&(i, _)| field.open(q, i));
+        let there = there.filter_map(|(_, s)| if let Event::Encounter(slot) = s.event { Some((distance(q.pos, s.at), slot)) } else { None });
+        let preview = there.min().map(|n| n.1);
         a.anchor = match field.sites.get(usize::from(q.cell)).filter(|_| enemy.is_some()) {
             Some(site) => field.stage(site.at),
             None => q.pos,
