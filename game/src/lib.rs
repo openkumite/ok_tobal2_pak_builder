@@ -285,6 +285,7 @@ impl Play {
             if self.menu.screen == Screen::Explore
                 && let Some(q) = &self.menu.progress.quest
             {
+                self.fight.players[0].grow(q.pack.status.bulk());
                 self.fight.players[0].explore(glam::Vec2::from_array(q.face.map(|v| v as f32)), q.moving, self.tick);
                 self.fight.players[1].preview(self.tick);
             }

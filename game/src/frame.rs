@@ -164,7 +164,7 @@ impl Body {
     }
     pub fn draw_pose(&mut self, out: &mut Frame, p: &Fighter, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
         let joints = rig::solve(p, &self.dimensions);
-        let light = ActorLight { stage, local: joints.map(|j| stage.directions * Mat3::from(j.matrix3)) };
+        let light = ActorLight { stage, local: joints.map(|j| stage.directions * Mat3::from(j.matrix3) * p.grown.recip()) };
         // (0x8005cb18 of SLPM-86033 flattens the shadow straight down)
         if p.state != crate::rules::fight::State::Falling {
             self.shadow.place(&joints, |point| project(point.with_y(0.)));

@@ -371,7 +371,8 @@ fn joints(p: &Fighter, d: &Dimensions) -> Joints {
     let mut body = Body { fighter: p, own: d, frame: p.frame(), out: [Affine3A::IDENTITY; 72] };
     body.solve();
     let place = stand(p);
-    body.out.map(|m| place * m)
+    let size = Affine3A::from_scale(Vec3::splat(p.grown));
+    body.out.map(|m| place * size * m)
 }
 /// The disc's axes: X to the side, Z away from the opponent.
 fn stand(p: &Fighter) -> Affine3A {

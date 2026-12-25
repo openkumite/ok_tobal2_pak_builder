@@ -528,6 +528,8 @@ pub struct Fighter {
     pub indoors: bool,
     /// Its strikes have no recovery (0x80031fe4).
     pub hyper: bool,
+    /// How much bigger than usual it is: potions of Quest change that.
+    pub grown: f32,
     pub low: bool,
     side: f32,
     prev: u8,
@@ -591,6 +593,7 @@ impl Fighter {
             below: BELOW,
             indoors: false,
             hyper: false,
+            grown: 1.,
             blend: 0,
             source: pose,
             queued: None,
@@ -737,11 +740,16 @@ impl Fighter {
     pub fn scale(&self) -> f32 {
         self.stats.scale
     }
+    /// Come nearer to a size, a twentieth of the usual one per tick (0x800378e8).
+    pub fn grow(&mut self, to: f32) {
+        let step = 204. / 4096.;
+        self.grown += (to - self.grown).clamp(-step, step);
+    }
     fn say(&mut self, noise: Noise) {
         self.heard.push(Heard { noise, slot: self.pick.slot, build: self.stats.build });
     }
     pub fn target(&self, n: usize) -> Vec3 {
-        let p = self.pose.points[n] * self.scale();
+        let p = self.pose.points[n] * self.scale() * self.grown;
         let v = self.pos + self.face.perp() * p.x - self.face * p.z;
         Vec3::new(v.x, p.y, v.y)
     }
@@ -1291,6 +1299,7 @@ impl Fight {
             stats.clock(&mut hp, false, true);
             hero.hp = hp.into();
             hero.hyper = stats.status.hyper > 0;
+            hero.grow(stats.status.bulk());
             if stats.status.out > 0 {
                 pads[0] = Pad::default();
             }
@@ -1709,6 +1718,27 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn a_grown_fighter_is_twice_as_big_and_grows_for_a_third_of_a_second() -> Result<()> {
+        let mut f = exported()?;
+        let a = &mut f.players[0];
+        let sizes = |a: &Fighter| (a.target(3).y, a.shape.volumes(a).map(|v| v.map(|(p, r)| (p.y, r))));
+        let (height, volumes) = sizes(a);
+        let ticks = (0..60).take_while(|_| {
+            a.grow(2.);
+            a.grown < 2.
+        });
+        assert_eq!(ticks.count(), 20);
+        let (tall, big) = sizes(a);
+        assert!((tall - height * 2.).abs() < 1.);
+        for (v, w) in volumes.iter().zip(&big).filter_map(|(v, w)| v.zip(*w)) {
+            assert!((w.0 - v.0 * 2.).abs() < 1. && w.1 == v.1 * 2., "{v:?} {w:?}");
+        }
+        (0..60).for_each(|_| a.grow(0.5));
+        assert_eq!(a.grown, 0.5);
+        Ok(())
+    }
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
     fn hyper_strikes_end_with_their_active_frames() -> Result<()> {

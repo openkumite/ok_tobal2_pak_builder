@@ -152,6 +152,7 @@ impl Group {
                     q.pack.clock(&mut hp, false, true);
                     a.hp = hp.into();
                     a.hyper = q.pack.status.hyper > 0;
+                    a.grow(q.pack.status.bulk());
                     if q.pack.status.out > 0 {
                         pad = Pad::default();
                     }

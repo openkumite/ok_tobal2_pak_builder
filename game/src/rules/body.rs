@@ -56,7 +56,7 @@ impl Shape {
                 16..20 => 5,
                 _ => 0,
             };
-            Some((if center.distance(root) > LOST { p.target(limb) } else { center }, s.radius))
+            Some((if center.distance(root) > LOST * p.grown { p.target(limb) } else { center }, s.radius * p.grown))
         })
     }
     #[cfg(test)]

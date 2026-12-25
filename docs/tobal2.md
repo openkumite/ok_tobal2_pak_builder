@@ -227,7 +227,7 @@ into the shaft of the stairs; here the hero stops at its rim and needs the key.
 Interaction markers stand in for many objects and NPCs. The complete
 village, story branches, animated objects, generated dungeons, failure rules and original camera
 still require further work. The Food gem has no effect that we found. Super (which shows a map)
-does nothing yet, and a changed size changes damage but not the picture. Things that are thrown fly straight at the
+does nothing yet. A throw does not fit a hero of another size well. Things that are thrown fly straight at the
 opponent, look alike, and dynamite has no blast. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
