@@ -1,6 +1,6 @@
 //! What comes before each set: a flight of the camera around the ring under the number of the set, READY, and FIGHT
 //! (0x80017d30 of SLPM-86033).
-use crate::ending::View;
+use crate::ending::{Asks, View};
 use anyhow::Result;
 use ok_tobal2_converter::shots::{self, Shot, Shots, Stand};
 use std::path::Path;
@@ -30,6 +30,7 @@ pub struct Cue {
     /// Where the camera is, unless it is that of the fight.
     pub stand: Option<Stand>,
     pub view: View,
+    pub asks: Option<Asks>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -100,7 +101,7 @@ impl Opening {
             };
             shot[at.min(last)]
         });
-        Cue { word, stand, view: View::Fight }
+        Cue { word, stand, view: View::Fight, asks: None }
     }
 }
 

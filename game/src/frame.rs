@@ -434,7 +434,7 @@ impl MatchScene {
         }
         self.stage.ground(out, &cam);
         if cue.view != View::Fight {
-            self.said.after(out, &self.hud, &self.fonts, f, cue.view);
+            self.said.after(out, &self.hud, &self.fonts, f, cue);
             return &out.pixels;
         }
         self.blade.blades(out, &self.stage.lights, &f.missiles, |p| cam.project(p));

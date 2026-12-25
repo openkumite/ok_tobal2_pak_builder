@@ -19,6 +19,11 @@ const SHOWN: usize = 165;
 /// Ticks one who has lost is seen, and how long the winner still is after the camera has stopped.
 const LOST: usize = 320;
 const REST: usize = 30;
+/// How long one who has lost can think about going on, and how long it says that the game is over (0x80014510).
+const CHOICE: usize = 959;
+const OVER: usize = 192;
+/// Of these ticks one is counted down.
+const COUNT: usize = 96;
 /// In the last ticks of a shot the camera turns to the winner's head.
 const TURNS: usize = 128;
 /// It does not come nearer to a body without a finer mesh, on the ground.
@@ -31,6 +36,18 @@ pub enum View {
     Replay,
     /// Who the match belongs to, or who has lost it, alone.
     Alone(usize),
+}
+/// What is asked behind one who has lost a tournament.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asks {
+    /// Whether to go on, and what is left of the time.
+    Continue(usize),
+    Over(usize),
+}
+impl Asks {
+    pub fn count(ticks: usize) -> usize {
+        ticks / COUNT
+    }
 }
 enum Scene {
     Replay {
@@ -57,6 +74,7 @@ pub struct Ending {
     scene: Option<Scene>,
     stand: Option<Stand>,
     throw: Option<Throw>,
+    asks: Option<Asks>,
 }
 /// The camera of a long throw: what it looks at, and from where.
 struct Throw {
@@ -71,7 +89,7 @@ impl Ending {
     }
     pub fn clear(&mut self) {
         self.tape.clear();
-        (self.scene, self.stand, self.throw) = (None, None, None);
+        (self.scene, self.stand, self.throw, self.asks) = (None, None, None, None);
     }
     pub fn record(&mut self, f: &Fight) {
         if self.tape.len() == TAPE {
@@ -85,6 +103,33 @@ impl Ending {
             Some(Scene::Replay { .. }) => View::Replay,
             Some(Scene::Alone { who, .. }) => View::Alone(who),
         }
+    }
+    /// Whether one is alone who has won.
+    pub fn won(&self) -> bool {
+        matches!(self.scene, Some(Scene::Alone { won: true, .. }))
+    }
+    pub fn asks(&self) -> Option<Asks> {
+        self.asks
+    }
+    pub fn ask(&mut self) {
+        self.asks = Some(Asks::Continue(CHOICE));
+    }
+    pub fn give_up(&mut self) {
+        self.asks = Some(Asks::Over(OVER));
+    }
+    /// The time runs faster.
+    pub fn hurry(&mut self) {
+        if let Some(Asks::Continue(left)) = &mut self.asks {
+            *left &= !63;
+        }
+    }
+    /// One tick of the time to choose. None: there is none left.
+    pub fn count(&mut self, f: &mut Fight) -> Option<Asks> {
+        self.go_on(f);
+        self.look(f);
+        let (Asks::Continue(left) | Asks::Over(left)) = self.asks.as_mut()?;
+        *left = left.checked_sub(1)?;
+        self.asks
     }
     pub fn stand(&self) -> Option<Stand> {
         self.stand
@@ -118,7 +163,7 @@ impl Ending {
             return;
         }
         let shot = &self.shots.pair[self.turns[4]];
-        let Some(s) = shot.get(throw.tick).or(shot.last()) else { return };
+        let Some(s) = shot.get(throw.tick % shot.len().max(1)) else { return };
         throw.tick += 1;
         let middle = (f.players[0].base() + f.players[1].base()) / 2.;
         let mut now = [Vec3::from_array(s.eye.map(f32::from)) + middle.with_y(0.), middle];
@@ -171,20 +216,26 @@ impl Ending {
                     return false;
                 }
             }
-            Some(Scene::Alone { who, won, posture, tick, .. }) => {
-                *tick += 1;
-                if *tick >= if *won && shot > 0 { shot + REST } else { LOST } {
+            Some(Scene::Alone { won, tick, .. }) => {
+                if *tick + 1 >= if *won && shot > 0 { shot + REST } else { LOST } {
                     return false;
                 }
-                let p = &mut f.players[*who];
-                match posture {
-                    Some(posture) => posture.step(p),
-                    None => p.preview(*tick as u32),
-                }
+                self.go_on(f);
             }
         }
         self.look(f);
         true
+    }
+    /// One tick of whoever is alone.
+    fn go_on(&mut self, f: &mut Fight) {
+        if let Some(Scene::Alone { who, posture, tick, .. }) = &mut self.scene {
+            *tick += 1;
+            let p = &mut f.players[*who];
+            match posture {
+                Some(posture) => posture.step(p),
+                None => p.preview(*tick as u32),
+            }
+        }
     }
     /// Show what there is in this tick, and put the camera to where its shot has it.
     fn look(&mut self, f: &mut Fight) {
@@ -205,7 +256,9 @@ impl Ending {
             }
             Some(Scene::Alone { who, won, fine, tick, .. }) => {
                 let (shot, p) = (self.around(*won), &f.players[*who]);
-                at(shot, *tick).map(|[eye, target]| {
+                // (around one who has lost it goes on and on: 0x8005bcec)
+                let now = if *won { *tick } else { *tick % shot.map_or(1, |s| s.len().max(1)) };
+                at(shot, now).map(|[eye, target]| {
                     let out = eye.with_y(0.).length();
                     let away = if *won && !*fine && out > 0. && out < NEAREST { NEAREST / out } else { 1. };
                     let base = over(p.base());
@@ -330,6 +383,20 @@ mod tests {
         let s = e.stand().context("no camera")?;
         let target = Vec3::from_array(s.target.map(f32::from));
         assert!(target.distance(f.players[0].base().with_y(1024.)) < 2., "{target}");
+        // The camera goes on around them for the fifteen seconds they can think about it, and as long as it is over.
+        e.ask();
+        let first = e.count(&mut f);
+        assert_eq!((first, Asks::count(958), Asks::count(95)), (Some(Asks::Continue(958)), 9, 0));
+        let seen = e.stand();
+        assert_eq!((0..255).filter(|_| e.count(&mut f).is_none()).count(), 0);
+        assert_eq!(e.stand(), seen);
+        e.hurry();
+        assert_eq!(e.asks(), Some(Asks::Continue(640)));
+        assert_eq!((0..).take_while(|_| e.count(&mut f).is_some()).count(), 640);
+        e.give_up();
+        assert_eq!((0..).take_while(|_| e.count(&mut f).is_some()).count(), OVER);
+        e.clear();
+        assert_eq!(e.asks(), None);
         Ok(())
     }
 }

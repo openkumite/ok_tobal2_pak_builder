@@ -140,7 +140,7 @@ impl Menu {
     pub fn choices(&self) -> Vec<usize> {
         (0..if self.mode == Mode::Quest { STARTERS.len() } else { self.roster.len().max(STARTERS.len()) }).filter(|&i| self.unlock_all || self.progress.available(i)).collect()
     }
-    fn home(&mut self) {
+    pub fn home(&mut self) {
         self.screen = Screen::Title;
         self.mode = Mode::Tournament;
         self.cursor = 0;
@@ -298,6 +298,17 @@ impl Menu {
             self.continued = true;
         }
         self.tournament()
+    }
+    /// The player who has lost goes on, with somebody else if they like.
+    pub fn go_on(&mut self, other: bool) -> Action {
+        let again = self.result(Some(1), [0, HEALTH]);
+        if !other {
+            return again;
+        }
+        let (round, time) = (self.round, self.time);
+        self.select();
+        (self.round, self.time, self.continued) = (round, time, true);
+        Action::None
     }
     /// One side cannot take the costume the other one has.
     fn dress(&mut self) {
@@ -614,6 +625,16 @@ mod tests {
             assert_eq!(m.result(Some(1), [0, 100]), Action::Load);
         }
         assert!(m.continued);
+        // Whoever goes on can do so with somebody else, against the same one.
+        m.round = 3;
+        m.wins = [0, 1];
+        assert_eq!((m.go_on(true), m.screen, m.round, m.continued), (Action::None, Screen::Select, 3, true));
+        assert_eq!(m.input(0, Key::Button(0)), Action::Load);
+        assert_eq!((m.picks[1].slot, m.wins), (LADDER[3], [0; 2]));
+        m.wins = [0, 1];
+        assert_eq!((m.go_on(false), m.screen, m.round), (Action::Load, Screen::Battle, 3));
+        m.round = 0;
+        m.tournament();
         for slot in LADDER {
             assert_eq!(m.picks[1].slot, slot);
             m.result(Some(0), [10, 0]);

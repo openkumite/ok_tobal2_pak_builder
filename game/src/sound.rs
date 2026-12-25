@@ -1,11 +1,15 @@
-//! What is heard: the disc's sound banks and its songs, as `ok_tobal2_converter::sound` reads them. The fight says
-//! what happens ([`Noise`]); here it becomes an effect of the bank it is in.
+//! What is heard: the disc's sound banks and its songs, as `ok_tobal2_converter::sound` reads them, and the music it
+//! has as notes. The fight says what happens ([`Noise`]); here it becomes an effect of the bank it is in.
 use crate::rules::noise::{Heard, Noise};
 use ok_tobal2_converter::{
+    score::{self, Player},
     sound::{self, Bank, Source, Tables},
     xa,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    path::Path,
+};
 
 /// Effects the program itself plays.
 pub const CURSOR: u16 = 156;
@@ -13,6 +17,8 @@ pub const CONFIRM: u16 = 157;
 pub const CANCEL: u16 = 154;
 pub const REFUSED: u16 = 159;
 pub const TITLE: u16 = 162;
+/// Time runs out for the question whether to go on.
+pub const TICK: u16 = 158;
 /// The quest is lost.
 pub const OVER: u16 = 162;
 pub const SELECT: u16 = 160;
@@ -24,9 +30,15 @@ pub const RING_OUT: u16 = 166;
 pub const PERFECT: u16 = 167;
 pub const DOUBLE: u16 = 161;
 
-pub const MENU_SONG: usize = 0;
-pub const QUEST_SONG: usize = 14;
-pub const ENDING_SONG: usize = 18;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Song {
+    /// One of the long ones, from the disc.
+    Disc(usize),
+    /// A piece of `ok_tobal2_converter::score`.
+    Notes(usize),
+}
+pub const QUEST_SONG: Song = Song::Disc(14);
+pub const ENDING_SONG: Song = Song::Disc(18);
 /// Whoever fights Chocobo hears its own song.
 const CHOCOBO: usize = 24;
 
@@ -36,19 +48,54 @@ const SECTORS: usize = 80;
 /// Ticks the song before takes to fade.
 const FADE: u8 = 30;
 
+/// Of music that is notes, played into memory in one tick, in samples: when it is awaited, and before that.
+const PLAYED: [usize; 2] = [score::RATE as usize / 2, score::RATE as usize / 30];
+
 /// A song on its way to the mixer, which takes only whole ones.
-struct Loading {
-    path: String,
-    left: std::ops::Range<u64>,
-    decoder: xa::Decoder,
-    pcm: Vec<i16>,
+enum Loading {
+    Disc { path: String, left: std::ops::Range<u64>, decoder: xa::Decoder, pcm: Vec<i16> },
+    Notes(usize),
+}
+impl Loading {
+    fn disc(root: &Path, song: usize) -> Self {
+        let path = root.join(sound::song_file(song)).to_string_lossy().into_owned();
+        // (a pak made without the music has none)
+        let size = kumite_sdk::file_size(&path).unwrap_or(0) / xa::SECTOR as u64;
+        Self::Disc { path, left: 0..size, decoder: xa::Decoder::default(), pcm: Vec::with_capacity(size as usize * xa::FRAMES * 2) }
+    }
+}
+/// The pieces that are notes. The two of the menus are kept once they are played.
+#[derive(Default)]
+struct Scores {
+    pieces: BTreeMap<usize, (Player, bool)>,
+}
+impl Scores {
+    /// Go on with a piece. True: all of it is there.
+    fn play(&mut self, root: &Path, piece: usize, samples: usize) -> bool {
+        let (player, whole) = match self.pieces.entry(piece) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let raw = |id: usize| kumite_fs::read(&root.join(format!("raw/{id:04}.bin")));
+                let load = || {
+                    let [header, body] = Source::Common.records();
+                    Player::new(&raw(score::RECORD)?, piece, &Bank::read(&raw(header)?, &raw(body)?)?)
+                };
+                // (without its notes it is silent)
+                let Ok(player) = load() else { return true };
+                e.insert((player, false))
+            }
+        };
+        *whole = *whole || player.play(samples);
+        *whole
+    }
 }
 
 pub struct Sound {
     tables: Vec<u8>,
     banks: BTreeMap<Source, Option<[Vec<u8>; 2]>>,
     effects: BTreeMap<u16, Vec<f32>>,
-    song: Option<usize>,
+    song: Option<Song>,
+    scores: Scores,
     loading: Option<Loading>,
     fade: u8,
     levels: Option<(u8, bool)>,
@@ -58,37 +105,71 @@ impl Sound {
     pub fn load(root: &Path) -> anyhow::Result<Self> {
         let tables = kumite_fs::read(&root.join(sound::FILE))?;
         Tables::read(&tables)?;
-        Ok(Self { tables, banks: BTreeMap::new(), effects: BTreeMap::new(), song: None, loading: None, fade: 0, levels: None, left_foot: false })
+        Ok(Self { tables, banks: BTreeMap::new(), effects: BTreeMap::new(), song: None, scores: Scores::default(), loading: None, fade: 0, levels: None, left_foot: false })
     }
-    pub fn arena_song(&self, arena: usize, slots: impl IntoIterator<Item = usize>) -> usize {
+    pub fn arena_song(&self, arena: usize, slots: impl IntoIterator<Item = usize>) -> Song {
         if slots.into_iter().any(|s| s == CHOCOBO) {
-            return sound::CHOCOBO;
+            return Song::Disc(sound::CHOCOBO);
         }
-        Tables::read(&self.tables).ok().and_then(|t| t.arena_song(arena)).unwrap_or(MENU_SONG)
+        Song::Disc(Tables::read(&self.tables).ok().and_then(|t| t.arena_song(arena)).unwrap_or(0))
     }
     /// Once a tick: go on with `song`, or fade what plays and begin it.
-    pub fn music(&mut self, root: &Path, song: usize, mono: bool) {
+    pub fn music(&mut self, root: &Path, song: Song, mono: bool) {
         if self.song != Some(song) {
-            self.fade = if self.song.is_some() && self.loading.is_none() { FADE } else { self.fade };
+            self.fade = match self.song {
+                // (notes just stop)
+                None | Some(Song::Notes(_)) => 0,
+                Some(_) if self.loading.is_some() => self.fade,
+                Some(_) => FADE,
+            };
+            self.loading = Some(match song {
+                Song::Disc(song) => Loading::disc(root, song),
+                Song::Notes(piece) => {
+                    if self.song.is_none() {
+                        // (the first one is played while the game still starts)
+                        self.scores.play(root, piece, 600 * score::RATE as usize);
+                    }
+                    Loading::Notes(piece)
+                }
+            });
             self.song = Some(song);
-            let path = root.join(sound::song_file(song)).to_string_lossy().into_owned();
-            // (a pak made without the music has none)
-            let size = kumite_sdk::file_size(&path).unwrap_or(0) / xa::SECTOR as u64;
-            self.loading = Some(Loading { path, left: 0..size, decoder: xa::Decoder::default(), pcm: Vec::with_capacity(size as usize * xa::FRAMES * 2) });
         }
         self.fade = self.fade.saturating_sub(1);
-        if let Some(l) = &mut self.loading {
-            let n = (l.left.end - l.left.start).min(SECTORS as u64);
-            if n > 0
-                && let Some(part) = kumite_sdk::file_part(&l.path, l.left.start * xa::SECTOR as u64, (n as usize * xa::SECTOR) as u32)
-            {
-                l.decoder.read(&part, &mut l.pcm);
+        let quiet = self.fade == 0;
+        let done = match &mut self.loading {
+            None => {
+                if matches!(self.song, Some(Song::Notes(score::TITLE))) {
+                    self.scores.play(root, score::SELECT, PLAYED[1]);
+                }
+                false
             }
-            l.left.start += n;
-            if l.left.is_empty() && self.fade == 0 {
-                kumite_sdk::music(xa::RATE, Some(0), 1., &l.pcm);
-                self.loading = None;
+            Some(Loading::Notes(piece)) => {
+                let done = self.scores.play(root, *piece, PLAYED[0]) && quiet;
+                if done && let Some((player, _)) = self.scores.pieces.get(piece) {
+                    kumite_sdk::music(score::RATE, player.again().map(|at| at as u32), 1., &player.pcm);
+                    if !matches!(*piece, score::TITLE | score::SELECT) {
+                        self.scores.pieces.remove(piece);
+                    }
+                }
+                done
             }
+            Some(Loading::Disc { path, left, decoder, pcm }) => {
+                let n = (left.end - left.start).min(SECTORS as u64);
+                if n > 0
+                    && let Some(part) = kumite_sdk::file_part(path, left.start * xa::SECTOR as u64, (n as usize * xa::SECTOR) as u32)
+                {
+                    decoder.read(&part, pcm);
+                }
+                left.start += n;
+                let done = left.is_empty() && quiet;
+                if done {
+                    kumite_sdk::music(xa::RATE, Some(0), 1., pcm);
+                }
+                done
+            }
+        };
+        if done {
+            self.loading = None;
         }
         // (while a new song is awaited the old one stays silent)
         let level = if self.loading.is_some() { self.fade } else { FADE };

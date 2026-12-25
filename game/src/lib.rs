@@ -20,11 +20,12 @@ use crate::rules::{
     quest::eye,
 };
 use anyhow::{Context, Result};
-use ending::View;
+use ending::{Asks, View};
 use kumite_sdk::{button, Game, Input, Key};
 use menu::{adventure::Panel, Action, Menu, Mode, Screen};
 use ok_pak_common::input::Pad;
-use sound::Sound;
+use ok_tobal2_converter::score;
+use sound::{Song, Sound};
 use std::path::Path;
 use view::Scene;
 
@@ -141,19 +142,25 @@ impl Play {
         (self.party.is_some(), screen)
     }
     /// The song of what is on the screen.
-    fn song(&self) -> usize {
+    fn song(&self) -> Song {
         if let Some(party) = &self.party {
             return match party.drawing() {
                 (Some(group), _, arena, false, _) => self.sound.arena_song(arena, group.players.iter().map(|p| p.pick.slot)),
                 (_, _, _, true, _) => sound::QUEST_SONG,
-                _ => sound::MENU_SONG,
+                _ => Song::Notes(score::TITLE),
             };
         }
         match self.menu.screen {
+            Screen::Battle if self.ending.asks().is_some() => match self.ending.asks() {
+                Some(Asks::Over(_)) => Song::Notes(score::GAME_OVER),
+                _ => Song::Notes(score::CONTINUE),
+            },
+            Screen::Battle if matches!(self.ending.view(), View::Alone(_)) => Song::Notes(if self.ending.won() { score::WIN } else { score::LOSE }),
             Screen::Battle if self.menu.mode != Mode::Quest => self.sound.arena_song(self.menu.arena, self.menu.picks.map(|p| p.slot)),
             Screen::Battle | Screen::Explore => sound::QUEST_SONG,
             Screen::Champion => sound::ENDING_SONG,
-            _ => sound::MENU_SONG,
+            Screen::Select => Song::Notes(score::SELECT),
+            _ => Song::Notes(score::TITLE),
         }
     }
     /// The voice that calls the end of a round. It says nothing when the time is up.
@@ -265,6 +272,21 @@ impl Play {
             return Ok(true);
         } else {
             match key {
+                _ if self.ending.asks().is_some() => {
+                    let other = key == Key::Back;
+                    match (self.ending.asks(), key) {
+                        (Some(Asks::Continue(_)), Key::Start | Key::Back) => {
+                            self.sound.play(Path::new(ROOT), sound::CONFIRM);
+                            self.ending.clear();
+                            self.menu.go_on(other)
+                        }
+                        (_, Key::Button(_)) => {
+                            self.ending.hurry();
+                            return Ok(false);
+                        }
+                        _ => return Ok(false),
+                    }
+                }
                 Key::Back => {
                     self.menu.leave();
                     Action::None
@@ -358,6 +380,12 @@ impl Play {
         let root = Path::new(ROOT);
         let decided = self.menu.decided(self.fight.winner);
         let Some(i) = decided.filter(|_| !matches!(self.ending.view(), View::Alone(_))) else {
+            if decided == Some(1) && !self.menu.versus() {
+                self.ending.ask();
+                self.sound.play(root, sound::SELECT);
+                kumite_sdk::release_keys();
+                return Ok(());
+            }
             self.ending.clear();
             self.press(0, Key::Start)?;
             kumite_sdk::release_keys();
@@ -526,6 +554,21 @@ impl Play {
         if self.paused {
             return Ok(());
         }
+        if self.ending.asks().is_some() {
+            match self.ending.count(&mut self.fight) {
+                Some(Asks::Continue(left)) if left % 96 == 0 && left > 0 => self.sound.play(Path::new(ROOT), sound::TICK),
+                Some(_) => {}
+                None if matches!(self.ending.asks(), Some(Asks::Continue(_))) => {
+                    self.ending.give_up();
+                    self.sound.play(Path::new(ROOT), sound::OVER);
+                }
+                None => {
+                    self.ending.clear();
+                    self.menu.home();
+                }
+            }
+            return Ok(());
+        }
         if self.ending.view() != View::Fight {
             if self.ending.step(&mut self.fight) {
                 self.voices();
@@ -590,7 +633,7 @@ impl Play {
         } else {
             let mut cue = self.opening.cue();
             if !self.opening.on() {
-                (cue.view, cue.stand) = (self.ending.view(), self.ending.stand());
+                (cue.view, cue.stand, cue.asks) = (self.ending.view(), self.ending.stand(), self.ending.asks());
             }
             self.scene.paint(&mut p, view, &self.fight, &self.menu, self.paused, cue, self.tick);
             if self.menu.screen == Screen::Battle {
