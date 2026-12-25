@@ -1,6 +1,6 @@
 //! Holds and throws. Two clips play at once, both from one common place: the one who is held looks back along the
 //! pair's front (a root turned by half a circle in every one of its clips), and the other stands where its own says.
-use super::{Fight, Fighter, Noise, Phase, Pose, State};
+use super::{items, Duel, Fight, Fighter, Noise, Phase, Pose, State};
 use crate::rules::body;
 use glam::{EulerRot, Mat3, Vec2, Vec3};
 use ok_pak_common::input::Pad;
@@ -330,11 +330,16 @@ impl Fight {
         self.pair.is_some()
     }
     pub(super) fn wrestle(&mut self, pads: [Pad; 2]) {
-        let Self { players: [a, b], pair, quest, capture_hp, damage, hits, .. } = self;
+        let Self { players: [a, b], pair, quest, rival, capture_hp, damage, hits, .. } = self;
         let mut couple = Couple { players: [a, b], grip: *pair, done: None };
         couple.wrestle(pads, &mut |players, by, damage| match quest {
-            Some(stats) => Self::quest_damage(stats, players[0], by == 0, false, capture_hp.is_some(), players[1 - by].target(0), damage),
-            None => damage,
+            Some(stats) if capture_hp.is_none() => {
+                let duel = Duel { foe: *rival, offensive: by == 0, guard: false, life: players[1 - by].hp };
+                let damage = duel.damage(stats, items::GRAB, damage);
+                duel.learn(stats, items::GRAB, damage);
+                damage
+            }
+            _ => damage,
         });
         *pair = couple.grip;
         if let Some((by, n)) = couple.done {

@@ -2,7 +2,7 @@
 //! terrain from the pack when entering a room or loading a save.
 use super::{
     ground::{self, Ground},
-    items::Item,
+    items::{Item, Pack},
     Quest,
 };
 use anyhow::{ensure, Context, Result};
@@ -47,8 +47,8 @@ pub enum Event {
     Pickup(Item),
 }
 impl Event {
-    pub fn label(self) -> &'static str {
-        match self {
+    pub fn label(self, pack: &Pack) -> String {
+        let label = match self {
             Self::Travel(p) => p.name(),
             Self::Talk => "TALK",
             Self::Shop => "TRADE",
@@ -56,8 +56,9 @@ impl Event {
             Self::Purify => "LIFT CURSE",
             Self::Stairs => "DESCEND",
             Self::Encounter(_) => "FIGHT",
-            Self::Pickup(i) => i.name(),
-        }
+            Self::Pickup(i) => return pack.name(i),
+        };
+        label.into()
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -196,22 +197,18 @@ impl Field {
                 let n = order.len();
                 let pool = q.pool();
                 let seed = q.seed as usize;
-                let slot = |i| super::monster(pool[(seed % pool.len() + i) % pool.len()]);
+                // (the disc's list of the floor, from a place of its own in every visit)
+                let slot = |i| pool[(seed / 7 + i * 5) % pool.len()];
                 add(beside(order[n / 2])?, Event::Encounter(slot(0)));
-                add(beside(order[1])?, Event::Pickup(Item::Stone));
+                add(beside(order[1])?, Event::Pickup(Item::with(Item::STONE, 1)));
                 let last = center(order[n - 1]);
                 add(if field.ground.shaft(last) { last } else { beside(order[n - 1])? }, Event::Stairs);
                 add(spawn, Event::Travel(Place::Town));
-                if n >= 6 {
-                    add(beside(order[n - 2])?, Event::Pickup(Item::Meat));
-                }
-                if n >= 10 {
-                    add(beside(order[n / 4])?, Event::Pickup(Item::Potion((seed >> 2) as u8 % 4)));
-                    add(beside(order[3 * n / 4])?, Event::Encounter(slot(1)));
-                }
-                if n >= 14 {
-                    let items = [Item::Ruby, Item::Jade, Item::Amber, Item::Rotten, Item::Fruit, Item::Cursed, Item::Stone];
-                    add(beside(order[n / 3])?, Event::Pickup(items[(seed >> 5) % items.len()]));
+                // One more for every five tiles, between the way in and the stairs.
+                let more = (n / 5).saturating_sub(1).min(5);
+                let tiles = (1..=more).map(|i| n / 4 + i * (n - 2 - n / 4) / more).filter(|&t| t != n / 2 && t > 1);
+                for (i, tile) in tiles.enumerate() {
+                    add(beside(order[tile])?, Event::Encounter(slot(i + 1)));
                 }
             }
         }
@@ -317,6 +314,9 @@ impl Quest {
     }
     pub fn visit(&mut self, p: Place) {
         self.place = p;
+        if p == Place::Store {
+            self.pack.restock();
+        }
         self.pos = [0; 2];
         self.height = 0;
         self.face = [0, -1];
@@ -344,13 +344,13 @@ impl Quest {
         true
     }
     pub fn stones(&self) -> usize {
-        usize::from(self.stones) + self.pack.bag.iter().filter(|i| **i == Item::Stone).count()
+        usize::from(self.stones) + self.pack.stones()
     }
     pub fn throw(&mut self) {
         if self.stones > 0 {
             self.stones -= 1;
-        } else if let Some(i) = self.pack.bag.iter().position(|i| *i == Item::Stone) {
-            self.pack.bag.remove(i);
+        } else {
+            self.pack.throw();
         }
     }
 }
@@ -453,7 +453,7 @@ mod tests {
                     for site in &field.sites {
                         assert!(reachable.contains(&site.at.map(|n| (n + TILE / 2) / TILE)));
                         if let Event::Encounter(id) = site.event {
-                            assert!(q.pool().iter().any(|n| super::super::monster(*n) == id));
+                            assert!(q.pool().contains(&id));
                         }
                     }
                     assert!(field.sites.iter().any(|s| s.event == Event::Stairs));

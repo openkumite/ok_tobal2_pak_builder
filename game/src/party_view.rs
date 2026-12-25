@@ -1,9 +1,6 @@
 use super::*;
 use crate::paint::{Color, Painter, Rect, WHITE};
-use crate::rules::{
-    fight::HEALTH,
-    quest::{items::STOCK, DUNGEONS},
-};
+use crate::rules::{fight::HEALTH, quest::DUNGEONS};
 use kumite_sdk::Align;
 const COLORS: [Color; 5] = [[255, 201, 63, 255], [111, 206, 255, 255], [172, 246, 111, 255], [255, 147, 210, 255], WHITE];
 const GOLD: Color = COLORS[0];
@@ -17,18 +14,18 @@ fn panel(m: &Menu) -> String {
         return "QUEST CLEARED".into();
     }
     if a.timer > 0 {
-        return a.note.into();
+        return a.note.clone();
     }
     let desc = match a.panel {
-        Panel::Walk => return a.field.as_ref().and_then(|f| f.near(q)).map_or(q.place.name(), |(_, e)| e.label()).into(),
+        Panel::Walk => return a.field.as_ref().and_then(|f| f.near(q)).map_or(q.place.name().to_owned(), |(_, e)| e.label(bag)),
         Panel::Talk => return a.lines.get(a.line).cloned().unwrap_or_default(),
         Panel::Travel => [DUNGEONS[q.dungeon], "SHOP", "INN", "TEMPLE"][n].to_owned(),
         Panel::Shop => ["BUY", "SELL"][n].to_owned(),
         Panel::Status => ["BAG", "REST", "EQUIPMENT"][n].to_owned(),
         Panel::Rest => return "RESTING".into(),
-        Panel::Buy => format!("{}   {} G", STOCK[n].name(), STOCK[n].price()),
-        Panel::Equip => format!("SLOT {}   {}", n + 1, bag.gems[n].map_or("EMPTY", |i| i.name())),
-        Panel::Bag | Panel::Sell | Panel::Choose(_) => format!("{}/8   {}", n + 1, bag.bag.get(n).map_or("EMPTY", |i| i.name())),
+        Panel::Buy => bag.shop.get(n).map_or("SOLD OUT".into(), |&i| format!("{}   {} Mol", bag.name(i), i.price())),
+        Panel::Equip => format!("SLOT {}   {}", n + 1, bag.gems[n].map_or("EMPTY".into(), |i| bag.name(i))),
+        Panel::Bag | Panel::Sell | Panel::Choose(_) => format!("{}/8   {}", n + 1, bag.bag.get(n).map_or("EMPTY".into(), |&i| bag.name(i))),
     };
     format!("‹  {desc}  ›")
 }
@@ -125,7 +122,7 @@ impl Party {
                     let quest = self.heroes.get(i).and_then(|m| m.progress.quest.as_ref());
                     let name = if i == self.count { "CPU".into() } else { format!("P{}", i + 1) };
                     let hp = if self.phase == Phase::Field { quest.map_or(a.hp, |q| i32::from(q.hp)) } else { a.hp };
-                    let max = quest.map_or(HEALTH, |q| i32::from(q.pack.max_hp));
+                    let max = quest.map(|q| q.pack.max_hp).or(g.rival.map(|e| e.life)).map_or(HEALTH, i32::from);
                     rect(x, 11., w - 4., 39., dark);
                     label(x + 6., 24., &format!("{name}   {}", a.name.chars().take(11).collect::<String>()), 13., COLORS[i]);
                     rect(x + 6., 36., (w - 16.) * (hp as f32 / max as f32).clamp(0., 1.), 7., if hp > max / 4 { ACTIVE } else { [255, 128, 128, 255] });
@@ -136,7 +133,7 @@ impl Party {
                         let y = 386. + (i / 2) as f32 * 43.;
                         let Some(q) = m.progress.quest.as_ref() else { continue };
                         rect(x, y, 306., 41., dark);
-                        label(x + 6., y + 10., &format!("P{}    HP {}    FOOD {}    {} G    XP {}", i + 1, q.hp, q.pack.food, q.pack.gold, q.experience), 12., COLORS[i]);
+                        label(x + 6., y + 10., &format!("P{}    HP {}    FOOD {}    {} Mol", i + 1, q.hp, q.pack.stamina.div_ceil(4), q.pack.gold), 12., COLORS[i]);
                         let msg = panel(m);
                         if m.adventure.panel == Panel::Talk {
                             rect(x, 66. + (i / 2) as f32 * 137., 306., 126., dark);

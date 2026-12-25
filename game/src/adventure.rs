@@ -4,7 +4,7 @@ use crate::rules::{
     fight::{Pick, HEALTH},
     quest::{
         field::{Event, Field, Place},
-        Quest,
+        items, Quest,
     },
 };
 use ok_pak_common::input::Pad;
@@ -31,7 +31,7 @@ pub struct Adventure {
     pub field: Option<Field>,
     pub panel: Panel,
     pub row: usize,
-    pub note: &'static str,
+    pub note: String,
     pub timer: u8,
     pub anchor: [i32; 2],
     pub lines: Vec<String>,
@@ -56,6 +56,7 @@ fn pages(message: &str) -> Vec<String> {
 
 impl Adventure {
     pub fn open(root: &Path) -> Self {
+        items::load(root);
         let dialogue = kumite_fs::read(&root.join("raw/1095.bin")).unwrap_or_default();
         let available = !dialogue.is_empty() && kumite_fs::exists(&root.join("raw/1049.bin"));
         Self { root: root.to_owned(), available, dialogue, ..Default::default() }
@@ -65,8 +66,8 @@ impl Adventure {
         self.row = 0;
         self.timer = 0;
     }
-    fn note(&mut self, text: &'static str) {
-        self.note = text;
+    fn note(&mut self, text: impl Into<String>) {
+        self.note = text.into();
         self.timer = 115;
     }
     fn talk(&mut self, q: &Quest) {
@@ -118,7 +119,7 @@ impl Menu {
         (q.pos, q.height) = place.unwrap_or_else(|| (field.spawn, field.height(field.spawn)));
         q.moving = false;
         self.picks[0] = Pick { slot: q.hero, alternate: q.alternate };
-        self.starting_hp = [i32::from(q.hp), HEALTH];
+        self.starting_hp = [i32::from(q.hp), q.rival().map_or(HEALTH, |e| e.life.into())];
         let enemy = q.enemy();
         let preview = field.sites.iter().enumerate().find_map(|(i, s)| match s.event {
             Event::Encounter(slot) if q.defeated & (1 << i) == 0 => Some(slot),
@@ -126,6 +127,9 @@ impl Menu {
         });
         a.anchor = if enemy.is_some() && !q.boss() { field.sites.get(usize::from(q.cell)).map_or(q.pos, |s| s.at) } else { q.pos };
         a.field = Some(field);
+        if let Some(item) = q.found.take() {
+            a.note(format!("Got {}", q.pack.name(item)));
+        }
         if q.place == Place::Palace {
             a.talk(q);
         }
@@ -156,7 +160,7 @@ impl Menu {
                 q.retry();
                 return self.explore();
             }
-            if rest && (q.hp >= q.pack.max_hp || q.pack.food == 0) {
+            if rest && !q.pack.tired(q.hp) {
                 a.panel(Panel::Walk);
                 self.dirty = true;
                 return Action::None;
@@ -165,7 +169,7 @@ impl Menu {
         } else {
             q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
         }
-        if walk {
+        if walk && q.pack.status.out == 0 {
             q.walk(field, i32::from(pad.right) - i32::from(pad.left), i32::from(pad.down) - i32::from(pad.up));
             if let Some((i, Event::Encounter(slot))) = field.near(q)
                 && distance_to(q, field, i) < 1450 * 1450
@@ -205,7 +209,8 @@ impl Menu {
         }
         if !confirm {
             let n = match a.panel {
-                Bag | Buy | Sell | Choose(_) => 8,
+                Bag | Sell | Choose(_) => items::BAG,
+                Buy => items::SHELF,
                 Equip => 5,
                 Shop => 2,
                 Status => 3,
@@ -233,18 +238,12 @@ impl Menu {
                         Event::Talk => a.talk(q),
                         Event::Shop => a.panel(Shop),
                         Event::Purify => {
-                            for slot in &mut q.pack.gems {
-                                if *slot == Some(crate::rules::quest::items::Item::Cursed) {
-                                    *slot = None;
-                                }
-                            }
-                            q.pack.poison = 0;
+                            q.pack.bless();
                             a.note("BLESSED");
                         }
                         Event::Rest => {
                             q.hp = q.pack.max_hp;
-                            q.pack.food = q.pack.capacity;
-                            q.pack.poison = 0;
+                            q.pack.rested();
                             a.note("RESTED");
                         }
                         Event::Stairs if q.key => {
@@ -259,7 +258,7 @@ impl Menu {
                         }
                         Event::Pickup(item) => {
                             if q.collect(index, item) {
-                                a.note(item.name());
+                                a.note(q.pack.name(item));
                             } else {
                                 a.note("BAG FULL");
                             }
@@ -288,7 +287,7 @@ impl Menu {
             }
             Status => match row {
                 0 => a.panel(Bag),
-                1 if q.hp < q.pack.max_hp && q.pack.food > 0 => a.panel(Rest),
+                1 if q.pack.tired(q.hp) => a.panel(Rest),
                 1 => a.note("CANNOT REST"),
                 _ => a.panel(Equip),
             },
@@ -358,8 +357,10 @@ mod tests {
             m.input(0, key);
         }
         assert_eq!(m.progress.quest.as_ref().unwrap().place, Place::Store);
-        m.progress.quest.as_mut().unwrap().pack.gold = 40;
-        for key in [Key::Button(0), Key::Button(0), Key::Up, Key::Up, Key::Up, Key::Button(0), Key::Back, Key::Back, Key::Start, Key::Up, Key::Button(0), Key::Button(0), Key::Button(0)] {
+        let pack = &mut m.progress.quest.as_mut().unwrap().pack;
+        pack.gold = 200;
+        pack.shop = vec![Item::new(42), Item::new(33)];
+        for key in [Key::Button(0), Key::Button(0), Key::Down, Key::Button(0), Key::Back, Key::Back, Key::Start, Key::Up, Key::Button(0), Key::Button(0), Key::Button(0)] {
             m.input(0, key);
         }
         assert_eq!(m.adventure.panel, Panel::Equip);
@@ -373,8 +374,8 @@ mod tests {
         m.input(0, Key::Start);
         assert_eq!(m.screen, Screen::Explore);
         let q = m.progress.quest.as_ref().unwrap();
-        assert_eq!(q.pack.gems[0], Some(Item::Ruby));
-        assert_eq!(q.pack.gold, 0);
+        assert_eq!(q.pack.gems[0], Some(Item::new(33)));
+        assert_eq!((q.pack.gold, q.pack.shop.len()), (40, 1));
         assert!(q.alternate);
         assert_eq!(q.hero, 1);
         Ok(())

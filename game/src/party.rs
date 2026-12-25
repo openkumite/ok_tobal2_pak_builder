@@ -321,6 +321,10 @@ impl Party {
         for (a, m) in group.players.iter_mut().zip(&self.heroes) {
             a.hp = i32::from(m.progress.quest.as_ref().context("Missing hero")?.hp);
         }
+        group.rival = self.heroes[0].progress.quest.as_ref().and_then(Quest::rival);
+        if let (Some(rival), Some(last)) = (group.rival, group.players.last_mut()) {
+            last.hp = rival.life.into();
+        }
         self.phase = if enemy.is_some() { Phase::Battle } else { Phase::Field };
         self.battle = Some(group);
         self.persist()?;

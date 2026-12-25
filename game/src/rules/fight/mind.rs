@@ -259,7 +259,7 @@ impl Mind {
             None => (brain.quest[(a.pick.slot + b.pick.slot) % 10], brain.away, 0),
         };
         let toward = gap.normalize_or(a.front());
-        let ends = |way: Vec2| (a.pos + way * BRINK).abs().max_element() > EDGE;
+        let ends = |way: Vec2| !a.indoors && (a.pos + way * BRINK).abs().max_element() > EDGE;
         // (where the up key goes: the pad turns with the one who stands on the right)
         let up = -a.front().perp();
         let v = View {

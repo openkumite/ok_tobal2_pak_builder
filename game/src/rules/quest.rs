@@ -9,8 +9,9 @@ pub mod field;
 pub mod ground;
 pub mod items;
 use field::{Place, Point};
-use items::Pack;
+use items::{Item, Pack};
 pub use ok_tobal2_converter::replay::BATTLE_ARENAS as STAGES;
+use ok_tobal2_converter::rules::Enemy;
 
 pub const fn monster(number: usize) -> usize {
     QUEST_START - 1 + number
@@ -107,7 +108,7 @@ impl Progress {
             if q.face == [0, 0] {
                 q.face = [0, -1];
             }
-            if q.pending.is_some_and(|id| !(QUEST_START..PLAYABLE).contains(&id) || !q.pool().iter().any(|&k| monster(k) == id)) {
+            if q.pending.is_some_and(|id| !(QUEST_START..PLAYABLE).contains(&id) || !q.pool().contains(&id)) {
                 q.pending = None;
             }
         }
@@ -199,10 +200,10 @@ impl Progress {
             return;
         }
         q.hp = remaining.clamp(1, i32::from(q.pack.max_hp)) as u16;
-        q.pack.gold = q.pack.gold.saturating_add(10 + q.dungeon as u32 * 3);
         q.pending = None;
-        if q.dungeon != 4 {
+        if q.levels() {
             q.experience = q.experience.saturating_add(1);
+            q.found = q.pack.loot(slot, q.dungeon).filter(|&item| q.pack.insert(item));
         }
         if !q.boss() {
             q.defeated |= 1 << q.cell;
@@ -236,7 +237,7 @@ impl Progress {
         q.reset();
         if q.dungeon == 7 {
             q.experience = 0;
-            q.pack.xp = [0; 8];
+            (q.pack.levels, q.pack.xp) = ([1; 8], [0; 8]);
         }
         q.hp = q.pack.max_hp;
     }
@@ -276,6 +277,9 @@ pub struct Quest {
     pub pending: Option<usize>,
     #[serde(skip)]
     pub moving: bool,
+    /// What the last opponent left.
+    #[serde(skip)]
+    pub found: Option<Item>,
 }
 impl Quest {
     pub fn new(hero: usize, seed: u32) -> Self {
@@ -301,6 +305,7 @@ impl Quest {
             alternate: false,
             pending: None,
             moving: false,
+            found: None,
         }
     }
     fn valid(&self) -> bool {
@@ -349,8 +354,8 @@ impl Quest {
         self.phase = 0;
         self.stones = 0;
         self.place = Place::Inn;
-        self.pack.poison = 0;
-        self.pack.food = self.pack.capacity;
+        self.pack.calm();
+        self.pack.rested();
         self.pack.bag.clear();
         self.hp = self.pack.max_hp;
         self.reset();
@@ -364,29 +369,20 @@ impl Quest {
         }
         self.pending
     }
-    fn pool(&self) -> &'static [usize] {
-        let region = if self.dungeon == 7 {
-            match self.floor {
-                0..=4 => 0,
-                5..=11 => 1,
-                12..=15 => 2,
-                16..=20 => 3,
-                21..=25 => 5,
-                _ => 6,
-            }
-        } else {
-            self.dungeon
-        };
-        // Quest list numbers, independent of the model index. Boss and
-        // tournament rewards never enter the random encounter pool.
-        match region {
-            0 => &[4, 36, 40, 42, 44, 52, 53, 59, 66, 67, 68, 94, 95, 96, 97, 98, 99, 154, 160, 181, 182],
-            1 => &[2, 22, 33, 34, 38, 60, 61, 62, 63, 65, 71, 72, 73, 74, 75, 105, 107, 108, 109, 118],
-            2 => &[58, 77, 78, 80, 81, 82, 83, 84, 85, 86, 87, 88, 101, 128],
-            3 | 4 => &[46, 76, 93, 102, 106, 114, 115, 116, 124, 125, 131, 132, 133, 134, 135, 152],
-            5 => &[9, 13, 17, 18, 37, 39, 89, 90, 91, 92, 100, 104, 119, 120, 121, 122, 123, 126, 129, 130, 159],
-            _ => &[8, 12, 15, 16, 26, 27, 31, 32, 43, 45, 47, 48, 49, 50, 51, 54, 55, 69, 103, 110, 111, 112, 113, 117, 150, 151, 161, 162, 163, 164, 165, 166, 167, 168, 169, 183, 185],
-        }
+    /// Levels, items and gems count, except in the short dungeon between the mines.
+    pub fn levels(&self) -> bool {
+        self.dungeon != 4
+    }
+    /// What the disc says about the opponent of this encounter.
+    pub fn rival(&self) -> Option<&'static Enemy> {
+        self.enemy().filter(|_| self.levels()).and_then(items::enemy)
+    }
+    /// The opponents of this floor. Those that are in the list more often are met more often.
+    fn pool(&self) -> Vec<usize> {
+        let dungeon = self.dungeon - usize::from(self.dungeon > 4);
+        let floors = items::rules().dungeons.get(dungeon).map_or(&[][..], |d| &d.floors);
+        let floor = floors.get(usize::from(self.floor)).or(floors.last());
+        floor.map_or(vec![monster(36)], |f| f.iter().map(|&slot| slot.into()).collect())
     }
 }
 #[cfg(test)]
@@ -414,7 +410,7 @@ mod tests {
         let mut p = Progress { quest: Some(Quest::new(0, 12)), ..Progress::default() };
         let q = p.quest.as_mut().context("Quest")?;
         q.visit(Place::Dungeon);
-        q.pending = Some(monster(q.pool()[0]));
+        q.pending = Some(q.pool()[0]);
         let enemy = q.enemy().context("enemy")?;
         p.encounter(enemy);
         assert!(!p.available(enemy));
@@ -440,7 +436,7 @@ mod tests {
             } else if q.place != Place::Dungeon {
                 q.visit(Place::Dungeon);
             } else if !q.key {
-                q.pending = Some(monster(q.pool()[0]));
+                q.pending = Some(q.pool()[0]);
             } else {
                 q.descend();
             }

@@ -32,6 +32,8 @@ pub struct Group {
     /// Who hold each other.
     pairs: Vec<([usize; 2], pair::Grip)>,
     reactions: Option<Reactions>,
+    /// What the disc says about the opponent in Quest.
+    pub rival: Option<&'static Enemy>,
 }
 impl Group {
     pub fn load(root: &Path, picks: &[Pick], rule: Rule) -> Result<Self> {
@@ -81,7 +83,21 @@ impl Group {
             };
             a.pos = Vec2::new(-a.side * offset, z);
         }
-        Self { rule, players, missiles: vec![None; n], ticks: 0, ended: 0, winning_team: None, bursts: vec![], capture: None, hits: [0; 5], throwing: [false; 4], pairs: vec![], reactions: None }
+        Self {
+            rule,
+            players,
+            missiles: vec![None; n],
+            ticks: 0,
+            ended: 0,
+            winning_team: None,
+            bursts: vec![],
+            capture: None,
+            hits: [0; 5],
+            throwing: [false; 4],
+            pairs: vec![],
+            reactions: None,
+            rival: None,
+        }
     }
     fn team(&self, i: usize) -> usize {
         self.rule.team(i, self.players.len())
@@ -130,7 +146,16 @@ impl Group {
             let a = &mut self.players[i];
             a.side = if pos[j].x >= pos[i].x { 1. } else { -1. };
             if let Some(q) = heroes.get_mut(i) {
-                q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
+                if q.levels() {
+                    let mut hp = a.hp as u16;
+                    q.pack.clock(&mut hp, false, true);
+                    a.hp = hp.into();
+                    if q.pack.status.out > 0 {
+                        pad = Pad::default();
+                    }
+                } else {
+                    q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
+                }
                 // (in a hold the same buttons strike)
                 let held = pad.buttons & 12 == 12 && a.state != State::Paired;
                 if held {
@@ -196,14 +221,23 @@ impl Group {
                 }
             }
             if let Some(mut touch) = contact {
-                let (point, guard) = (touch.point, touch.guarded);
-                if let Some(q) = heroes.get_mut(i).filter(|q| q.dungeon != 4) {
-                    touch.damage = Fight::quest_damage(&mut q.pack, a, true, guard, self.capture.is_some(), point, touch.damage);
+                let point = touch.point;
+                for (k, offensive) in [(i, true), (j, false)] {
+                    if let Some(q) = heroes.get_mut(k).filter(|q| q.levels())
+                        && !(offensive && self.capture.is_some())
+                    {
+                        touch.guarded &= !offensive || q.pack.status.unblocked == 0;
+                        let duel = Duel { foe: self.rival, offensive, guard: touch.guarded, life: b.hp };
+                        touch.damage = duel.damage(&mut q.pack, limb(a, point), touch.damage);
+                    }
                 }
-                if let Some(q) = heroes.get_mut(j).filter(|q| q.dungeon != 4) {
-                    touch.damage = Fight::quest_damage(&mut q.pack, b, false, guard, false, point, touch.damage);
+                let blow = a.blow(b, touch, melee, startup[j], self.reactions.as_ref());
+                if let Some(q) = heroes.get_mut(i).filter(|q| q.levels())
+                    && self.capture.is_none()
+                {
+                    Duel { foe: self.rival, offensive: true, guard: touch.guarded, life: b.hp }.learn(&mut q.pack, limb(a, point), b.harm(&blow).1);
                 }
-                hits.push((i, j, point, melee, a.blow(b, touch, melee, startup[j], self.reactions.as_ref())));
+                hits.push((i, j, point, melee, blow));
             }
         }
         for (i, _, _, melee, blow) in &hits {
@@ -265,12 +299,15 @@ impl Group {
         for (ids, grip) in std::mem::take(&mut self.pairs) {
             let Ok(players) = self.players.get_disjoint_mut(ids) else { continue };
             let mut couple = pair::Couple { players, grip: Some(grip), done: None };
-            let capture = self.capture.is_some();
+            let (capture, rival) = (self.capture.is_some(), self.rival);
             couple.wrestle(ids.map(|i| pads[i]), &mut |players, by, mut damage| {
-                let point = players[1 - by].target(0);
                 for (k, offensive) in [(by, true), (1 - by, false)] {
-                    if let Some(q) = heroes.get_mut(ids[k]).filter(|q| q.dungeon != 4) {
-                        damage = Fight::quest_damage(&mut q.pack, players[k], offensive, false, offensive && capture, point, damage);
+                    if let Some(q) = heroes.get_mut(ids[k]).filter(|q| q.levels())
+                        && !(offensive && capture)
+                    {
+                        let duel = Duel { foe: rival, offensive, guard: false, life: players[1 - by].hp };
+                        damage = duel.damage(&mut q.pack, items::GRAB, damage);
+                        duel.learn(&mut q.pack, items::GRAB, damage);
                     }
                 }
                 damage

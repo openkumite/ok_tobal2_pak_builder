@@ -132,7 +132,10 @@ pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fig
             out.rect([x + j, 69 - j, 198 - 2 * j, 1], [206; 3]);
         }
         let x = x as i32 + 4;
-        let max = if i == 0 { f.quest.as_ref().map_or(HEALTH, |stats| i32::from(stats.max_hp)) } else { HEALTH };
+        let max = match i {
+            0 => f.quest.as_ref().map_or(HEALTH, |stats| stats.max_hp.into()),
+            _ => f.rival.map_or(HEALTH, |e| e.life.into()),
+        };
         let health = player.hp.clamp(0, max) * 190 / max;
         // The PS1 repeats a 16-pixel texture window across each strip.
         let trail = (health + if player.state == State::Hit { i32::from(player.stun) } else { 0 }).min(190);
@@ -260,7 +263,7 @@ pub fn status(p: &mut Painter, view: [f32; 2], m: &Menu, round: &Round, f: &Figh
                     label(250., 393., "CAPTURED");
                 }
                 if f.ended == 0 {
-                    label(43., 412., &format!("Guard + Low   Purple stone   x{}", q.stones()));
+                    label(43., 412., &format!("Guard + Low   Capture   x{}", q.stones()));
                     label(467., 412., &format!("HP  {}", f.players[1].hp));
                 }
             }
