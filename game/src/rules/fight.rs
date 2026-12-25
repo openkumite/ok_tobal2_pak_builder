@@ -72,6 +72,10 @@ const EDGED: f32 = 3.38;
 const BRINK: f32 = 1536.;
 /// How far one turns to its opponent per tick (0x80036154).
 const TURN: f32 = 32. / 4096. * std::f32::consts::TAU;
+/// An angle of the disc, which counts the other way round.
+fn angle(units: u16) -> f32 {
+    -f32::from(units as i16) * std::f32::consts::TAU / 4096.
+}
 /// The falls of one who is beaten (0x8005062c), by where the blow goes: on, to one side and to the other. In each:
 /// hit on the trunk, on a leg, on the head or an arm. Entries of the fighter's command block.
 const FALLS: [[usize; 3]; 3] = [[152, 150, 149], [142, 147, 148], [141, 145, 146]];
@@ -247,6 +251,8 @@ struct Motion {
     cast: Option<(usize, i32)>,
     frames: Vec<Pose>,
     links: Links,
+    /// Frames before it strikes.
+    startup: usize,
     damage: i32,
     height: u8,
     /// Which sound a contact makes.
@@ -330,6 +336,7 @@ impl Motion {
         Ok(Self {
             impact: Impact::read(play.action().script),
             cast,
+            startup: frames.iter().position(|p| p.phase == Phase::Active).unwrap_or(0),
             frames,
             links: play.links()?,
             height: level,
@@ -349,12 +356,13 @@ impl Motion {
 
 struct Library {
     clips: BTreeMap<u16, Motion>,
-    attacks: [[u16; 5]; 2],
+    /// Standing and crouching: the rows, each for the sides the opponent can be on.
+    attacks: [[[u16; 5]; 5]; 2],
     directional: Directional,
     idle: u16,
     falls: [[u16; 3]; 3],
     rises: [u16; 2],
-    grabs: [u16; 4],
+    grabs: [[u16; 5]; 3],
     holds: [u16; 5],
     /// The clips of [`pair::entries`].
     wrestling: BTreeMap<usize, u16>,
@@ -393,19 +401,24 @@ impl Library {
         let bank = Moves::read(&dir, &tracks, tables)?;
         ensure!(commands.len() >= 2, "Missing Tobal 2 stance");
         let idle = u16::from_le_bytes([commands[0], commands[1]]);
-        let mut rows = [[0; 5]; 2];
+        let extra = if id >= 677 { Some((part(908, 1)?, part(908, 2)?)) } else { None };
+        let monsters = extra.as_ref().map(|(d, t)| Moves::read(d, t, tables)).transpose()?;
+        let known = |id: &u16| bank.ids().contains(id) || shared.ids().contains(id) || monsters.as_ref().is_some_and(|m| m.ids().contains(id));
+        let mut rows = [[[0; 5]; 5]; 2];
         let mut pending = vec![idle];
         for (set, row) in rows.iter_mut().enumerate() {
             for (n, item) in row.iter_mut().enumerate() {
-                *item = attacks.action(set, n, 0).context("Missing opening attack")?;
-                pending.push(*item);
+                item[0] = attacks.action(set, n, 0).context("Missing opening attack")?;
+                pending.push(item[0]);
+                for side in 1..5 {
+                    item[side] = attacks.action(set, n, side).filter(|id| known(id)).unwrap_or(item[0]);
+                    pending.push(item[side]);
+                }
             }
         }
         // What a hold goes on with, for both.
         let mut held = std::collections::BTreeSet::<u16>::new();
         let mut clips = BTreeMap::new();
-        let extra = if id >= 677 { Some((part(908, 1)?, part(908, 2)?)) } else { None };
-        let monsters = extra.as_ref().map(|(d, t)| Moves::read(d, t, tables)).transpose()?;
         let directional = Directional::read(&commands);
         for &key in directional.0.iter().flatten() {
             if bank.ids().contains(&key) || shared.ids().contains(&key) || monsters.as_ref().is_some_and(|m| m.ids().contains(&key)) {
@@ -415,11 +428,17 @@ impl Library {
         let entry = |i: usize| commands.get(i * 2..i * 2 + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         let (falls, rises) = (FALLS.map(|row| row.map(entry)), RISES.map(entry));
         pending.extend(falls.iter().flatten().chain(&rises).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
-        let known = |id: &u16| bank.ids().contains(id) || shared.ids().contains(id) || monsters.as_ref().is_some_and(|m| m.ids().contains(id));
         // (a creature that has no hold is none to hold either)
-        let (grabs, holds) = (pair::GRABS.map(entry), pair::HOLDS.map(entry));
+        let grabs = pair::GRABS.map(|at| {
+            std::array::from_fn(|side| match (at, side) {
+                (337, 0 | 1) => entry(at + side),
+                (337, _) => 0,
+                _ => Some(entry(at + side)).filter(known).unwrap_or(entry(at)),
+            })
+        });
+        let holds = pair::HOLDS.map(entry);
         let wrestling: BTreeMap<_, _> = pair::entries().map(|i| (i, entry(i))).filter(|(_, id)| known(id)).collect();
-        pending.extend(grabs.iter().chain(&holds).chain(wrestling.values()).filter(|id| known(id)));
+        pending.extend(grabs.iter().flatten().chain(&holds).chain(wrestling.values()).filter(|id| known(id)));
         let steps = Steps::read(entry, |id| bank.ids().contains(&id) || shared.ids().contains(&id) || monsters.as_ref().is_some_and(|m| m.ids().contains(&id)));
         pending.extend(steps.ids());
         let charges = if id >= 677 { [0; 3] } else { std::array::from_fn(|i| entry(CHARGE + i)) };
@@ -482,6 +501,10 @@ pub struct Fighter {
     /// Where it turns to.
     aim: Vec2,
     pub face: Vec2,
+    /// How far where it goes is from there, while a move turns the body itself.
+    offset: f32,
+    /// What is left of an extra turn to one who is not ahead, over the startup of an attack.
+    wheel: f32,
     pub pose: Pose,
     pub bearing: Bearing,
     pub hp: i32,
@@ -537,6 +560,8 @@ impl Fighter {
             aim: -START[i].normalize(),
             pick,
             face: -START[i].normalize(),
+            offset: 0.,
+            wheel: 0.,
             pose,
             bearing: Bearing::default(),
             hp: HEALTH,
@@ -583,12 +608,38 @@ impl Fighter {
     }
     fn begin(&mut self, id: u16, state: State) {
         self.source = self.pose;
+        // The turn of the last clip becomes the fighter's own, and some clips begin with one (0x80031ec4).
+        let (spin, front) = match self.library.clips.get(&id) {
+            Some(m) if state != State::Paired => (angle(m.links.spin), angle(m.links.front)),
+            _ => (0., 0.),
+        };
+        let turn = self.offset + spin;
+        if turn != 0. {
+            self.face = Vec2::from_angle(turn).rotate(self.face);
+            self.source.swing(turn);
+        }
+        (self.offset, self.wheel) = (front, 0.);
         self.blend = if state == State::Hit { 2 } else { 4 };
         self.state = state;
         self.id = id;
         self.frame = 0;
         self.connected = false;
         self.queued = None;
+    }
+    /// Where it goes and what counts as ahead of it.
+    pub fn front(&self) -> Vec2 {
+        Vec2::from_angle(self.offset).rotate(self.face)
+    }
+    /// Where one in this direction is (0x80039318): ahead, to either side, or behind on either side.
+    fn sector(&self, to: Vec2) -> usize {
+        let units = (-self.front().angle_to(to) * 4096. / std::f32::consts::TAU).round() as i32;
+        match (units + 512) & 4095 {
+            0..1024 => 0,
+            1024..2048 => 1,
+            3072.. => 2,
+            _ if units & 2048 != 0 => 4,
+            _ => 3,
+        }
     }
     fn radius(&self) -> f32 {
         if !self.creature() {
@@ -647,9 +698,14 @@ impl Fighter {
         matches!(self.state, State::Down | State::Rise | State::Falling | State::Paired) || self.fallen() == Some(true)
     }
     fn turn(&mut self) {
-        let angle = self.face.angle_to(self.aim);
+        let motion = &self.library.clips[&self.id];
+        // An extra turn is over when the strike begins, or after five frames if there is none (0x80036364, 0x800364c8).
+        let left = if motion.flags & 0x200 != 0 { motion.startup } else { 5 }.saturating_sub(self.frame);
+        let more = if left > 0 { self.wheel / left as f32 } else { 0. };
+        self.wheel -= more;
+        let (most, angle) = (TURN + more, self.front().angle_to(self.aim));
         if angle.is_finite() {
-            self.face = Vec2::from_angle(angle.clamp(-TURN, TURN)).rotate(self.face).normalize_or(self.face);
+            self.face = Vec2::from_angle(angle.clamp(-most, most)).rotate(self.face).normalize_or(self.face);
         }
     }
     /// Go on with a push. Nothing slows it down in the air.
@@ -793,20 +849,31 @@ impl Fighter {
                 self.aim = dir;
             }
             self.low = p.down && p.buttons & 8 != 0;
+            let mut wheel = 0.;
             let (id, state) = if let Some((button, row)) = attack {
+                let side = self.sector(self.aim);
                 let guarded = p.buttons & 8 != 0;
-                let ordinary = self.library.attacks[usize::from(self.low)][row + usize::from(guarded && row != 2)];
-                let grab = (guarded && button == 1 && self.grabs).then(|| usize::from(self.low) + 2 * usize::from(self.runs_ahead()));
-                let grab = grab.map(|i| self.library.grabs[i]).filter(|id| self.library.clips.contains_key(id));
+                let row = self.library.attacks[usize::from(self.low)][row + usize::from(guarded && row != 2)];
+                let ordinary = row[side];
+                let low = usize::from(self.low);
+                let running = self.runs_ahead() && side == 0;
+                let grab =
+                    (guarded && button == 1 && self.grabs).then(|| if running { [self.library.grabs[pair::RUNNING][low]; 2] } else { [self.library.grabs[low][side], self.library.grabs[low][0]] });
+                let grab = grab.filter(|[id, _]| self.library.clips.contains_key(id));
+                let front = grab.map_or(row[0], |[_, front]| front);
+                let grab = grab.map(|[id, _]| id);
                 let action = if let Some(id) = grab {
                     id
                 } else if guarded {
                     ordinary
-                } else if let Some(&id) = self.library.charges.get(usize::from(button)).filter(|id| self.runs_ahead() && self.library.clips.contains_key(id)) {
+                } else if let Some(&id) = self.library.charges.get(usize::from(button)).filter(|id| running && self.library.clips.contains_key(id)) {
                     id
                 } else {
-                    self.history.row().map(|i| self.library.directional.0[i][usize::from(button)]).filter(|id| self.library.clips.contains_key(id)).unwrap_or(ordinary)
+                    self.history.row().filter(|_| side == 0).map(|i| self.library.directional.0[i][usize::from(button)]).filter(|id| self.library.clips.contains_key(id)).unwrap_or(ordinary)
                 };
+                if action == front {
+                    wheel = [0., 0.25, 0.25, 0.5, 0.5][side] * std::f32::consts::TAU;
+                }
                 (action, State::Strike)
             } else if p.buttons & 8 != 0 {
                 (if self.low { 61 } else { 58 }, State::Guard)
@@ -816,7 +883,8 @@ impl Fighter {
                 (self.library.idle, State::Idle)
             };
             if id != self.id || state != self.state || last {
-                self.begin(id, state)
+                self.begin(id, state);
+                self.wheel = wheel;
             }
         }
         // (a strike goes where the opponent was when it began)
@@ -872,7 +940,7 @@ impl Fighter {
     /// What a contact of this fighter's move does, before either side reacts.
     fn blow(&self, enemy: &Self, hit: Touch, melee: bool, counter: bool, reactions: Option<&Reactions>) -> Blow {
         let motion = &self.library.clips[&self.id];
-        let reaction = reactions.filter(|_| melee).and_then(|t| t.action(motion.impact.rows[usize::from(counter)], enemy.low, motion.impact.quadrant(self.face, enemy.face)));
+        let reaction = reactions.filter(|_| melee).and_then(|t| t.action(motion.impact.rows[usize::from(counter)], enemy.low, motion.impact.quadrant(self.face, enemy.front())));
         let left = motion.frames.len().saturating_sub(self.frame).min(24) as i32;
         let impact = if melee { motion.impact } else { Impact { push: 30, ..Impact::default() } };
         Blow {
@@ -1021,7 +1089,13 @@ impl Fight {
             let entry = entries.get(pick.slot).context("Invalid fighter slot")?;
             let model = entry.models[usize::from(pick.alternate)];
             let stats = Stats::read(&kumite_fs::read(&root.join(roster::stats_file(model)))?, &kumite_fs::read(&root.join(format!("parts/{model:04}_000.bin")))?)?;
-            let shape = Shape::read(root, model, &bodies, stats.body, pick.slot >= QUEST_START)?;
+            // Two of them have spheres that are not those of their build (0x800517f0).
+            let body = match roster::disc_id(pick.slot) {
+                188 => 5,
+                127 => 0,
+                _ => stats.body,
+            };
+            let shape = Shape::read(root, model, &bodies, body, pick.slot >= QUEST_START)?;
             let mut library = Library::load(root, entry.bank, &tables, &shared, &shape.dimensions, disc).with_context(|| entry.name.clone())?;
             library.brain = Some(Brain::read(&wits, pick.slot)?);
             library.frame = bodies.frame(roster::disc_id(pick.slot));
@@ -1295,6 +1369,7 @@ mod tests {
                         cast: None,
                         frames: vec![pose; 4],
                         links: Links::read(&[], 4)?,
+                        startup: 0,
                         damage: 12,
                         height: 0,
                         kind: 1,
@@ -1314,10 +1389,10 @@ mod tests {
                     clips,
                     idle: 1,
                     directional: Directional::default(),
-                    attacks: [[100; 5]; 2],
+                    attacks: [[[100; 5]; 5]; 2],
                     falls: [[4; 3]; 3],
                     rises: [0; 2],
-                    grabs: [0; 4],
+                    grabs: [[0; 5]; 3],
                     holds: [0; 5],
                     wrestling: BTreeMap::new(),
                     charges: [0; 3],
@@ -1595,6 +1670,49 @@ mod roster_tests {
                 }
             }
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn attacks_go_to_one_beside_or_behind() -> Result<()> {
+        let path = std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?;
+        let mut tried = [[0; 2]; 5];
+        for slot in 0..STARTERS.len() {
+            let start = Fight::matchup(Path::new(&path), [Pick::first(slot), Pick::first(1)])?;
+            for (side, turn) in [0., 90., -90., 150., -150.].into_iter().enumerate() {
+                for buttons in [2, 1, 4, 10, 9, 12] {
+                    let mut f = Fight { training: false, ..Fight::new(start.players.clone()) };
+                    let [a, b] = &mut f.players;
+                    (a.pos, b.pos) = (Vec2::new(-400., 0.), Vec2::new(400., 0.));
+                    a.face = Vec2::from_angle(f32::to_radians(turn)).rotate(Vec2::X);
+                    a.aim = a.face;
+                    a.grabs = false;
+                    f.step([Pad { buttons, ..Pad::default() }, Pad::default()]);
+                    let (id, library) = (f.players[0].id, f.players[0].library.clone());
+                    for _ in 0..library.clips[&id].startup + 1 {
+                        f.step([Pad::default(); 2]);
+                    }
+                    (0..12).for_each(|_| f.step([Pad::default(); 2]));
+                    let hit = f.hits[0] > 0 || f.pair.is_some();
+                    tried[side][usize::from(hit)] += 1;
+                }
+            }
+        }
+        // (from the side or behind a few kicks pass the other one by)
+        assert!(tried[0][0] == 0 && tried[1..].iter().all(|[_, hits]| *hits >= 45), "{tried:?}");
+        let mut f = Fight::matchup(Path::new(&path), DEFAULT_MATCH)?;
+        let rows = f.players[0].library.attacks[0];
+        assert_eq!((rows[0], f.players[0].library.grabs[0]), ([1027, 1028, 1029, 1030, 1030], [753, 206, 205, 207, 208]));
+        let a = &mut f.players[0];
+        // One turns to who is on its side at once, and looks there when the move is over.
+        a.begin(1028, State::Strike);
+        assert!(a.face.angle_to(a.aim).to_degrees().abs() > 89. && a.offset == 0.);
+        // Here the clip alone turns.
+        a.face = -a.aim;
+        a.begin(1032, State::Strike);
+        assert!(a.front().dot(a.aim) > 0.999 && a.face.dot(a.aim) < -0.999);
+        a.begin(1, State::Idle);
+        assert!(a.face.dot(a.aim) > 0.999);
         Ok(())
     }
     #[test]

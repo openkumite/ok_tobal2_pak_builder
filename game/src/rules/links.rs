@@ -16,6 +16,10 @@ const SLOTS: usize = 115;
 pub struct Links {
     slots: [Link; SLOTS],
     frames: u8,
+    /// How far one turns at once as the action starts, and how far its front is then from where the action goes
+    /// (0x0a and 0x03, added up as 0x80032fb0 does). 4096 is a full turn.
+    pub spin: u16,
+    pub front: u16,
 }
 
 /// Result after the caller has matched a command to a slot. The decision
@@ -37,6 +41,7 @@ impl Playback<'_> {
 impl Links {
     pub(super) fn read(mut script: &[u8], frames: u8) -> Result<Self> {
         let mut slots = [Link::default(); SLOTS];
+        let (mut spin, mut front) = (0, 0);
         while let Some(&op) = script.first() {
             // Initializers end at a terminator or the first timed event.
             let size = match op {
@@ -49,6 +54,11 @@ impl Links {
             };
             let (cmd, rest) = script.split_at_checked(size).context("short Tobal 2 action initializer")?;
             script = rest;
+            match op {
+                3 => front = u16::from_le_bytes([cmd[2], cmd[3]]),
+                10 => spin = u16::from_le_bytes([cmd[2], cmd[3]]),
+                _ => {}
+            }
             if matches!(op, 7 | 9 | 0x22) {
                 let slot = slots.get_mut(usize::from(cmd[1])).context("bad Tobal 2 input slot")?;
                 slot.target = u16::from_le_bytes([cmd[2], cmd[3]]);
@@ -62,7 +72,7 @@ impl Links {
                 }
             }
         }
-        Ok(Self { slots, frames })
+        Ok(Self { slots, frames, spin, front: front.wrapping_add(spin) & 4095 })
     }
 
     pub fn target(&self, slot: u8) -> Option<u16> {

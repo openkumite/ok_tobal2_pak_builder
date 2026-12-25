@@ -258,20 +258,20 @@ impl Mind {
             Some(rung) => (brain.odds[level][rung.min(RUNGS - 1)], brain.rules[level], if self.hurt { 2 } else { usize::from(him.hp - me.hp > 50) }),
             None => (brain.quest[(a.pick.slot + b.pick.slot) % 10], brain.away, 0),
         };
-        let toward = gap.normalize_or(a.face);
+        let toward = gap.normalize_or(a.front());
         let ends = |way: Vec2| (a.pos + way * BRINK).abs().max_element() > EDGE;
         // (where the up key goes: the pad turns with the one who stands on the right)
-        let up = -a.face.perp();
+        let up = -a.front().perp();
         let v = View {
             brain,
             me,
             him,
             far: gap.length() as i32,
-            faces: a.face.dot(toward) > 0.707,
-            faced: b.face.dot(-toward) > 0.707,
-            back: b.face.dot(-toward) < 0.,
-            behind: a.face.dot(toward) < -0.707,
-            edges: [ends(a.face), ends(up), ends(-a.face), ends(-up)],
+            faces: a.front().dot(toward) > 0.707,
+            faced: b.front().dot(-toward) > 0.707,
+            back: b.front().dot(-toward) < 0.,
+            behind: a.front().dot(toward) < -0.707,
+            edges: [ends(a.front()), ends(up), ends(-a.front()), ends(-up)],
             odds: std::array::from_fn(|i| (i32::from(row[i]) + i32::from(brain.moods[mood][i])).clamp(0, 255)),
             rules,
             level,
