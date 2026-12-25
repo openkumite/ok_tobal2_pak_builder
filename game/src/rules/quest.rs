@@ -177,12 +177,16 @@ impl Progress {
             self.seen.insert(slot);
         }
     }
-    /// The purple stone must deliver the last hit to a living opponent.
+    /// The life at which a stone catches an opponent: a quarter of what it had (0x800943c4).
+    pub fn weak(rival: Option<&Enemy>) -> i32 {
+        rival.map_or(HEALTH, |e| e.life.into()) / 4
+    }
+    /// A stone caught an opponent that had this life left.
     pub fn capture(&mut self, slot: usize, hp: i32, remaining: i32) -> bool {
-        if remaining <= 0 || !(1..10).contains(&hp) {
+        let Some(q) = &self.quest else { return false };
+        if remaining <= 0 || !(1..=Self::weak(q.rival())).contains(&hp) {
             return false;
         }
-        let Some(q) = &self.quest else { return false };
         if q.enemy() != Some(slot) || slot < QUEST_START {
             return false;
         }
@@ -414,12 +418,12 @@ mod tests {
         let enemy = q.enemy().context("enemy")?;
         p.encounter(enemy);
         assert!(!p.available(enemy));
-        for hp in [0, 10, 100] {
+        for hp in [0, 65, 100] {
             assert!(!p.capture(enemy, hp, 50));
         }
         assert!(!p.capture(enemy + 1, 1, 50));
-        assert!(p.capture(enemy, 9, 50));
-        assert!(!p.capture(enemy, 9, 50));
+        assert!(p.capture(enemy, 12, 50));
+        assert!(!p.capture(enemy, 12, 50));
         assert!(p.available(enemy));
         Ok(())
     }

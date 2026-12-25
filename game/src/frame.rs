@@ -141,6 +141,8 @@ pub struct Body {
     /// A coarser body, only to cast the shadow.
     shadow: Model,
     pub dimensions: Dimensions,
+    /// Only the shadow shows.
+    pub hidden: bool,
 }
 impl Body {
     pub fn load(root: &Path, id: usize) -> Result<Self> {
@@ -155,7 +157,7 @@ impl Body {
         if pixels != [0; 4] {
             mem.upload(&pixels)?;
         }
-        Ok(Self { model: Model::new(g, mem), shadow: Model::new(shadow, Vram::default()), dimensions })
+        Ok(Self { model: Model::new(g, mem), shadow: Model::new(shadow, Vram::default()), dimensions, hidden: false })
     }
     fn draw(&mut self, out: &mut Frame, camera: &Camera, p: &Fighter, stage: &Lights) {
         self.draw_pose(out, p, stage, |point| camera.actor(point));
@@ -167,6 +169,9 @@ impl Body {
         if p.state != crate::rules::fight::State::Falling {
             self.shadow.place(&joints, |point| project(point.with_y(0.)));
             self.shadow.draw(out, None, true);
+        }
+        if self.hidden {
+            return;
         }
         self.model.place(&joints, project);
         self.model.draw(out, Some(&light), false);

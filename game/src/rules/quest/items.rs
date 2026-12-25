@@ -157,6 +157,8 @@ pub struct Status {
     pub dosed: u32,
     /// Too awake to rest.
     pub awake: bool,
+    /// Not to be seen.
+    pub hidden: u32,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -168,6 +170,8 @@ pub struct Pack {
     pub gems: [Option<Item>; 5],
     /// What the shop has today.
     pub shop: Vec<Item>,
+    /// The number of the item that is thrown next. Without one it is a stone.
+    hand: u8,
     pub xp: [u16; 8],
     pub levels: [u8; 8],
     pub gold: u32,
@@ -204,6 +208,7 @@ impl Default for Pack {
             bag: Vec::new(),
             gems: [None; 5],
             shop: Vec::new(),
+            hand: 0,
             xp: [0; 8],
             levels: [1; 8],
             gold: 0,
@@ -423,6 +428,45 @@ impl Pack {
     pub fn stones(&self) -> usize {
         self.bag.iter().filter(|i| i.id() == Item::STONE).map(|i| i.plus().max(1) as usize).sum()
     }
+    /// What is thrown next beside stones: its name, how many there are and their damage.
+    pub fn ready(&self) -> Option<(&'static str, usize, i32)> {
+        let row = Item::new(self.hand).row()?;
+        let n = self.bag.iter().filter(|i| i.id() == self.hand).count();
+        (n > 0).then_some((&row.name, n, row.amount.into()))
+    }
+    pub fn hurl(&mut self) {
+        if let Some(i) = self.bag.iter().position(|i| i.id() == self.hand) {
+            self.bag.remove(i);
+        }
+    }
+    /// Mix two potions to the one with the nearest color, or add the plus of a gem to another one (0x80093e8c).
+    pub fn mix(&mut self, first: usize, second: usize) -> String {
+        let (Some(&a), Some(&b)) = (self.bag.get(first), self.bag.get(second)) else { return "Empty".into() };
+        let is = |item: Item, flag| item.row().is_some_and(|r| r.flags & flag != 0);
+        let mixed = if first == second {
+            None
+        } else if is(a, Row::GEM) && is(b, Row::GEM) {
+            // (stones go with stones only)
+            let fits = b.plus() != 0 && (b.id() != Item::STONE || a.id() == b.id());
+            let plus = (i32::from(a.plus()) + i32::from(b.plus())).clamp(-99, 99) as i8;
+            fits.then(|| Item(Item::with(a.id(), plus).0 | (a.0 | b.0) & (Item::UNKNOWN | Item::CURSED)))
+        } else if is(a, Row::POTION) && is(b, Row::POTION) {
+            let (x, y) = (self.tint(a), self.tint(b));
+            let sum: [i32; 3] = std::array::from_fn(|i| (i32::from(x[i]) + i32::from(y[i])).min(255));
+            let away = |id: u8| {
+                let c = self.tint(Item::new(id));
+                (0..3).map(|i| (i32::from(c[i]) - sum[i]).abs()).sum::<i32>()
+            };
+            // (of two that are as near, the color that comes first in the table)
+            (1..=Item::LAST_POTION).min_by_key(|&id| (away(id), self.color(Item::new(id)))).map(Item::new)
+        } else {
+            None
+        };
+        let Some(mixed) = mixed else { return "These do not mix".into() };
+        self.bag[first] = mixed;
+        self.bag.remove(second);
+        self.name(mixed)
+    }
     pub fn throw(&mut self) {
         let Some(i) = self.bag.iter().position(|i| i.id() == Item::STONE) else { return };
         match self.bag[i].plus() {
@@ -594,6 +638,7 @@ impl Pack {
                 }
             }
             20 => self.status.unblocked = long,
+            21 => self.status.hidden = long,
             22 => self.resize(1),
             23 => self.resize(-1),
             24 => self.polish(false, dose),
@@ -638,13 +683,18 @@ impl Pack {
             return "Select a gem".into();
         }
         if item.id() == Item::STONE {
+            self.hand = 0;
             return "Guard + Low in a fight".into();
         }
         let Some(row) = item.row() else { return "Empty".into() };
         let amount = i32::from(row.amount);
         let dose = self.dose();
         match row.action {
-            Use::Nothing | Use::Throw | Use::Dynamite => return "Not now".into(),
+            Use::Nothing => return "Not now".into(),
+            Use::Throw | Use::Dynamite => {
+                self.hand = item.id();
+                return "Guard + Low in a fight".into();
+            }
             Use::Potion => {
                 self.drink(item.id(), amount, hp);
                 if !self.known.contains(&item.id()) {
@@ -698,7 +748,7 @@ impl Pack {
     pub fn clock(&mut self, hp: &mut u16, rest: bool, dungeon: bool) {
         self.time = self.time.wrapping_add(1);
         let s = &mut self.status;
-        for n in [&mut s.safe, &mut s.unblocked, &mut s.out, &mut s.thrift, &mut s.poison, &mut s.armored, &mut s.sized, &mut s.dosed] {
+        for n in [&mut s.safe, &mut s.unblocked, &mut s.out, &mut s.thrift, &mut s.poison, &mut s.armored, &mut s.sized, &mut s.dosed, &mut s.hidden] {
             *n = n.saturating_sub(1);
         }
         if s.sized == 0 {
@@ -845,6 +895,34 @@ mod tests {
         let mut again: Pack = serde_json::from_slice(&serde_json::to_vec(&p)?)?;
         again.sanitize();
         assert_eq!((again.stamina, again.levels, again.colors, again.bag), (p.stamina, p.levels, p.colors, p.bag));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn mix_and_throw_items() -> anyhow::Result<()> {
+        load(Path::new(&std::env::var_os("OK_TOBAL2_EXPORT").ok_or(anyhow::anyhow!("disc"))?));
+        let mut p = Pack::new(3);
+        // Any two make a potion whose color is the sum of both.
+        let (red, blue) = (0, 1);
+        let find = |p: &Pack, color| (1..=30).map(Item::new).find(|&i| p.color(i) == color).unwrap();
+        p.bag = vec![find(&p, red), Item::new(75), find(&p, blue)];
+        assert_eq!(p.mix(0, 1), "These do not mix");
+        assert_eq!(p.mix(0, 0), "These do not mix");
+        // (191, 25, 25) + (25, 51, 204) = (216, 76, 229) is nearest to pink.
+        p.mix(0, 2);
+        assert_eq!((p.bag.len(), rules().colors[p.color(p.bag[0])].0.as_str()), (2, "Pink"));
+        p.bag = vec![Item::with(Item::HAND, 2), Item::with(Item::FOOT, -3), Item::with(Item::STONE, 2), Item::new(Item::LIFE)];
+        assert_eq!(p.mix(0, 2), "These do not mix");
+        assert_eq!(p.mix(0, 3), "These do not mix");
+        assert_eq!(p.mix(0, 1), "Hand -1");
+        // A bone is thrown when it was chosen, and stones otherwise.
+        let mut hp = 100;
+        p.bag = vec![Item::new(Item::BONE), Item::with(Item::STONE, 1)];
+        assert_eq!(p.ready(), None);
+        p.use_item(0, &mut hp, None);
+        assert_eq!(p.ready(), Some(("Sm Bone", 1, 30)));
+        p.hurl();
+        assert_eq!((p.ready(), p.stones()), (None, 1));
         Ok(())
     }
     #[test]

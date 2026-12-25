@@ -1,7 +1,10 @@
 //! Local two-player battle. Positions are in the original motion units.
 //! Animation clocks, strikes, volumes and movement come from the disc. Round
 //! rules are provisional.
-use super::quest::items::{self, Pack};
+use super::quest::{
+    items::{self, Pack},
+    Progress,
+};
 use super::rig::{self, Bearing, Extra, PART, SLOTS};
 use super::{
     action::{Moves, Phase},
@@ -1034,12 +1037,27 @@ pub struct Projectile {
     damage: i32,
     life: u8,
     pub stone: bool,
+    /// Thrown by a hero of Quest: levels do not count.
+    thrown: bool,
 }
 impl Projectile {
     fn cast(caster: &Fighter, damage: i32) -> Self {
         let dir = Vec3::new(caster.face.x, 0., caster.face.y);
         let pos = caster.target(0) + dir * 300.;
-        Self { pos, velocity: dir * 128., damage, life: 92, stone: false }
+        Self { pos, velocity: dir * 128., damage, life: 92, stone: false, thrown: false }
+    }
+    fn hurl(hero: &Fighter, foe: &Fighter, damage: i32) -> Self {
+        let mut thing = Self { stone: damage == 0, thrown: true, ..Self::cast(hero, damage) };
+        thing.velocity = (foe.target(0) - thing.pos).normalize_or_zero() * 128.;
+        thing
+    }
+    /// A stone catches one who is weak. It does nothing to others, and no guard helps against it.
+    fn catch(&self, hit: Option<Touch>, foe: &Fighter, rival: Option<&Enemy>) -> Option<Touch> {
+        let hit = hit?;
+        match self.stone {
+            true => (foe.hp <= Progress::weak(rival)).then_some(Touch { damage: foe.hp, guarded: false, ..hit }),
+            false => Some(hit),
+        }
     }
     fn step(&mut self, opponent: &Fighter) -> Option<Touch> {
         self.pos += self.velocity;
@@ -1237,15 +1255,12 @@ impl Fight {
             Some(_) => "K.O.",
         }
     }
-    pub fn throw_stone(&mut self) -> bool {
+    /// Throw a stone, or something that hurts.
+    pub fn hurl(&mut self, damage: i32) -> bool {
         if self.ended > 0 || self.players[0].state != State::Idle || self.projectiles[0].is_some() {
             return false;
         }
-        let mut stone = Projectile::cast(&self.players[0], 9);
-        stone.stone = true;
-        let offset = self.players[1].target(0) - stone.pos;
-        stone.velocity = offset.normalize_or_zero() * 128.;
-        self.projectiles[0] = Some(stone);
+        self.projectiles[0] = Some(Projectile::hurl(&self.players[0], &self.players[1], damage));
         true
     }
     pub fn step(&mut self, mut pads: [Pad; 2]) {
@@ -1297,6 +1312,7 @@ impl Fight {
             contacts[1 - i] = None;
         }
         let mut melee = contacts.map(|h| h.is_some());
+        let mut thrown = false;
         for (i, missile) in self.projectiles.iter_mut().enumerate() {
             let actor = &self.players[i];
             if actor.state == State::Strike
@@ -1309,7 +1325,9 @@ impl Fight {
             }
             if let Some(p) = missile {
                 let hit = p.step(&self.players[1 - i]);
-                if p.stone && hit.is_some_and(|h| !h.guarded) && self.players[1 - i].hp <= p.damage {
+                let hit = p.catch(hit, &self.players[1 - i], self.rival);
+                thrown |= p.thrown && hit.is_some();
+                if p.stone && hit.is_some() {
                     self.capture_hp = Some(self.players[1 - i].hp);
                 }
                 if hit.is_some() {
@@ -1343,7 +1361,7 @@ impl Fight {
             let Some((point, mut b)) = blow else { continue };
             if let Some(stats) = self.quest.as_mut() {
                 let duel = Duel { foe: self.rival, offensive: i == 0, guard: b.guarded, life: self.players[1 - i].hp };
-                if self.capture_hp.is_none() {
+                if !(thrown && i == 0) {
                     let part = limb(&self.players[i], point);
                     b.damage = duel.damage(stats, part, b.damage);
                     duel.learn(stats, part, self.players[1 - i].harm(&b).1);
@@ -1351,6 +1369,9 @@ impl Fight {
             }
             self.bursts.push(b.burst(point, self.ticks));
             let damage = self.players[1 - i].take(&b);
+            if i == 0 && self.capture_hp.is_some() {
+                self.players[1].hp = 0;
+            }
             if !b.guarded {
                 self.damage[i] = damage;
                 self.hits[i] = self.hits[i].saturating_add(1);

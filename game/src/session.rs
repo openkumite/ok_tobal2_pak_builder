@@ -80,22 +80,24 @@ impl Round {
                 {
                     q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
                 }
-                // Guard + low throws the selected purple stone. It must
-                // actually reach the target, and the target can guard.
+                // Guard + low throws what was chosen in the bag, or a purple
+                // stone. It must actually reach the target.
                 // In a hold the same buttons strike.
                 let throwing = input[0].buttons & 12 == 12 && !f.held();
                 if throwing {
                     input[0].buttons = 0;
                     if !self.held
                         && let Some(q) = m.progress.quest.as_mut()
-                        && q.stones() > 0
-                        && f.throw_stone()
+                        && let Some(damage) = q.missile()
+                        && f.hurl(damage)
                     {
                         q.throw();
                         m.dirty = true;
+                        self.held = true;
                     }
                 }
-                self.held = throwing;
+                // (one who guards already throws a moment later)
+                self.held &= throwing;
             }
             Mode::Training => {
                 input[1] = match m.dummy {
@@ -320,7 +322,8 @@ mod match_tests {
                 break;
             }
             f.players[1].hp = 9;
-            let buttons = if tick % 60 < 50 { 12 } else { 0 };
+            // (fingers do not land at once: guard comes first)
+            let buttons = [8, 8, 12][(tick % 60).min(2)] * u8::from(tick % 60 < 50);
             let before = m.progress.quest.as_ref().context("Quest")?.stones();
             r.step(&mut f, &mut m, [Pad { buttons, ..Pad::default() }, Pad::default()]);
             thrown += before - m.progress.quest.as_ref().context("Quest")?.stones();

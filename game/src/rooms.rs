@@ -167,6 +167,7 @@ impl MatchScene {
         }
         out.clear_depth();
         let project = |p| view.project(p + offset);
+        self.bodies[0].hidden = m.progress.quest.as_ref().is_some_and(|q| q.pack.status.hidden > 0);
         for (body, p) in self.bodies.iter_mut().zip(&f.players) {
             body.draw_pose(out, p, &self.stage.lights, project);
         }
@@ -234,6 +235,7 @@ impl MatchScene {
             }
         }
         let player = &f.players[0];
+        bodies[0].hidden = q.pack.status.hidden > 0;
         bodies[0].draw_pose(out, player, &self.stage.lights, |p| {
             let local = p - world(player.pos);
             let oriented = if q.place == Place::Palace { Vec3::new(local.z, local.y, -local.x) } else { local };
@@ -280,6 +282,7 @@ impl MatchScene {
                 status(out, bag, a.row, (a.timer > 0).then_some(a.note.as_str()));
                 // Keep the equipment figure in its own small viewport.
                 out.clear_depth();
+                bodies[0].hidden = false;
                 let height = (player.target(3).y.max(player.target(0).y) + 200.).max(1500.);
                 bodies[0].draw_pose(out, player, &self.stage.lights, |p| {
                     let local = p - world(player.pos);
@@ -321,6 +324,8 @@ impl MatchScene {
                         Panel::Buy => "BUY",
                         Panel::Sell => "SELL",
                         Panel::Choose(_) => "SELECT GEM",
+                        Panel::Mix(_) => "MIX WITH",
+                        Panel::Bag => "ITEMS   HIGH: MIX",
                         _ => "ITEMS",
                     },
                     BLUE,
@@ -545,6 +550,7 @@ impl MatchScene {
                 continue;
             }
             let shift = world(places[i] - a.pos);
+            body.hidden = heroes.get(i).and_then(|m| m.progress.quest.as_ref()).is_some_and(|q| q.pack.status.hidden > 0);
             body.draw_pose(out, a, &self.stage.lights, |v| project(v + shift));
         }
         if heroes.is_empty() {

@@ -346,8 +346,14 @@ impl Quest {
     pub fn stones(&self) -> usize {
         usize::from(self.stones) + self.pack.stones()
     }
+    /// The damage of what the hero can throw now. A stone has none.
+    pub fn missile(&self) -> Option<i32> {
+        self.pack.ready().map(|r| r.2).or_else(|| (self.stones() > 0).then_some(0))
+    }
     pub fn throw(&mut self) {
-        if self.stones > 0 {
+        if self.pack.ready().is_some() {
+            self.pack.hurl();
+        } else if self.stones > 0 {
             self.stones -= 1;
         } else {
             self.pack.throw();
