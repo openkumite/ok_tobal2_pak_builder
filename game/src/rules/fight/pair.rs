@@ -52,18 +52,17 @@ impl Pose {
     /// Take the turn of the root out of the pose. The angle it had.
     pub(super) fn level(&mut self) -> f32 {
         let turn = self.angles[0].y;
+        self.lean = self.angles[0].x;
         let back = Mat3::from_rotation_y(-turn);
         for v in &mut self.points {
             *v = back * *v;
         }
-        // The hip and both feet have angles of their own, seen from the same front.
-        for i in [1, 3, 5] {
+        // Feet and paws have angles of their own, seen from the same front.
+        for i in if self.extra.beast { [0, 15, 16, 17, 18] } else { [0, 3, 5, 17, 18] } {
             let a = self.angles[i];
             let (z, y, x) = (back * Mat3::from_euler(EulerRot::ZYX, a.z, a.y, a.x)).to_euler(EulerRot::ZYX);
             self.angles[i] = Vec3::new(x, y, z);
         }
-        self.angles[0].y = 0.;
-        self.lean = self.angles[0].x;
         turn
     }
 }

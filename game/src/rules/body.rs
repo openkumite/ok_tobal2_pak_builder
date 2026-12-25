@@ -9,9 +9,6 @@ use ok_tobal2_converter::{
 };
 use std::path::Path;
 
-/// The transforms of `rig::solve` the joints of the disc's table are at.
-const JOINTS: [usize; 18] = [4, 4, 5, 8, 10, 12, 13, 16, 18, 20, 4, 45, 33, 36, 38, 39, 42, 44];
-const HEAD: usize = 46;
 /// How deep two bodies may be in each other, and how near their middles may come.
 const DEPTH: f32 = 40.;
 const NEAR: f32 = 512.;
@@ -30,7 +27,7 @@ pub type Volumes = [Option<(Vec3, f32)>; SPHERES];
 pub struct Shape {
     pub dimensions: Dimensions,
     spheres: [Option<Sphere>; SPHERES],
-    /// A creature may strike with a snout or a wing, which has no sphere: its whole surface.
+    /// All of a creature, to see how big it is.
     pub surface: Vec<(usize, Vec3)>,
 }
 impl Shape {
@@ -42,17 +39,13 @@ impl Shape {
         Ok(Self { dimensions, spheres: bodies.spheres(build.into()).context("Invalid body")?, surface })
     }
     pub fn volumes(&self, p: &Fighter) -> Volumes {
-        let joints = rig::solve(p, &self.dimensions);
-        let at = |i: usize| Vec3::from(joints[JOINTS[i]].translation);
+        let joints = rig::skeleton(p, &self.dimensions);
+        let at = |i: usize| Vec3::from(joints[i].translation);
         let root = p.target(0);
         std::array::from_fn(|n| {
             let s = self.spheres[n]?;
             let center = match s.place {
-                Place::Beside(i, [0., 0., 0.]) => at(i),
-                Place::Beside(i, [front, side, up]) => {
-                    let turn = joints[HEAD].matrix3;
-                    at(i) + Vec3::from(turn.y_axis * front + turn.z_axis * side - turn.x_axis * up)
-                }
+                Place::Beside(i, beside) => joints[i].transform_point3(Vec3::from_array(beside)),
                 Place::Between([(a, x), (b, y)]) => at(a) * x + at(b) * y,
             };
             // (a totem's limbs are put far away, out of sight, while its moves still say where they strike)
@@ -75,7 +68,7 @@ impl Shape {
         spheres[3] = sphere(Place::Beside(1, [0.; 3]), 153.);
         spheres[15] = sphere(Place::Between([(13, -0.25), (14, 1.25)]), 92.);
         spheres[19] = sphere(Place::Between([(16, -0.25), (17, 1.25)]), 92.);
-        Self { dimensions: [[400, 0, 0]; 20], spheres, surface: Vec::new() }
+        Self { dimensions: [[400, 0, 0]; 38], spheres, surface: Vec::new() }
     }
 }
 

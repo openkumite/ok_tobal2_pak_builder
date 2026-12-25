@@ -223,8 +223,9 @@ impl Stage {
         let depth = header.get(216..220).and_then(|b| Some(-i32::from_le_bytes(b.try_into().ok()?))).filter(|&d| d > 0);
         Ok(Self { id, depth, lights, mesh: Model::new(g, mem), sky })
     }
-    pub fn draw(&mut self, out: &mut Frame, cam: &Camera) {
-        self.sky.draw(out, cam.right.to_angle());
+    /// The arena without its sky, behind all fighters drawn since the depth was cleared.
+    pub fn ground(&mut self, out: &mut Frame, cam: &Camera) {
+        out.behind();
         for (dst, &(_, p)) in self.mesh.projected.iter_mut().zip(&self.mesh.vertices) {
             // The spires use a longer camera distance than the ring plane.
             let spire = p.x.abs().max(p.z.abs()) > 1536.;
@@ -343,8 +344,7 @@ impl MatchScene {
     pub fn render(&mut self, f: &Fight, ready: bool) -> &[Pixel] {
         let out = &mut self.frame;
         let cam = Camera::new(f);
-        out.clear_depth();
-        self.stage.draw(out, &cam);
+        self.stage.sky.draw(out, cam.right.to_angle());
         self.actors(f, ready, cam)
     }
     fn actors(&mut self, f: &Fight, ready: bool, cam: Camera) -> &[Pixel] {
@@ -353,6 +353,7 @@ impl MatchScene {
         for (body, p) in self.bodies.iter_mut().zip(&f.players) {
             body.draw(out, &cam, p, &self.stage.lights);
         }
+        self.stage.ground(out, &cam);
         for spell in f.projectiles.iter().flatten() {
             let pos = cam.actor(spell.pos);
             out.spark(&self.hud, [pos.x as i32 - 22, pos.y as i32 - 22], 44, if spell.stone { [210, 80, 255] } else { [95, 160, 255] });

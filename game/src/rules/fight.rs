@@ -1,6 +1,7 @@
 //! Local two-player battle. Positions are in the original motion units.
 //! Animation clocks, strikes, volumes and movement come from the disc. Round
 //! rules are provisional.
+use super::rig::{self, Bearing, Extra, PART, SLOTS};
 use super::{
     action::{Moves, Phase},
     body::{self, Shape, Volumes},
@@ -31,8 +32,11 @@ pub const HEALTH: i32 = 256;
 pub const EDGE: f32 = 8192.;
 /// Walking so far starts a fall while health is still intact.
 pub const OUT: f32 = EDGE + 204.;
-use ok_tobal2_converter::geometry::Dimensions;
 pub use ok_tobal2_converter::roster::{Character, CATALOG_FILE, PLAYABLE, QUEST_START, STARTERS};
+use ok_tobal2_converter::{
+    bodies::{Frame, Neck},
+    geometry::Dimensions,
+};
 pub mod group;
 pub mod guest;
 pub mod mind;
@@ -131,7 +135,9 @@ fn eighth(way: u8) -> Option<usize> {
 #[derive(Clone, Copy, Debug)]
 pub struct Pose {
     pub points: [Vec3; 6],
-    pub angles: [Vec3; 14],
+    /// Those of the head and of paws, from 14 on, are not in every clip.
+    pub angles: [Vec3; SLOTS],
+    pub extra: Extra,
     /// How far the whole body is tipped, back to the ground at a quarter circle. Only paired clips say so.
     pub lean: f32,
     phase: Phase,
@@ -144,6 +150,10 @@ impl Pose {
         }
     }
     fn mix(mut self, to: &Self, weight: f32) -> Self {
+        if self.extra.beast != to.extra.beast {
+            // (their angles do not mean the same)
+            return *to;
+        }
         for (v, t) in self.points.iter_mut().zip(to.points) {
             *v = v.lerp(t, weight)
         }
@@ -152,6 +162,10 @@ impl Pose {
             let d = t - *v;
             *v += (d - (d / tau).round() * tau) * weight;
         }
+        for (v, t) in self.extra.bends.iter_mut().zip(to.extra.bends) {
+            *v += (t - *v) * weight;
+        }
+        self.extra = Extra { bends: self.extra.bends, ..to.extra };
         self.lean += (to.lean - self.lean) * weight;
         self.phase = to.phase;
         self
@@ -266,8 +280,16 @@ impl Motion {
             ensure!(matches!(frame.pose.positions.len(), 1 | 6) && frame.pose.angles.len() >= 14, "Unsupported pose {id:#x}");
             let v = |p: [i16; 3]| Vec3::from_array(p.map(f32::from));
             let points =
-                if frame.pose.positions.len() == 1 { super::rig::chain_targets(v(frame.pose.positions[0]), frame.pose.angles, skeleton) } else { std::array::from_fn(|i| v(frame.pose.positions[i])) };
-            frames.push(Pose { points, angles: std::array::from_fn(|i| v(frame.pose.angles[i]) * (std::f32::consts::TAU / 4096.)), lean: 0., phase: frame.phase });
+                if frame.pose.positions.len() == 1 { rig::chain_targets(v(frame.pose.positions[0]), frame.pose.angles, skeleton) } else { std::array::from_fn(|i| v(frame.pose.positions[i])) };
+            let beast = frame.pose.positions.len() == 1;
+            let turns = |from: usize| frame.pose.auxiliary.get(from..).unwrap_or_default().iter().map(|&a| f32::from(a) * PART);
+            let mut bends = [0.; 5];
+            bends.iter_mut().zip(turns(0).take(if beast { 5 } else { 2 })).for_each(|(b, a)| *b = a);
+            let mut tail = turns(if beast { 6 } else { 3 });
+            let tail = tail.next().zip(tail.next()).zip(tail.next().zip(tail.next())).map(|((a, b), (c, d))| [a, b, c, d]);
+            let extra = Extra { beast, head: frame.pose.angles.len() > 14, bends, tail };
+            let angles = std::array::from_fn(|i| frame.pose.angles.get(i).map_or(Vec3::ZERO, |a| v(*a) * PART));
+            frames.push(Pose { points, angles, extra, lean: 0., phase: frame.phase });
         }
         let (level, damage, kind) = match play.action().script {
             [4, h, d, k, ..] => (*h, i32::from(*d), *k),
@@ -328,8 +350,21 @@ struct Library {
     charges: [u16; 3],
     steps: Steps,
     brain: Option<Brain>,
+    frame: Frame,
 }
 impl Library {
+    /// Give clips that do not turn the head or the paws the angles they have in the stance.
+    fn settle(&mut self) {
+        let rest = self.clips[&self.idle].frames[0].angles;
+        let slots: &[usize] = match self.frame.neck {
+            Neck::Short => &[],
+            Neck::Beast => &[14, 17, 18],
+            Neck::Long => &[7, 14],
+        };
+        for pose in self.clips.values_mut().flat_map(|c| &mut c.frames).filter(|p| !p.extra.head) {
+            slots.iter().for_each(|&i| pose.angles[i] = rest[i]);
+        }
+    }
     fn load(root: &Path, id: u16, tables: &[u8], shared: &Moves<'_>, skeleton: &Dimensions, disc: Disc) -> Result<Self> {
         let part = |i, j| kumite_fs::read(&root.join(format!("parts/{i:04}_{j:03}.bin")));
         let (commands, dir, tracks) = (part(id, 0)?, part(id, 1)?, part(id, 2)?);
@@ -391,7 +426,7 @@ impl Library {
         for key in [4, 6, 7, 58, 61, 264, 265].into_iter().chain(STEPS.ids()).chain(STOP) {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?);
         }
-        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, throws, charges, steps, brain: None })
+        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, throws, charges, steps, brain: None, frame: Frame::default() })
     }
 }
 
@@ -423,6 +458,7 @@ pub struct Fighter {
     aim: Vec2,
     pub face: Vec2,
     pub pose: Pose,
+    pub bearing: Bearing,
     pub hp: i32,
     pub state: State,
     pub id: u16,
@@ -468,6 +504,7 @@ impl Fighter {
             pick,
             face: -START[i].normalize(),
             pose,
+            bearing: Bearing::default(),
             hp: HEALTH,
             state: State::Idle,
             id: lib.idle,
@@ -527,13 +564,23 @@ impl Fighter {
         // change separation mid-move. Low creatures can get closer.
         (self.library.clips[&self.library.idle].frames[0].points[0].y * 0.39).clamp(240., 395.)
     }
+    pub fn frame(&self) -> Frame {
+        self.library.frame
+    }
     fn creature(&self) -> bool {
         !self.shape.surface.is_empty()
     }
     /// Where its spheres are at the end of a tick.
     fn measure(&mut self) {
+        self.bearing.swing(self.pose.extra.tail, self.frame);
         self.before = self.volumes;
         self.volumes = self.shape.clone().volumes(self);
+    }
+    /// Look at the opponent, while on its feet and free.
+    fn watch(&mut self, other: &Self) {
+        let free = matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike) && !self.frame().stares;
+        let seen = free.then(|| rig::gaze(self, &self.shape.dimensions, other, &other.shape.dimensions));
+        self.bearing.watch(seen);
     }
     fn shift(&mut self, by: Vec2) {
         self.pos += by;
@@ -582,7 +629,7 @@ impl Fighter {
         };
         self.slide = self.slide.normalize_or_zero() * (self.slide.length() - taken).max(0.);
     }
-    fn scale(&self) -> f32 {
+    pub fn scale(&self) -> f32 {
         self.stats.scale
     }
     fn say(&mut self, noise: Noise) {
@@ -841,15 +888,7 @@ impl Fighter {
     /// What it strikes with now: where from, where to and how thick.
     fn strikes(&self) -> Vec<(Vec3, Vec3, f32)> {
         let mask = self.library.clips[&self.id].strikes;
-        let mut found: Vec<_> = body::of(&self.volumes, mask).map(|(i, to, r)| (self.before[i].map_or(to, |v| v.0), to, r)).collect();
-        // Some Quest attacks use a snout, wing or mechanical implement, whose joints are only estimated. Query the
-        // posed surface too, with the same transforms as the renderer.
-        if mask != 0 && self.creature() {
-            let joints = super::rig::solve(self, &self.shape.dimensions);
-            let tips = self.shape.surface.iter().map(|&(i, v)| joints[i].transform_point3(v));
-            found.extend(tips.filter(|p| (Vec2::new(p.x, p.z) - self.pos).dot(self.face) >= 290.).map(|p| (p, p, 1.)));
-        }
-        found
+        body::of(&self.volumes, mask).map(|(i, to, r)| (self.before[i].map_or(to, |v| v.0), to, r)).collect()
     }
     fn hit(&self, enemy: &Self) -> Option<Touch> {
         if self.state != State::Strike || self.connected || self.pose.phase != Phase::Active || enemy.safe() {
@@ -939,6 +978,7 @@ impl Fight {
             let shape = Shape::read(root, model, &bodies, stats.body, pick.slot >= QUEST_START)?;
             let mut library = Library::load(root, entry.bank, &tables, &shared, &shape.dimensions, disc).with_context(|| entry.name.clone())?;
             library.brain = Some(Brain::read(&wits, pick.slot)?);
+            library.frame = bodies.frame(roster::disc_id(pick.slot));
             let mut f = Fighter::new(library, shape, i, pick);
             f.name = entry.name.clone();
             f.model = model;
@@ -976,6 +1016,9 @@ impl Fight {
                 }
             }
             f.reactions = Some(table);
+        }
+        for p in &mut f.players {
+            std::sync::Arc::get_mut(&mut p.library).context("clips already shared")?.settle();
         }
         Ok(f)
     }
@@ -1090,6 +1133,9 @@ impl Fight {
             self.players[i].advance(pads[i], pos[1 - i]);
         }
         self.wrestle(pads);
+        let [a, b] = &mut self.players;
+        a.watch(b);
+        b.watch(a);
         self.players.iter_mut().for_each(Fighter::measure);
         if self.pair.is_none() {
             let [a, b] = &mut self.players;
@@ -1202,7 +1248,7 @@ mod tests {
             points[4].z = -770.;
             for id in [1, 4, 58, 61, 264, 265, 100].into_iter().chain(STEPS.ids()).chain(STOP) {
                 let phase = if id == 100 { Phase::Active } else { Phase::Unphased };
-                let pose = Pose { points, angles: [Vec3::ZERO; 14], lean: 0., phase };
+                let pose = Pose { points, angles: [Vec3::ZERO; SLOTS], extra: Extra::default(), lean: 0., phase };
                 clips.insert(
                     id,
                     Motion {
@@ -1237,6 +1283,7 @@ mod tests {
                     charges: [0; 3],
                     steps: STEPS,
                     brain: None,
+                    frame: Frame::default(),
                 },
                 Shape::plain(),
                 side,
@@ -1494,7 +1541,9 @@ mod roster_tests {
     fn every_installed_fighter_can_land_hits_from_either_side() -> Result<()> {
         let path = std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?;
         let root = Path::new(&path);
-        for (slot, entry) in catalog(root)?.iter().enumerate() {
+        let entries = catalog(root)?;
+        let mut missed = vec![];
+        for (slot, entry) in entries.iter().enumerate() {
             let mut hits = [false; 2];
             for side in 0..2 {
                 let mut picks = [Pick::default(); 2];
@@ -1517,10 +1566,11 @@ mod roster_tests {
                 assert!(f.ended != 0, "{} side {side}", entry.name);
                 hits[side] = f.hits[side] > 0;
             }
-            // (a few creatures strike with a tail, whose joints are not known yet)
-            let enough = if slot < QUEST_START { hits == [true; 2] } else { hits != [false; 2] };
-            assert!(enough, "{} {hits:?}", entry.name);
+            if hits != [true; 2] {
+                missed.push((&entry.name, hits));
+            }
         }
+        assert!(missed.is_empty(), "{missed:?}");
         Ok(())
     }
 }

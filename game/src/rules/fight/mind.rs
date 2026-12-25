@@ -769,9 +769,12 @@ mod tests {
     /// Ten rounds, one with every starter as the computer's fighter: how many it won, its hits, and how
     /// often it left the ring by itself.
     fn rounds(foe: Foe, other: Option<Foe>) -> Result<(usize, u32, usize)> {
+        rounds_of(foe, other, 3)
+    }
+    fn rounds_of(foe: Foe, other: Option<Foe>, apart: usize) -> Result<(usize, u32, usize)> {
         let (mut won, mut hits, mut left) = (0, 0, 0);
         for slot in 0..10 {
-            let mut f = Fight::matchup(&root()?, [Pick::first((slot + 3) % 10), Pick::first(slot)])?;
+            let mut f = Fight::matchup(&root()?, [Pick::first((slot + apart) % 10), Pick::first(slot)])?;
             let mut since = 0;
             while f.ended == 0 {
                 let pads = [other.map_or_else(Pad::default, |o| f.cpu(0, o)), f.cpu(1, foe)];
@@ -831,9 +834,12 @@ mod tests {
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
     fn the_last_opponents_fight_better_than_the_first() -> Result<()> {
-        let of = |level, rungs: [usize; 3]| -> Result<usize> { rungs.into_iter().map(|r| Ok(rounds(Foe { level, rung: Some(r) }, Some(Foe::usual(1)))?.0)).sum() };
+        let of = |level, rungs: [usize; 3]| -> Result<usize> {
+            let rounds = |(rung, apart)| Ok(rounds_of(Foe { level, rung: Some(rung) }, Some(Foe::usual(1)), apart)?.0);
+            rungs.into_iter().flat_map(|r| [2, 5, 8].map(|apart| (r, apart))).map(rounds).sum()
+        };
         let (first, last) = (of(0, [0, 1, 2])?, of(2, [10, 11, 12])?);
-        assert!(last > first, "{first} and {last} of 30");
+        assert!(last > first, "{first} and {last} of 90");
         Ok(())
     }
     #[test]

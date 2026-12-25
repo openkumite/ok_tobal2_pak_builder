@@ -179,10 +179,11 @@ pub fn impact(out: &mut Frame, mem: &Vram, x: i32, y: i32, blocked: bool, life: 
     }
 }
 
-pub fn name(out: &mut Frame, mem: &Vram, name: &str, x: i32, y: i32, right: bool, tint: [u8; 3]) {
-    let glyph = |c| match c {
+/// Where a letter of the names is on the sheet, how wide it is, and how far the next one is from it.
+fn glyph(c: char) -> (u8, u8, i32, i32) {
+    match c {
         'A' => (204, 40, 12, 12),
-        'B' => (220, 40, 16, 11),
+        'B' => (232, 40, 16, 11),
         'C' => (0, 56, 16, 10),
         'D' => (16, 56, 16, 11),
         'E' => (32, 56, 16, 11),
@@ -197,7 +198,7 @@ pub fn name(out: &mut Frame, mem: &Vram, name: &str, x: i32, y: i32, right: bool
         'N' => (232, 56, 16, 11),
         'O' => (0, 75, 16, 11),
         'P' => (16, 75, 16, 11),
-        'Q' => (36, 75, 24, 15),
+        'Q' => (32, 75, 16, 11),
         'R' => (60, 75, 16, 12),
         'S' => (76, 75, 16, 11),
         'T' => (104, 75, 12, 9),
@@ -206,12 +207,21 @@ pub fn name(out: &mut Frame, mem: &Vram, name: &str, x: i32, y: i32, right: bool
         'W' => (144, 75, 20, 15),
         'X' => (164, 75, 16, 12),
         'Y' => (180, 75, 12, 10),
-        'Z' => (196, 75, 16, 10),
-        '1' => (60, 40, 16, 11),
-        '2' => (76, 40, 16, 11),
-        '3' => (92, 40, 16, 11),
-        _ => (0, 0, 0, 6),
-    };
+        'Z' => (192, 75, 16, 10),
+        '0'..='9' => (48 + 16 * (c as i32 - '0' as i32) as u8, 40, 16, 11),
+        '&' => (216, 40, 16, 11),
+        '!' => (48, 56, 8, 6),
+        '\'' => (104, 56, 8, 5),
+        ':' => (124, 56, 8, 6),
+        ',' => (187, 56, 8, 6),
+        '.' => (196, 56, 8, 6),
+        '-' => (224, 56, 8, 8),
+        '?' => (48, 75, 12, 10),
+        '/' => (92, 75, 12, 9),
+        _ => (0, 0, 0, 6), // (a space)
+    }
+}
+pub fn name(out: &mut Frame, mem: &Vram, name: &str, x: i32, y: i32, right: bool, tint: [u8; 3]) {
     let mut x = if right { x - name.chars().map(|c| glyph(c).3).sum::<i32>() - 1 } else { x };
     for c in name.chars() {
         let (u, v, w, step) = glyph(c);
@@ -251,4 +261,16 @@ pub fn status(p: &mut Painter, view: [f32; 2], m: &Menu, round: &Round, f: &Figh
         }
         Mode::Tournament | Mode::Replay | Mode::Demo | Mode::Vs => {}
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "needs OK_TOBAL2_EXPORT"]
+fn all_names_can_be_written() -> anyhow::Result<()> {
+    let path = std::env::var_os("OK_TOBAL2_EXPORT").ok_or_else(|| anyhow::anyhow!("set OK_TOBAL2_EXPORT"))?;
+    for fighter in crate::rules::fight::catalog(std::path::Path::new(&path))? {
+        let missing: String = fighter.name.chars().filter(|&c| c != ' ' && glyph(c).2 == 0).collect();
+        assert!(missing.is_empty(), "{}: {missing}", fighter.name);
+    }
+    Ok(())
 }
