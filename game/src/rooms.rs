@@ -1,6 +1,7 @@
 //! Native Quest tile rendering in local motion coordinates.
 use super::super::raster::H;
 use super::*;
+use crate::rules::quest::field as quest_field;
 use ok_tobal2_converter::quest::{self, Scene, TILE};
 use std::sync::Arc;
 
@@ -14,12 +15,14 @@ struct Piece {
     inside: Option<Vec2>,
 }
 pub(super) struct Room {
-    id: (usize, usize),
+    id: usize,
+    cells: Vec<u8>,
     pieces: Vec<Piece>,
     meshes: Vec<Model>,
 }
 impl Room {
-    pub(super) fn load(root: &Path, id: usize, floor: usize) -> Result<Self> {
+    pub(super) fn load(root: &Path, field: &quest_field::Field) -> Result<Self> {
+        let id = field.room;
         let [texture, geometry, map] = quest::records(id).context("Unknown Quest room")?;
         let read = |n| kumite_fs::read(&root.join(format!("raw/{n:04}.bin")));
         let b = read(texture)?;
@@ -39,7 +42,7 @@ impl Room {
         }
         let bytes = read(map)?;
         let scene = Scene::read(&bytes)?;
-        let layout = scene.floors.get(floor).context("Missing Quest floor")?;
+        let layout = quest::Floor { width: field.width, height: 0, entry: [0; 2], cells: &field.cells, events: &[] };
         let find = |layer: usize, id| -> Result<[usize; 3]> {
             let mut found = [0; 3];
             for (detail, slot) in found.iter_mut().enumerate() {
@@ -58,7 +61,7 @@ impl Room {
                 }
             }
         }
-        Ok(Self { id: (id, floor), pieces, meshes })
+        Ok(Self { id, cells: field.cells.clone(), pieces, meshes })
     }
     pub(super) fn draw(&mut self, out: &mut Frame, cam: &View) {
         out.fill(0, H, [0; 3]);
@@ -142,11 +145,10 @@ impl MatchScene {
             self.room = None;
             return Ok(());
         }
-        if let Some(layout) = &m.adventure.field {
-            let id = (layout.room, layout.layer);
-            if self.room.as_ref().map(|r| r.id) != Some(id) {
-                self.room = Some(Room::load(root, id.0, id.1)?);
-            }
+        if let Some(layout) = &m.adventure.field
+            && self.room.as_ref().is_none_or(|r| r.id != layout.room || r.cells != layout.cells)
+        {
+            self.room = Some(Room::load(root, layout)?);
         }
         Ok(())
     }
@@ -224,7 +226,7 @@ impl MatchScene {
         let bodies = &mut self.bodies;
         out.clear_depth();
         for (i, s) in field.sites.iter().enumerate() {
-            if q.place == Place::Dungeon && q.defeated & (1 << i) != 0 {
+            if !field.open(q, i) {
                 continue;
             }
             if q.place == Place::Palace || a.panel != Panel::Walk || (q.place == Place::Inn && !q.moving && field.near(q).is_none()) {
@@ -250,7 +252,7 @@ impl MatchScene {
         bodies[0].draw_pose(out, player, &self.stage.lights, |p| {
             let local = p - world(player.pos);
             let oriented = if q.place == Place::Palace { Vec3::new(local.z, local.y, -local.x) } else { local };
-            view.project(oriented + raised(q.pos, q.height as f32))
+            view.project(oriented + raised(q.pos, (q.height + q.drop) as f32))
         });
         if q.place == Place::Palace {
             dialogue(out, a.lines.get(a.line).map(String::as_str), tick);
@@ -270,22 +272,17 @@ impl MatchScene {
         out.rect([12, 87, 98 * usize::from(bag.stamina) / usize::from(bag.max_stamina), 6], GOLD);
         if q.place == Place::Dungeon {
             text(out, 17, 110, &format!("{} B{}", DUNGEONS[q.dungeon], q.floor + 1), WHITE);
-            if q.key {
-                text(out, 17, 132, "KEY", GOLD);
-            }
         }
         match a.panel {
             Panel::Walk => {
                 if a.timer > 0 {
                     bar(out, &a.note);
                 } else if let Some((_, event)) = field.near(q) {
-                    bar(out, &event.label(bag));
+                    bar(out, event.label());
                 } else if q.place == Place::Town {
                     bar(out, "HIGH  TRAVEL");
                 } else if q.place == Place::Temple || q.place == Place::Store {
                     bar(out, "ACTION  TO TOWN");
-                } else if q.place == Place::Dungeon {
-                    bar(out, if q.key { "FIND THE STAIRS" } else { "DEFEAT AN ENEMY" });
                 }
             }
             Panel::Talk => dialogue(out, a.lines.get(a.line).map(String::as_str), tick),
@@ -442,7 +439,6 @@ fn shade(bag: &Pack, item: Item) -> [u8; 3] {
 }
 fn marker(out: &mut Frame, p: Vec3, e: Event, tick: u32) {
     let color = match e {
-        Event::Pickup(_) => [186, 72, 255],
         Event::Stairs => [25, 247, 150],
         Event::Encounter(_) => [255, 36, 33],
         _ => BLUE,
@@ -559,10 +555,10 @@ impl MatchScene {
         out.clear_depth();
         let side = out.margin() as f32;
         if walking && let Some(field) = &heroes[0].adventure.field {
-            let taken = heroes[0].progress.quest.as_ref().context("Missing hero")?.defeated;
+            let quest = heroes[0].progress.quest.as_ref().context("Missing hero")?;
             for (i, s) in field.sites.iter().enumerate() {
                 let p = project(world(coords(s.at)));
-                if taken & (1u64.checked_shl(i as u32).unwrap_or(0)) == 0 && p.z > 1. && (15.0 - side..495. + side).contains(&p.x) && (32.0..446.).contains(&p.y) {
+                if field.open(quest, i) && p.z > 1. && (15.0 - side..495. + side).contains(&p.x) && (32.0..446.).contains(&p.y) {
                     marker(out, p, s.event, tick);
                 }
             }
@@ -572,7 +568,9 @@ impl MatchScene {
                 continue;
             }
             let shift = world(places[i] - a.pos);
-            body.hidden = heroes.get(i).and_then(|m| m.progress.quest.as_ref()).is_some_and(|q| q.pack.status.hidden > 0);
+            let quest = heroes.get(i).and_then(|m| m.progress.quest.as_ref());
+            let shift = shift + Vec3::Y * quest.filter(|_| walking).map_or(0., |q| q.drop as f32);
+            body.hidden = quest.is_some_and(|q| q.pack.status.hidden > 0);
             body.draw_pose(out, a, &self.stage.lights, |v| project(v + shift));
         }
         if heroes.is_empty() {

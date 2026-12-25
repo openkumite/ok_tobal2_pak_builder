@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub mod field;
 pub mod ground;
 pub mod items;
+mod maze;
 use field::{Place, Point};
 use items::{Item, Pack};
 pub use ok_tobal2_converter::replay::BATTLE_ARENAS as STAGES;
@@ -108,7 +109,7 @@ impl Progress {
             if q.face == [0, 0] {
                 q.face = [0, -1];
             }
-            if q.pending.is_some_and(|id| !(QUEST_START..PLAYABLE).contains(&id) || !q.pool().contains(&id)) {
+            if q.pending.is_some_and(|id| !(QUEST_START..PLAYABLE).contains(&id) && !q.boss()) {
                 q.pending = None;
             }
         }
@@ -211,7 +212,6 @@ impl Progress {
         }
         if !q.boss() {
             q.defeated |= 1 << q.cell;
-            q.key = true;
             return;
         }
         if q.phase + 1 < q.boss_count() {
@@ -259,7 +259,6 @@ pub struct Quest {
     #[serde(default)]
     native_health: bool,
     pub experience: u16,
-    pub key: bool,
     pub seed: u32,
     pub defeated: u64,
     #[serde(default)]
@@ -275,12 +274,21 @@ pub struct Quest {
     pub height: i32,
     #[serde(default)]
     pub face: Point,
+    /// The room of a generated floor that the hero fell into.
+    #[serde(default)]
+    pub entry: usize,
     #[serde(default)]
     pub alternate: bool,
     #[serde(default)]
     pub pending: Option<usize>,
     #[serde(skip)]
     pub moving: bool,
+    /// In the hole that leads down.
+    #[serde(skip)]
+    pub fell: bool,
+    /// How high above the floor, while falling to it.
+    #[serde(skip)]
+    pub drop: i32,
     /// What the last opponent left.
     #[serde(skip)]
     pub found: Option<Item>,
@@ -297,7 +305,6 @@ impl Quest {
             hp: HEALTH as u16,
             native_health: true,
             experience: 0,
-            key: false,
             seed,
             defeated: 0,
             terrain: true,
@@ -306,9 +313,12 @@ impl Quest {
             pos: [0; 2],
             height: 0,
             face: [0, -1],
+            entry: 0,
             alternate: false,
             pending: None,
             moving: false,
+            fell: false,
+            drop: 0,
             found: None,
         }
     }
@@ -350,7 +360,9 @@ impl Quest {
         self.moving = false;
         self.cell = 0;
         self.defeated = 0;
-        self.key = false;
+        self.entry = 0;
+        self.fell = false;
+        self.drop = 0;
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
     }
     pub fn retry(&mut self) {
@@ -368,10 +380,8 @@ impl Quest {
         if self.finished() || self.place != Place::Dungeon {
             return None;
         }
-        if self.boss() {
-            return Some(self.boss_slot());
-        }
-        self.pending
+        // (each hero of a party meets a mirror of their own)
+        self.pending.map(|slot| if self.boss() { self.boss_slot() } else { slot })
     }
     /// Levels, items and gems count, except in the short dungeon between the mines.
     pub fn levels(&self) -> bool {
@@ -380,13 +390,6 @@ impl Quest {
     /// What the disc says about the opponent of this encounter.
     pub fn rival(&self) -> Option<&'static Enemy> {
         self.enemy().filter(|_| self.levels()).and_then(items::enemy)
-    }
-    /// The opponents of this floor. Those that are in the list more often are met more often.
-    fn pool(&self) -> Vec<usize> {
-        let dungeon = self.dungeon - usize::from(self.dungeon > 4);
-        let floors = items::rules().dungeons.get(dungeon).map_or(&[][..], |d| &d.floors);
-        let floor = floors.get(usize::from(self.floor)).or(floors.last());
-        floor.map_or(vec![monster(36)], |f| f.iter().map(|&slot| slot.into()).collect())
     }
 }
 #[cfg(test)]
@@ -414,7 +417,7 @@ mod tests {
         let mut p = Progress { quest: Some(Quest::new(0, 12)), ..Progress::default() };
         let q = p.quest.as_mut().context("Quest")?;
         q.visit(Place::Dungeon);
-        q.pending = Some(q.pool()[0]);
+        q.pending = Some(monster(36));
         let enemy = q.enemy().context("enemy")?;
         p.encounter(enemy);
         assert!(!p.available(enemy));
@@ -439,10 +442,10 @@ mod tests {
                 p.victory(enemy, 100);
             } else if q.place != Place::Dungeon {
                 q.visit(Place::Dungeon);
-            } else if !q.key {
-                q.pending = Some(q.pool()[0]);
+            } else if q.boss() || q.beaten() == 0 {
+                q.pending = Some(monster(36));
             } else {
-                q.descend();
+                q.descend([0; 2]);
             }
             let bytes = serde_json::to_vec(&p)?;
             p = serde_json::from_slice(&bytes)?;

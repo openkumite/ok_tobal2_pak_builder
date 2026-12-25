@@ -96,14 +96,7 @@ fn tobal2_four_heroes_collect_fight_and_resume() -> Result<()> {
     }
     assert_eq!(p.heroes[1].progress.quest.as_ref().unwrap().place, Place::Dungeon);
     let sites = p.heroes[0].adventure.field.as_ref().unwrap().sites.clone();
-    let item = sites.iter().find(|s| matches!(s.event, Event::Pickup(_))).context("pickup")?;
     let monster = sites.iter().find(|s| matches!(s.event, Event::Encounter(_))).context("encounter")?;
-    let bags: Vec<_> = p.heroes.iter().map(|m| m.progress.quest.as_ref().unwrap().pack.bag.len()).collect();
-    p.heroes[1].progress.quest.as_mut().unwrap().pos = item.at;
-    p.explore(&root, idle, [0, 1, 0, 0])?;
-    for (i, m) in p.heroes.iter().enumerate() {
-        assert_eq!(m.progress.quest.as_ref().unwrap().pack.bag.len(), bags[i] + usize::from(i == 1));
-    }
     p.heroes[2].progress.quest.as_mut().unwrap().pack.insert(Item::new(33));
     p.heroes[3].progress.quest.as_mut().unwrap().pos = monster.at;
     p.explore(&root, idle, [0, 0, 0, 1])?;
@@ -120,10 +113,18 @@ fn tobal2_four_heroes_collect_fight_and_resume() -> Result<()> {
     reload.resume(&root, serde_json::from_slice(&data)?)?;
     for (a, b) in p.heroes.iter().zip(&reload.heroes) {
         let q = b.progress.quest.as_ref().unwrap();
-        assert!(q.key);
+        assert_eq!(q.beaten(), 1);
         assert_eq!(a.progress.quest.as_ref().unwrap().hero, q.hero);
         assert_eq!(a.progress.quest.as_ref().unwrap().pack.bag, q.pack.bag);
     }
+    // One hero who falls takes the others along.
+    let way = sites.iter().find(|s| s.event == Event::Stairs).context("way")?;
+    p.heroes[1].progress.quest.as_mut().unwrap().pos = way.at;
+    p.explore(&root, idle, [0, 1, 0, 0])?;
+    let quests: Vec<_> = p.heroes.iter().map(|m| m.progress.quest.as_ref().unwrap()).collect();
+    assert!(quests.iter().all(|q| q.floor == 1 && q.entry == quests[1].entry && q.drop > 0));
+    let fields: Vec<_> = p.heroes.iter().map(|m| &m.adventure.field.as_ref().unwrap().cells).collect();
+    assert!(fields.iter().all(|cells| *cells == fields[0]));
     assert!(m.progress.quest.is_none());
     Ok(())
 }

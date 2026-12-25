@@ -124,10 +124,10 @@ impl Menu {
         self.starting_hp = [i32::from(q.hp), q.rival().map_or(HEALTH, |e| e.life.into())];
         let enemy = q.enemy();
         let preview = field.sites.iter().enumerate().find_map(|(i, s)| match s.event {
-            Event::Encounter(slot) if q.defeated & (1 << i) == 0 => Some(slot),
+            Event::Encounter(slot) if field.open(q, i) => Some(slot),
             _ => None,
         });
-        a.anchor = if enemy.is_some() && !q.boss() { field.sites.get(usize::from(q.cell)).map_or(q.pos, |s| s.at) } else { q.pos };
+        a.anchor = if enemy.is_some() { field.sites.get(usize::from(q.cell)).map_or(q.pos, |s| s.at) } else { q.pos };
         a.field = Some(field);
         if let Some(item) = q.found.take() {
             a.note(format!("Got {}", q.pack.name(item)));
@@ -173,7 +173,12 @@ impl Menu {
         }
         if walk && q.pack.status.out == 0 {
             q.walk(field, i32::from(pad.right) - i32::from(pad.left), i32::from(pad.down) - i32::from(pad.up));
-            if let Some((i, Event::Encounter(slot))) = field.near(q)
+            if q.fell {
+                q.descend(q.pos);
+                return self.explore();
+            }
+            if q.drop == 0
+                && let Some((i, Event::Encounter(slot))) = field.near(q)
                 && distance_to(q, field, i) < 1450 * 1450
             {
                 q.cell = i as u8;
@@ -249,22 +254,14 @@ impl Menu {
                             q.pack.rested();
                             a.note("RESTED");
                         }
-                        Event::Stairs if q.key => {
-                            q.descend();
+                        Event::Stairs => {
+                            q.descend(a.field.as_ref().map_or(q.pos, |f| f.sites[index].at));
                             return self.explore();
                         }
-                        Event::Stairs => a.note("FIND THE KEY"),
                         Event::Encounter(slot) => {
                             q.cell = index as u8;
                             q.pending = Some(slot);
                             return self.explore();
-                        }
-                        Event::Pickup(item) => {
-                            if q.collect(index, item) {
-                                a.note(q.pack.name(item));
-                            } else {
-                                a.note("BAG FULL");
-                            }
                         }
                     }
                 } else {
