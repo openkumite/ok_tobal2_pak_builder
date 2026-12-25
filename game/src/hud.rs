@@ -144,7 +144,7 @@ pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fig
         let x = x as i32 + 4;
         let max = match i {
             0 => f.quest.as_ref().map_or(HEALTH, |stats| stats.max_hp.into()),
-            _ => f.rival.map_or(HEALTH, |e| e.life.into()),
+            _ => f.rival.as_ref().map_or(HEALTH, |e| e.enemy.life.into()),
         };
         let [health, trail] = [player.hp, player.trail].map(|hp| hp.clamp(0, max) * 190 / max);
         // The PS1 repeats a 16-pixel texture window across each strip.

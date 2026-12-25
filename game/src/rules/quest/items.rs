@@ -194,6 +194,102 @@ impl Status {
         all.join(" ")
     }
 }
+impl Status {
+    /// A tick of all that works for a time. True when the poison takes a point of health.
+    fn tick(&mut self) -> bool {
+        let times = [&mut self.safe, &mut self.unblocked, &mut self.out, &mut self.thrift, &mut self.poison, &mut self.armored, &mut self.sized, &mut self.dosed, &mut self.hidden, &mut self.hyper];
+        times.into_iter().for_each(|n| *n = n.saturating_sub(1));
+        if self.sized == 0 {
+            self.size = 0;
+        }
+        if self.dosed == 0 {
+            self.dose = 0;
+        }
+        if self.poison == 0 {
+            self.venom = 0;
+        }
+        self.poison > 0 && self.poison & (15 >> self.venom.min(3)) == 1
+    }
+    /// What a blow of this one does with that size.
+    pub fn swings(&self, damage: i32) -> i32 {
+        match self.size {
+            1.. => damage * 2,
+            0 => damage,
+            _ => damage / 2,
+        }
+    }
+    /// What a blow does to this one.
+    pub fn bears(&self, damage: i32) -> i32 {
+        if self.safe > 0 {
+            return 0;
+        }
+        let mut damage = damage * i32::from(self.dose.max(1));
+        damage = match self.size {
+            1.. => damage / 2,
+            0 => damage,
+            _ => damage * 2,
+        };
+        if self.armored > 0 {
+            damage /= i32::from(self.armor.max(1));
+        }
+        damage
+    }
+    /// The Double potion works on what comes next, and once more on itself.
+    fn double(&mut self, id: u8) {
+        (self.dose, self.dosed) = if id == 29 { (self.dose.max(1) + 1, 1920) } else { (0, 0) };
+        self.dose = self.dose.min(9);
+    }
+}
+/// An opponent of Quest: what the disc says about it, and what thrown potions made of that.
+#[derive(Clone, Debug)]
+pub struct Rival {
+    pub enemy: Enemy,
+    pack: Pack,
+}
+impl Rival {
+    pub fn new(enemy: &Enemy) -> Self {
+        Self { enemy: enemy.clone(), pack: Pack::new(u32::from(enemy.life)) }
+    }
+    pub fn status(&self) -> &Status {
+        &self.pack.status
+    }
+    /// One tick of what works on it.
+    pub fn tick(&mut self, hp: &mut i32) {
+        *hp -= i32::from(*hp > 0 && self.pack.status.tick());
+    }
+    /// A potion works on whom it hits as on one who drinks it (0x80094248).
+    pub fn drink(&mut self, id: u8, hp: &mut i32) {
+        let amount = rules().item(id).map_or(0, |r| r.amount.into());
+        self.apply(id, amount, hp);
+        self.pack.status.double(id);
+        *hp = (*hp).clamp(0, self.enemy.life.into());
+    }
+    fn apply(&mut self, id: u8, amount: i32, hp: &mut i32) {
+        let much = amount * i32::from(self.pack.dose());
+        let life = i32::from(self.enemy.life);
+        // (the last ones are for the defence, 9 against throws)
+        let levels = &mut self.enemy.levels;
+        let train = |levels: &mut [u8], by: i32| levels.iter_mut().for_each(|l| *l = (i32::from(*l) + by).clamp(1, TOP.into()) as u8);
+        match id {
+            1 => self.enemy.life = (life + much).min(LIFE.max(life)) as u16,
+            2 => self.enemy.life = (life - much).max(20.min(life)) as u16,
+            6 => train(&mut levels[..9], much),
+            7 => train(&mut levels[..9], -much),
+            8 => train(&mut levels[9..], much),
+            9 => train(&mut levels[9..], -much),
+            11 => *hp += much,
+            12 if self.pack.status.safe == 0 => *hp -= much,
+            13 => *hp = life,
+            30 => {
+                self.pack.status.poison = 0;
+                let id = 1 + self.pack.random(7) as u8;
+                self.apply(id, rules().item(id).map_or(0, |r| r.amount.into()), hp);
+            }
+            12 => {}
+            _ => self.pack.drink(id, amount, &mut 0),
+        }
+    }
+}
 /// The longest time of Hyper.
 const HYPER: u32 = 63936;
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -375,12 +471,7 @@ impl Pack {
     }
     /// What the hero's blow does to an opponent.
     pub fn strike(&self, part: usize, foe: Option<&Enemy>, damage: i32) -> i32 {
-        let damage = match self.status.size {
-            1.. => damage * 2,
-            0 => damage,
-            _ => damage / 2,
-        };
-        Self::scale(damage, self.level(part), Self::foe_guard(foe, part))
+        Self::scale(self.status.swings(damage), self.level(part), Self::foe_guard(foe, part))
     }
     /// What the hero learns from a hit (0x80038768).
     pub fn learn(&mut self, part: usize, foe: Option<&Enemy>, last: bool) {
@@ -394,16 +485,7 @@ impl Pack {
             return 0;
         }
         let attack = foe.map_or(1, |e| i32::from(e.levels[part]));
-        let mut damage = damage * i32::from(self.dose());
-        damage = match self.status.size {
-            1.. => damage / 2,
-            0 => damage,
-            _ => damage * 2,
-        };
-        if self.status.armored > 0 {
-            damage /= i32::from(self.status.armor.max(1));
-        }
-        Self::scale(damage, attack, self.level(DEFENCE))
+        Self::scale(self.status.bears(damage), attack, self.level(DEFENCE))
     }
     /// The hero stopped a blow: something to learn from who is better.
     pub fn guard(&mut self, part: usize, foe: Option<&Enemy>, life: i32) {
@@ -476,12 +558,28 @@ impl Pack {
     pub fn stones(&self) -> usize {
         self.bag.iter().filter(|i| i.id() == Item::STONE).map(|i| i.plus().max(1) as usize).sum()
     }
+    /// Choose what is thrown next: anything but a gem.
+    pub fn arm(&mut self, i: usize) -> &'static str {
+        let Some(item) = self.bag.get(i) else { return "Empty" };
+        if item.gem() && item.id() != Item::STONE {
+            return "Not to throw";
+        }
+        self.hand = if item.id() == Item::STONE { 0 } else { item.id() };
+        "Guard + Low in a fight"
+    }
+    /// The hero saw what a potion does.
+    pub fn learned(&mut self, id: u8) {
+        if !self.known.contains(&id) {
+            self.known.push(id);
+        }
+    }
     /// What is thrown next beside stones: its name, how many there are and their damage.
-    pub fn ready(&self) -> Option<(&'static str, usize, Thing)> {
-        let row = Item::new(self.hand).row()?;
+    pub fn ready(&self) -> Option<(String, usize, Thing)> {
+        let item = Item::new(self.hand);
+        let row = item.row()?;
         let n = self.bag.iter().filter(|i| i.id() == self.hand).count();
-        let thing = Thing { id: self.hand, kind: row.kind, damage: row.damage.into(), blast: row.action == Use::Dynamite };
-        (n > 0).then_some((&row.name, n, thing))
+        let thing = Thing { id: self.hand, kind: self.kind(item) as u8, damage: row.damage.into(), blast: row.action == Use::Dynamite };
+        (n > 0).then(|| (self.name(item), n, thing))
     }
     pub fn stone() -> Thing {
         Thing { id: Item::STONE, kind: Item::new(Item::STONE).row().map_or(0, |r| r.kind), damage: 0, blast: false }
@@ -755,9 +853,7 @@ impl Pack {
             }
             Use::Potion => {
                 self.drink(item.id(), amount, hp);
-                if !self.known.contains(&item.id()) {
-                    self.known.push(item.id());
-                }
+                self.learned(item.id());
             }
             Use::Food | Use::Chicken => self.feed(amount * 4),
             Use::Rotten | Use::BadChicken => {
@@ -780,13 +876,7 @@ impl Pack {
         } else {
             self.bag.remove(i);
         }
-        // (the Double potion works on what comes next, and once more on itself)
-        if item.id() == 29 {
-            self.status.dose = (dose as u8 + 1).min(9);
-            self.status.dosed = 1920;
-        } else {
-            (self.status.dose, self.status.dosed) = (0, 0);
-        }
+        self.status.double(item.id());
         self.note(item)
     }
     pub fn elapsed_seconds(&self) -> u32 {
@@ -805,23 +895,8 @@ impl Pack {
     /// A tick: what works for a time, then stamina (0x800389e4) and poison (0x80038998).
     pub fn clock(&mut self, hp: &mut u16, rest: bool, dungeon: bool) {
         self.time = self.time.wrapping_add(1);
-        let s = &mut self.status;
-        for n in [&mut s.safe, &mut s.unblocked, &mut s.out, &mut s.thrift, &mut s.poison, &mut s.armored, &mut s.sized, &mut s.dosed, &mut s.hidden, &mut s.hyper] {
-            *n = n.saturating_sub(1);
-        }
-        if s.sized == 0 {
-            s.size = 0;
-        }
-        if s.dosed == 0 {
-            s.dose = 0;
-        }
-        if s.poison == 0 {
-            s.venom = 0;
-        }
-        let sick = s.poison > 0;
-        if sick && s.poison & (15 >> s.venom.min(3)) == 1 {
-            *hp = hp.saturating_sub(1);
-        }
+        *hp = hp.saturating_sub(self.status.tick().into());
+        let sick = self.status.poison > 0;
         if rest || dungeon {
             self.hunger += 1;
             if self.stamina == 0 {
@@ -991,7 +1066,7 @@ mod tests {
         p.bag = vec![Item::new(Item::BONE), Item::with(Item::STONE, 1)];
         assert_eq!(p.ready(), None);
         p.use_item(0, &mut hp, None);
-        assert_eq!(p.ready(), Some(("Sm Bone", 1, Thing { id: Item::BONE, kind: 42, damage: 30, blast: false })));
+        assert_eq!(p.ready(), Some(("Sm Bone".into(), 1, Thing { id: Item::BONE, kind: 42, damage: 30, blast: false })));
         p.hurl();
         assert_eq!((p.ready(), p.stones()), (None, 1));
         Ok(())

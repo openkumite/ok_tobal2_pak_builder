@@ -219,7 +219,9 @@ Saves made before this update count earlier walking and resting time only.
   back in need.
 - To mix two things of the bag, press high on the first one and choose the second. Two potions become the one whose
   color is nearest to the sum of both. Two gems add up their plus, and the first one stays; stones only go with stones.
-- Bones, bolts and dynamite are thrown with Guard and Low, like stones, once they are chosen in the bag.
+- Everything but gems can be thrown with Guard and Low, like stones: press low on it in the bag to choose it.
+  A potion works on the opponent it hits as on one who drinks it: it heals, hurts, poisons, puts to sleep, changes size or
+  levels, and then the hero knows it. Food does one point of damage and falls down.
   Both hands lift the thing and throw it straight ahead. It flies in an arc, and dynamite goes off on whom it hits. What
   misses bounces off walls and the floor, does no harm any more and stays there. One who is struck before the throw drops the thing.
 - In a dungeon the corner of the picture has a map, as in the original. It gets the tiles the hero comes near: walls are
@@ -270,8 +272,8 @@ that heals and the marker that lifts curses are ours too. They know when Practic
 the Castle are won, and the quest keeps how far they have talked. The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the end of
 those, are drawn as the original makes them. Markers stand in for the other objects. The complete
 village, the crossroads between the mines, story branches, animated objects and original camera
-still require further work. The Food gem has no effect that we found, and no opponent leaves one. A throw does not fit a hero of another size well. Food and potions cannot be
-thrown. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
+still require further work. The Food gem has no effect that we found, and no opponent leaves one. A throw does not fit a hero of another size well. A gem cannot be
+thrown: the original puts it on whom it hits. Nor do things mix that are thrown at each other. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
 ### Other unlocks

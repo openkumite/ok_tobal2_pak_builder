@@ -54,7 +54,7 @@ impl Round {
                 f.quest = hero.map(|q| q.pack.clone());
                 // (it keeps the size it walked in with)
                 f.players[0].grown = hero.map_or(1., |q| q.pack.status.bulk());
-                f.rival = hero.and_then(|_| items::enemy(m.picks[1].slot));
+                f.rival = hero.and_then(|_| items::enemy(m.picks[1].slot)).map(items::Rival::new);
                 0
             }
             Mode::Training => 0,

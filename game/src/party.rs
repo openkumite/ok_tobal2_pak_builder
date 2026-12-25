@@ -9,7 +9,7 @@ use crate::rules::{
         group::{Group, Rule},
         Fight, Fighter, Pick, PLAYABLE,
     },
-    quest::{field::Place, Progress, Quest, STAGES},
+    quest::{field::Place, items::Rival, Progress, Quest, STAGES},
 };
 use crate::{bits, pad};
 use anyhow::{bail, ensure, Context, Result};
@@ -339,9 +339,9 @@ impl Party {
         for (a, m) in group.players.iter_mut().zip(&self.heroes) {
             a.hp = i32::from(m.progress.quest.as_ref().context("Missing hero")?.hp);
         }
-        group.rival = self.heroes[0].progress.quest.as_ref().and_then(Quest::rival);
-        if let (Some(rival), Some(last)) = (group.rival, group.players.last_mut()) {
-            last.hp = rival.life.into();
+        group.rival = self.heroes[0].progress.quest.as_ref().and_then(Quest::rival).map(Rival::new);
+        if let (Some(rival), Some(last)) = (&group.rival, group.players.last_mut()) {
+            last.hp = rival.enemy.life.into();
         }
         let place = self.heroes[0].progress.quest.as_ref().map(|q| q.place);
         self.villager = match place.and_then(Place::villager) {

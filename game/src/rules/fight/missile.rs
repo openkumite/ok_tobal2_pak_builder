@@ -123,8 +123,15 @@ impl Thing {
     pub fn item(&self) -> Item {
         Item::with(self.id, i8::from(self.stone()))
     }
+    fn potion(&self) -> bool {
+        self.item().potion()
+    }
+    /// Food hardly hurts, and falls down after it (0x80094248).
+    fn food(&self) -> bool {
+        self.damage == 1
+    }
     fn stone(&self) -> bool {
-        self.damage == 0
+        self.id == Item::STONE
     }
 }
 #[derive(Clone, Copy)]
@@ -149,6 +156,10 @@ pub(super) struct Strike {
     pub thing: Option<Thing>,
 }
 impl Strike {
+    /// The potion that broke on somebody.
+    pub fn potion(&self) -> Option<u8> {
+        self.thing.filter(Thing::potion).map(|t| t.id)
+    }
     pub fn catches(&self) -> bool {
         self.thing.is_some_and(|t| t.stone())
     }
@@ -217,7 +228,7 @@ impl Projectile {
     fn touch(&self, from: Vec3, to: Vec3, opponent: &Fighter) -> Option<Touch> {
         let (_, point) = body::meet(from, to, self.thick(), &opponent.volumes).filter(|_| !opponent.safe())?;
         let damage = if roster::disc_id(opponent.pick.slot) == 12 { self.damage / POWER } else { self.damage };
-        Some(Touch { damage, point, guarded: opponent.state == State::Guard, part: 0 })
+        Some(Touch { damage, point, guarded: opponent.state == State::Guard, part: 0, thrown: false })
     }
     pub(super) fn step(&mut self, opponent: &Fighter) -> Option<Touch> {
         if let Some((spell, ..)) = self.magic {
@@ -229,7 +240,7 @@ impl Projectile {
         let center = opponent.target(0);
         let gap = self.pos - center;
         if !opponent.safe() && gap.y.abs() < 720. && gap.x * gap.x + gap.z * gap.z < 390. * 390. {
-            return Some(Touch { damage: self.damage, point: self.pos, guarded: opponent.state == State::Guard, part: 0 });
+            return Some(Touch { damage: self.damage, point: self.pos, guarded: opponent.state == State::Guard, part: 0, thrown: true });
         }
         None
     }
@@ -298,13 +309,17 @@ impl Missiles {
     }
     /// One tick of the missile of a fighter. A stone catches one who is weak. It does nothing to others, and no guard helps
     /// against it.
-    pub(super) fn fly(&mut self, i: usize, foe: &Fighter, rival: Option<&Enemy>) -> Option<Strike> {
+    pub(super) fn fly(&mut self, i: usize, foe: &Fighter, rival: Option<&Rival>) -> Option<Strike> {
         let p = self.flying[i].as_mut()?;
         let touch = p.step(foe);
         let thing = p.thing;
         let stone = thing.is_some_and(|t| t.stone());
-        let hit = touch.filter(|_| !stone || foe.hp <= Progress::weak(rival));
+        let hit = touch.filter(|_| !stone || foe.hp <= Progress::weak(rival.map(|r| &r.enemy)));
         if hit.is_some() {
+            if thing.is_some_and(|t| t.food()) {
+                let back = p.velocity * Vec3::new(-0.5, 0.5, -0.5);
+                self.fallen.push(Projectile { velocity: back, life: 0, ..*p });
+            }
             self.flying[i] = None;
             return hit.map(|touch| Strike { touch: if stone { Touch { damage: foe.hp, guarded: false, ..touch } } else { touch }, thing });
         }
@@ -561,6 +576,52 @@ mod tests {
         f.step([Pad::default(); 2]);
         assert!(f.missiles.free(0) && f.players[0].carried().is_none());
         assert_eq!(f.missiles.fallen.len(), 1);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_potion_works_on_whom_it_hits_and_food_falls_down() -> Result<()> {
+        use crate::rules::quest::items::{self, Pack};
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        items::load(&root);
+        let slot = (0..200).find(|&s| items::enemy(s).is_some_and(|e| e.life > 150)).context("opponent")?;
+        // Throws one at it, and what the fight is like after that.
+        let throw = |id: u8, away: f32| -> Result<Fight> {
+            let mut pack = Pack::new(1);
+            pack.insert(Item::new(id));
+            pack.arm(0);
+            let mut f = Fight::matchup(&root, [Pick::first(0), Pick::first(slot)])?;
+            f.rival = items::enemy(slot).map(Rival::new);
+            f.quest = Some(Pack::new(1));
+            f.players[1].hp = f.rival.as_ref().context("rival")?.enemy.life.into();
+            f.players[1].pos.x += away;
+            assert!(f.hurl(pack.ready().context("in hand")?.2));
+            for _ in 0..75 {
+                f.step([Pad::default(); 2]);
+            }
+            Ok(f)
+        };
+        let life = i32::from(items::enemy(slot).context("opponent")?.life);
+        let harm = throw(12, 0.)?;
+        assert_eq!((harm.players[1].hp, harm.missiles.all().count(), harm.hits[0]), (life - 100, 0, 0));
+        assert!(harm.quest.context("hero")?.knows(Item::new(12)));
+        assert!(throw(17, 0.)?.rival.context("rival")?.status().out > 0);
+        assert!(throw(22, 0.)?.players[1].grown > 1.);
+        let weaker = throw(9, 0.)?.rival.context("rival")?.enemy;
+        assert!(weaker.levels[12] < items::enemy(slot).context("opponent")?.levels[12] || weaker.levels[12] == 1);
+        let mut sick = throw(27, 0.)?;
+        let before = sick.players[1].hp;
+        for _ in 0..100 {
+            sick.step([Pad::default(); 2]);
+        }
+        assert!(sick.players[1].hp < before);
+        // What missed is still a potion, and nobody knows which.
+        let missed = throw(12, 6000.)?;
+        assert_eq!((missed.players[1].hp, missed.missiles.fallen.len()), (life, 1));
+        assert!(!missed.quest.context("hero")?.knows(Item::new(12)));
+        let food = throw(75, 0.)?;
+        assert_eq!((food.hits[0], food.missiles.fallen.len()), (1, 1));
+        assert_eq!(food.players[1].hp, life - 1);
         Ok(())
     }
 }
