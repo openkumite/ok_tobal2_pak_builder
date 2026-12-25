@@ -343,6 +343,7 @@ impl Menu {
                     a.row = row;
                 }
             }
+            Bag if key == Key::Button(2) => a.note(q.pack.arm(row)),
             Bag => a.note(q.pack.use_item(row, &mut q.hp, None)),
             Mix(first) => {
                 let result = q.pack.mix(first, row);

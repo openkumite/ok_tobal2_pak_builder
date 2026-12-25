@@ -123,7 +123,7 @@ impl Party {
                     let quest = self.heroes.get(i).and_then(|m| m.progress.quest.as_ref());
                     let name = if i == self.count { "CPU".into() } else { format!("P{}", i + 1) };
                     let hp = if self.phase == Phase::Field { quest.map_or(a.hp, |q| i32::from(q.hp)) } else { a.hp };
-                    let max = quest.map(|q| q.pack.max_hp).or(g.rival.map(|e| e.life)).map_or(HEALTH, i32::from);
+                    let max = quest.map(|q| q.pack.max_hp).or(g.rival.as_ref().map(|e| e.enemy.life)).map_or(HEALTH, i32::from);
                     rect(x, 11., w - 4., 39., dark);
                     label(x + 6., 24., &format!("{name}   {}", a.name.chars().take(11).collect::<String>()), 13., COLORS[i]);
                     rect(x + 6., 36., (w - 16.) * (hp as f32 / max as f32).clamp(0., 1.), 7., if hp > max / 4 { ACTIVE } else { [255, 128, 128, 255] });

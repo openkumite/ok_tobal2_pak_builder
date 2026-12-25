@@ -2,7 +2,7 @@
 //! Animation clocks, strikes, volumes and movement come from the disc. Round
 //! rules are provisional.
 use super::quest::{
-    items::{self, Pack},
+    items::{self, Pack, Rival},
     Progress,
 };
 use super::rig::{self, Bearing, Extra, PART, SLOTS};
@@ -20,7 +20,6 @@ use glam::{Vec2, Vec3};
 use mind::{Brain, Mind};
 use missile::{Cast, Missiles, Projectile, Thing, THROW};
 use ok_pak_common::input::Pad;
-use ok_tobal2_converter::rules::Enemy;
 use ok_tobal2_converter::{
     attacks::Attacks,
     bodies::{self, Bodies},
@@ -236,8 +235,10 @@ impl Arc {
         (lands > 1).then_some(Self { leaves: leaves.into(), waits: usize::from(waits).max(1), lands: lands.into(), height })
     }
 }
-/// That of a spell, and of what is thrown (0x800c9ab0).
+/// That of a spell (0x800c9ab0).
 const SPELL: Impact = Impact { rows: [14; 2], drops: [true; 2], angle: 0, push: [30; 2], last: 30, up: [100; 2], juggle: Juggle { row: 54, push: 30, up: 66 } };
+/// What is thrown by hand does not throw one down (0x80010d5c).
+const HURLED: Impact = Impact { rows: [10, 11], drops: [false; 2], ..SPELL };
 impl Impact {
     fn read(script: &[u8]) -> Self {
         if let [4, _, _, _, lo, hi, _, _, 0x20, high, higher, juggle, ordinary, falls, counter, trips, far, further, on, _, up, _, _, _, _, push, ..] = script {
@@ -276,6 +277,8 @@ struct Touch {
     guarded: bool,
     /// The column of [`FALLS`].
     part: usize,
+    /// Something thrown, neither a strike nor a spell.
+    thrown: bool,
 }
 /// Of the disc's spheres, as 0x800c9c50 and 0x800c9b7c have it.
 fn part(sphere: usize) -> usize {
@@ -1136,7 +1139,11 @@ impl Fighter {
     /// What a contact of this fighter's move does, before either side reacts.
     fn blow(&self, enemy: &Self, hit: Touch, melee: bool, counter: bool, reactions: Option<&Reactions>) -> Blow {
         let motion = &self.library.clips[&self.id];
-        let impact = if melee { motion.impact } else { SPELL };
+        let impact = match melee {
+            true => motion.impact,
+            false if hit.thrown => HURLED,
+            false => SPELL,
+        };
         let juggled = enemy.air.is_some();
         let (row, back) = if juggled { (impact.juggle.row, enemy.falls_forward()) } else { (impact.rows[usize::from(counter)], enemy.low) };
         let reaction = reactions.and_then(|t| t.action(row, back, impact.quadrant(self.face, enemy.front())));
@@ -1238,7 +1245,7 @@ impl Fighter {
             return None;
         }
         let (sphere, point) = self.strikes().into_iter().find_map(|(from, to, r)| body::meet(from, to, r, &enemy.volumes))?;
-        Some(Touch { damage: clip.damage, point, guarded: guards && (enemy.low == (clip.height == 2)), part: part(sphere) })
+        Some(Touch { damage: clip.damage, point, guarded: guards && (enemy.low == (clip.height == 2)), part: part(sphere), thrown: false })
     }
 }
 
@@ -1248,26 +1255,41 @@ fn limb(actor: &Fighter, point: Vec3) -> usize {
 }
 /// A blow between a hero of Quest and an opponent of the disc.
 struct Duel<'a> {
-    foe: Option<&'a Enemy>,
+    foe: Option<&'a Rival>,
     /// The hero strikes.
     offensive: bool,
     guard: bool,
     /// Of the one who is struck.
     life: i32,
 }
+impl Rival {
+    /// One tick of what thrown potions do to it.
+    fn affect(&mut self, a: &mut Fighter) {
+        if a.hp > 0 {
+            self.tick(&mut a.hp);
+        }
+        a.hyper = self.status().hyper > 0;
+        a.grow(self.status().bulk());
+    }
+}
 impl Duel<'_> {
     /// A hit teaches the hero something, and the last one more.
     fn learn(&self, hero: &mut Pack, part: usize, damage: i32) {
         if self.offensive && !self.guard {
-            hero.learn(part, self.foe, damage >= self.life);
+            hero.learn(part, self.foe.map(|f| &f.enemy), damage >= self.life);
         }
     }
     fn damage(&self, hero: &mut Pack, part: usize, damage: i32) -> i32 {
+        let foe = self.foe.map(|f| &f.enemy);
+        let status = self.foe.map(Rival::status);
         match (self.offensive, self.guard) {
-            (true, false) => hero.strike(part, self.foe, damage),
-            (false, false) => hero.suffer(part, self.foe, damage),
+            (true, false) => {
+                let damage = hero.strike(part, foe, damage);
+                status.map_or(damage, |s| s.bears(damage))
+            }
+            (false, false) => hero.suffer(part, foe, status.map_or(damage, |s| s.swings(damage))),
             (false, true) => {
-                hero.guard(part, self.foe, self.life);
+                hero.guard(part, foe, self.life);
                 damage
             }
             (true, true) => damage,
@@ -1295,8 +1317,8 @@ pub struct Fight {
     pub hits: [u16; 2],
     pub damage: [i32; 2],
     pub quest: Option<Pack>,
-    /// What the disc says about the opponent in Quest.
-    pub rival: Option<&'static Enemy>,
+    /// The opponent in Quest.
+    pub rival: Option<Rival>,
 }
 impl Fight {
     pub fn load(root: &Path) -> Result<Self> {
@@ -1366,6 +1388,7 @@ impl Fight {
                 .filter(|m| m.damage > 0)
                 .flat_map(|m| m.impact.rows.into_iter().chain([m.impact.juggle.row]))
                 .chain(SPELL.rows)
+                .chain(HURLED.rows)
                 .chain([SPELL.juggle.row])
                 .collect::<std::collections::BTreeSet<_>>();
             let shape = players[j].shape.clone();
@@ -1465,6 +1488,13 @@ impl Fight {
                 pads[0] = Pad::default();
             }
         }
+        if let Some(foe) = &mut self.rival {
+            let b = &mut self.players[1];
+            foe.affect(b);
+            if foe.status().out > 0 {
+                pads[1] = Pad::default();
+            }
+        }
         // Sample both sides before either player advances. A counter can
         // land on the very tick that would otherwise start active frames.
         let startup = self.players.each_ref().map(|p| p.state == State::Strike && p.pose.phase == Phase::Startup);
@@ -1495,7 +1525,15 @@ impl Fight {
         for i in 0..2 {
             self.missiles.release(i, &mut self.players[i]);
             let foe = &self.players[1 - i];
-            let Some(strike) = self.missiles.fly(i, foe, self.rival) else { continue };
+            let Some(strike) = self.missiles.fly(i, foe, self.rival.as_ref()) else { continue };
+            if let Some(id) = strike.potion() {
+                self.bursts.push(Burst::new(burst::Kind::Guard, strike.touch.point, self.ticks));
+                if let Some(rival) = &mut self.rival {
+                    rival.drink(id, &mut self.players[1].hp);
+                }
+                self.quest.iter_mut().for_each(|q| q.learned(id));
+                continue;
+            }
             if strike.catches() {
                 self.capture_hp = Some(foe.hp);
             }
@@ -1509,6 +1547,9 @@ impl Fight {
         }
         if let (Some(stats), Some(touch)) = (&self.quest, &mut contacts[0]) {
             touch.guarded &= stats.status.unblocked == 0;
+        }
+        if let (Some(foe), Some(touch)) = (&self.rival, &mut contacts[1]) {
+            touch.guarded &= foe.status().unblocked == 0;
         }
         let quiet = contacts.iter().all(Option::is_none);
         // Resolve outgoing links before applying reactions. This also
@@ -1528,7 +1569,7 @@ impl Fight {
         for (i, blow) in blows.into_iter().enumerate() {
             let Some((point, mut b)) = blow else { continue };
             if let Some(stats) = self.quest.as_mut() {
-                let duel = Duel { foe: self.rival, offensive: i == 0, guard: b.guarded, life: self.players[1 - i].hp };
+                let duel = Duel { foe: self.rival.as_ref(), offensive: i == 0, guard: b.guarded, life: self.players[1 - i].hp };
                 if !(thrown && i == 0) {
                     let part = limb(&self.players[i], point);
                     b.damage = duel.damage(stats, part, b.damage);
@@ -1691,7 +1732,7 @@ mod tests {
         Ok(())
     }
     fn touch(damage: i32, guarded: bool) -> Touch {
-        Touch { damage, point: Vec3::ZERO, guarded, part: 0 }
+        Touch { damage, point: Vec3::ZERO, guarded, part: 0, thrown: false }
     }
     #[test]
     fn hits_in_a_row_do_less_and_a_blocked_one_holds_the_guard() -> Result<()> {

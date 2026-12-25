@@ -32,8 +32,8 @@ pub struct Group {
     /// Who hold each other.
     pairs: Vec<([usize; 2], pair::Grip)>,
     reactions: Option<Reactions>,
-    /// What the disc says about the opponent in Quest.
-    pub rival: Option<&'static Enemy>,
+    /// The opponent in Quest.
+    pub rival: Option<Rival>,
 }
 impl Group {
     pub fn load(root: &Path, picks: &[Pick], rule: Rule) -> Result<Self> {
@@ -145,6 +145,12 @@ impl Group {
             let Some(j) = j else { continue };
             let mut pad = if self.rule == Rule::Quest && i + 1 == n { self.cpu(i, Foe { level: 2, rung: None }) } else { input[i] };
             let a = &mut self.players[i];
+            if let Some(foe) = self.rival.as_mut().filter(|_| i + 1 == n) {
+                foe.affect(a);
+                if foe.status().out > 0 {
+                    pad = Pad::default();
+                }
+            }
             a.side = if pos[j].x >= pos[i].x { 1. } else { -1. };
             if let Some(q) = heroes.get_mut(i) {
                 if q.levels() {
@@ -205,7 +211,18 @@ impl Group {
             let b = &self.players[j];
             let mut contact = a.hit(b);
             let (mut melee, mut thrown) = (true, false);
-            if let Some(strike) = self.missiles.fly(i, b, self.rival) {
+            if let Some(strike) = self.missiles.fly(i, b, self.rival.as_ref()) {
+                if let Some(id) = strike.potion() {
+                    self.bursts.push(Burst::new(burst::Kind::Guard, strike.touch.point, self.ticks));
+                    // (it is the last one that heroes throw at)
+                    if let Some(rival) = self.rival.as_mut().filter(|_| j + 1 == n) {
+                        rival.drink(id, &mut self.players[j].hp);
+                    }
+                    if let Some(q) = heroes.get_mut(i) {
+                        q.pack.learned(id);
+                    }
+                    continue;
+                }
                 if strike.catches() && self.capture.is_none() {
                     self.capture = Some((i, b.hp));
                 }
@@ -222,8 +239,9 @@ impl Group {
                     if let Some(q) = heroes.get_mut(k).filter(|q| q.levels())
                         && !(offensive && thrown)
                     {
-                        touch.guarded &= !offensive || q.pack.status.unblocked == 0;
-                        let duel = Duel { foe: self.rival, offensive, guard: touch.guarded, life: b.hp };
+                        let sure = if offensive { Some(&q.pack.status) } else { self.rival.as_ref().map(Rival::status) };
+                        touch.guarded &= sure.is_none_or(|s| s.unblocked == 0);
+                        let duel = Duel { foe: self.rival.as_ref(), offensive, guard: touch.guarded, life: b.hp };
                         touch.damage = duel.damage(&mut q.pack, limb(a, point), touch.damage);
                     }
                 }
@@ -231,7 +249,7 @@ impl Group {
                 if let Some(q) = heroes.get_mut(i).filter(|q| q.levels())
                     && !thrown
                 {
-                    Duel { foe: self.rival, offensive: true, guard: touch.guarded, life: b.hp }.learn(&mut q.pack, limb(a, point), b.harm(&blow).1);
+                    Duel { foe: self.rival.as_ref(), offensive: true, guard: touch.guarded, life: b.hp }.learn(&mut q.pack, limb(a, point), b.harm(&blow).1);
                 }
                 hits.push((i, j, point, melee, blow));
             }
@@ -298,7 +316,7 @@ impl Group {
         for (ids, grip) in std::mem::take(&mut self.pairs) {
             let Ok(players) = self.players.get_disjoint_mut(ids) else { continue };
             let mut couple = pair::Couple { players, grip: Some(grip), done: None };
-            let (capture, rival) = (self.capture.is_some(), self.rival);
+            let (capture, rival) = (self.capture.is_some(), self.rival.as_ref());
             couple.wrestle(ids.map(|i| pads[i]), &mut |players, by, mut damage| {
                 for (k, offensive) in [(by, true), (1 - by, false)] {
                     if let Some(q) = heroes.get_mut(ids[k]).filter(|q| q.levels())

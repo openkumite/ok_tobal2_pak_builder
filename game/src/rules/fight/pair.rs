@@ -334,7 +334,7 @@ impl Fight {
         let mut couple = Couple { players: [a, b], grip: *pair, done: None };
         couple.wrestle(pads, &mut |players, by, damage| match quest {
             Some(stats) if capture_hp.is_none() => {
-                let duel = Duel { foe: *rival, offensive: by == 0, guard: false, life: players[1 - by].hp };
+                let duel = Duel { foe: rival.as_ref(), offensive: by == 0, guard: false, life: players[1 - by].hp };
                 let damage = duel.damage(stats, items::GRAB, damage);
                 duel.learn(stats, items::GRAB, damage);
                 damage

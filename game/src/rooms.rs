@@ -216,6 +216,7 @@ impl MatchScene {
         }
         out.clear_depth();
         let project = |p| view.project(p + offset);
+        self.bodies[1].hidden = f.rival.as_ref().is_some_and(|r| r.status().hidden > 0);
         self.bodies[0].hidden = m.progress.quest.as_ref().is_some_and(|q| q.pack.status.hidden > 0);
         for (body, p) in self.bodies.iter_mut().zip(&f.players) {
             body.draw_pose(out, p, &self.stage.lights, project);
@@ -232,7 +233,7 @@ impl MatchScene {
             line(out, 256 - 17 * 8 / 2, 300, "CAPTURED", GOLD);
         }
         if let Some(q) = m.progress.quest.as_ref().filter(|_| f.ended == 0) {
-            if let Some((name, n)) = q.pack.ready().map(|r| (r.0, r.1)).or_else(|| Some(("Capture", q.stones())).filter(|s| s.1 > 0)) {
+            if let Some((name, n)) = q.pack.ready().map(|r| (r.0, r.1)).or_else(|| Some(("Capture".into(), q.stones())).filter(|s| s.1 > 0)) {
                 line(out, 28, 440, &format!("Guard+Low {name} x{n}"), WHITE);
             }
             effects(out, 26, 94, &q.pack.status, f.ticks);
@@ -400,7 +401,7 @@ impl MatchScene {
                         Panel::Sell => "SELL",
                         Panel::Choose(_) => "SELECT GEM",
                         Panel::Mix(_) => "MIX WITH",
-                        Panel::Bag => "ITEMS   HIGH: MIX",
+                        Panel::Bag => "HIGH: MIX  LOW: THROW",
                         _ => "ITEMS",
                     },
                     BLUE,
