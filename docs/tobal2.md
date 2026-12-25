@@ -276,7 +276,8 @@ those of the disc, and the hero cannot walk through a wall. A fight begins witho
 stands where its flame was, and the hero goes on with his step. He faces the opponent once it is within 3072 units,
 and until then he goes where he likes. When it is beaten he walks on, and 64 ticks later the fight is over. There is no
 READY and no word on how it ended, unless the hero loses. When a fight begins, gates fall in the ways out of its
-room, or on all open sides of a tile between two rooms, and rise again after it. The map says which mesh they have. On a
+room, or on all open sides of a tile between two rooms, and rise again after it. On floors that are made up, only
+the closed room is drawn until then (0x8008bfb4). The map says which mesh they have. On a
 map that is not made anew, its own doors about that part of the floor do this. The original reads from a script which of
 these close, and keeps some shut until the story opens them, which ours does not.
 The shapes that stop and carry the hero are those of the disc too: beds, houses,
