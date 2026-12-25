@@ -178,7 +178,9 @@ entrance and individual encounter and pickup positions reset once.
 
 1. Select **Quest → New Game** and choose a starter and costume. Press
    an attack to advance dialogue or Back to skip the opening.
-2. Walk using the directional pad or WASD. Use the first attack (F) to interact with a nearby marker
+2. Walk using the directional pad or WASD. The camera follows behind the hero: up walks ahead, down
+   back, and left and right go around to that side. Tap up twice and hold it to run, and bend the run
+   with left and right. It takes a moment to run down. Use the first attack (F) to interact with a nearby marker
    or villager. You wake up in a room of the inn. Its door leads to the lobby, and the door there to
    town.
 3. Walk into a door or passage to go through it, or press F near its marker. Tagaro has the shop,
@@ -285,13 +287,21 @@ the dungeons, and steep rocks push him away on the way. How near a door is walke
 estimate, and one who still holds the direction does not go back at once. The names of the maps, the
 bed that heals and the marker that lifts curses are ours too.
 
+The camera and the walk of a single hero are the original's. The camera stands behind him, 4915
+units back and 7800 up in the open and in houses, 6041 back and 1228 up in the dungeons, as the map
+says, and comes an eighth of the way in each tick. The pad is seen from there, in fights too, except
+that lower with the guard still crouches. Walls and gates between the camera and the room are left out, as
+in the original. He walks and runs as far as the clips take him, turns by
+no more than 16 of 4096 in a tick, and a run has three paces. A party has a camera of ours that
+shows all heroes, and walks as before.
+
 A quest from before these maps goes on where it was. What the hero must have done to come so far
 counts as done.
 
 The flames in the palace, the elder's house and on the last floors, and the ring of sparks at the
 end of those, are drawn as the original makes them. Markers stand in for the other objects. The houses have their doors, which swing open as the
 original's do while the hero waits, but he has no motion of his own for it and a shut one is no wall. Other animated
-objects and the original camera still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
+objects still require further work. The Food gem has no effect that we found, and no opponent leaves one. A
 throw does not fit a hero of another size well, and the original has nothing for that either: its scale changes the body, not the way of a motion. The button that mixes in the bag is ours. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
@@ -400,7 +410,7 @@ What is our own and may differ from the PS1 game:
   hold staggers.
 - Polygon order (a depth buffer is used).
 - The effects of single moves (four clips have one), and all the lights of spells.
-- Quest encounters use the room meshes and walls with a provisional camera.
+- The camera and the walk of a party in Quest.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.
 Options still lacks the original memory card, movie, screen and control menus.

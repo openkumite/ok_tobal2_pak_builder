@@ -5,6 +5,7 @@ use super::fight::{HEALTH, PLAYABLE, QUEST_START, STARTERS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub mod eye;
 pub mod field;
 pub mod ground;
 pub mod items;
@@ -112,7 +113,7 @@ impl Progress {
                 q.terrain = true;
                 q.pack = Pack::new(q.seed);
             }
-            q.face = q.face.map(i32::signum);
+            q.face = q.face.map(|v| v.clamp(-eye::ROUND, eye::ROUND));
             if q.face == [0, 0] {
                 q.face = [0, -1];
             }

@@ -102,6 +102,7 @@ impl Round {
                 }
                 // (one who guards already throws a moment later)
                 self.held &= throwing;
+                input[0] = f.players[0].steer(input[0], m.adventure.eye.yaw);
             }
             Mode::Training => {
                 input[1] = match m.dummy {

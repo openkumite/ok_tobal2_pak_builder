@@ -9,6 +9,11 @@ use ok_tobal2_converter::{
 };
 use std::sync::Arc;
 
+/// Which way the inside of a tile is from each of its walls.
+const INSIDE: [Vec2; 4] = [Vec2::Y, Vec2::X, Vec2::NEG_Y, Vec2::NEG_X];
+/// Walls across the view that are nearer than this are not shown (0x8008b694).
+const NEAR: f32 = 1970.;
+
 /// A floor or a wall of a tile.
 struct Piece {
     /// By level of detail, the coarsest first.
@@ -64,8 +69,7 @@ impl Room {
         for tile in layout.tiles() {
             let base = Vec2::new(tile.x as f32, tile.y as f32) * TILE as f32;
             pieces.push(Piece { meshes: find(0, tile.floor)?, turn: tile.turn, base, inside: None });
-            let sides = [Vec2::Y, Vec2::X, Vec2::NEG_Y, Vec2::NEG_X];
-            for (turn, (id, side)) in tile.walls.into_iter().zip(sides).enumerate() {
+            for (turn, (id, side)) in tile.walls.into_iter().zip(INSIDE).enumerate() {
                 if id != 0 {
                     pieces.push(Piece { meshes: find(1, id)?, turn: turn as u8, base, inside: Some(side) });
                 }
@@ -85,7 +89,7 @@ impl Room {
             if view.project(at).z > 0.
                 && let Some(mesh) = self.things.get_mut(q.pack.kind(item))
             {
-                mesh.lay(out, stage, |p| view.project(at + p));
+                mesh.lay(out, stage, |p| view.over(at + p));
             }
         }
     }
@@ -105,15 +109,12 @@ impl Room {
         let gates = field.gates();
         out.fill(0, H, [0; 3]);
         out.clear_depth();
-        let eye = cam.eye();
         for piece in &self.pieces {
             let base = piece.base;
-            if (base - cam.center).length_squared() > (cam.distance * 1.6 + 4000.).powi(2) {
+            if (base - cam.center).length_squared() > cam.reach.powi(2) {
                 continue;
             }
-            if let Some(side) = piece.inside
-                && (eye - base).dot(side) <= -TILE as f32 / 2.
-            {
+            if piece.inside.is_some_and(|side| !cam.shows(base, side)) {
                 continue;
             }
             // (the levels of detail are by the depth in tiles, 0x800d4940)
@@ -134,6 +135,9 @@ impl Room {
         }
         if let Some(mesh) = self.gate.filter(|_| gates.height < quest_ground::Gates::UP) {
             for &(tile, turn) in &gates.at {
+                if !cam.shows(coords(tile) * TILE as f32, INSIDE[usize::from(turn)]) {
+                    continue;
+                }
                 // (0x800906f4)
                 let by = Vec3::new(0., gates.height as f32, -TILE as f32 / 2.);
                 place(&mut self.meshes[mesh], out, cam, coords(tile) * TILE as f32, turn, by);
@@ -161,11 +165,37 @@ pub(super) struct View {
     pub distance: f32,
     pub pitch: f32,
     pub lift: f32,
+    /// How far from its center there are tiles.
+    pub reach: f32,
 }
 impl View {
+    /// From behind the hero.
+    fn trailing(eye: &Eye) -> Self {
+        let back = -eye::facing(eye.yaw);
+        let pitch = eye.stand.down as f32 * std::f32::consts::TAU / eye::ROUND as f32;
+        let distance = eye.stand.behind as f32 / pitch.cos();
+        let at = Vec2::new(eye.at.x, eye.at.z);
+        Self { center: at - back * eye.stand.behind as f32, right: -back.perp(), distance, pitch, lift: eye.at.y - distance * pitch.sin(), reach: if pitch > 0. { 21000. } else { 14000. } }
+    }
     /// Where the camera is above the ground.
     fn eye(&self) -> Vec2 {
         self.center + self.right.perp() * self.distance * self.pitch.cos()
+    }
+    /// Whether it sees a wall of the tile at a point: from the inside, and not right before it. (The original leaves out
+    /// those along the view too, but its picture is not so wide.)
+    fn shows(&self, tile: Vec2, inside: Vec2) -> bool {
+        let across = self.right.perp_dot(inside).abs() > 0.5;
+        let wall = tile - inside * TILE as f32 / 2.;
+        (self.eye() - wall).dot(inside) > 0. && !(across && self.project(world(wall)).z < NEAR)
+    }
+    /// For what stands in a room, so that a floor does not cut the feet and the shadow on it.
+    fn over(&self, p: Vec3) -> Vec3 {
+        let p = self.project(p);
+        if p.z > 0. {
+            p.with_z((p.z - 200.).max(1.))
+        } else {
+            p
+        }
     }
     pub fn project(&self, p: Vec3) -> Vec3 {
         let d = Vec2::new(p.x, p.z) - self.center;
@@ -184,6 +214,7 @@ use super::super::{
     menu::{adventure::Panel, Menu, Mode},
 };
 use crate::rules::quest::{
+    eye::{self, Eye},
     field::{Event, Place, Plot, Side},
     items::{rules, Item, Pack, Status, SHELF, STATS},
     Quest, DUNGEONS,
@@ -218,19 +249,15 @@ impl MatchScene {
             return self.render(f, ready);
         }
 
-        let cam = Camera::new(f);
-        let mid = coords(m.adventure.anchor);
         let ground = m.adventure.field.as_ref().map_or(0, |l| l.height(m.adventure.anchor)) as f32;
         let offset = raised(m.adventure.anchor, ground);
-        let tall = f.players.iter().map(|p| p.target(3).y.max(p.target(0).y)).fold(1800., f32::max);
-        let view = View { center: mid + cam.center, right: cam.right, distance: (cam.distance * 6.5).max(tall * 2.55), pitch: 0.54, lift: ground + tall * 0.47 };
+        let view = View::trailing(&m.adventure.eye);
         let out = &mut self.frame;
         if let (Some(room), Some(field)) = (&mut self.room, &m.adventure.field) {
             room.draw(out, &view, field);
             hud::lights(out, &self.hud, &field.lights, f.ticks, |at, v| view.project(raised(at, 0.) + v));
         }
-        out.clear_depth();
-        let project = |p| view.project(p + offset);
+        let project = |p| view.over(p + offset);
         self.bodies[1].hidden = f.rival.as_ref().is_some_and(|r| r.status().hidden > 0);
         self.bodies[0].hidden = m.progress.quest.as_ref().is_some_and(|q| q.pack.status.hidden > 0);
         for (body, p) in self.bodies.iter_mut().zip(&f.players) {
@@ -268,29 +295,14 @@ impl MatchScene {
             return;
         }
         let (Some(field), Some(room)) = (&a.field, &mut self.room) else { return };
-        let center = coords(q.pos);
-        let view = View {
-            center,
-            right: if q.place == Place::Palace { Vec2::NEG_Y } else { Vec2::X },
-            distance: match q.place {
-                Place::Palace => 6150.,
-                Place::Inn => 8130.,
-                place if place.wide() => 13000.,
-                _ => 10240.,
-            },
-            pitch: if q.place == Place::Palace { 0.42 } else { 0.91 },
-            lift: q.height as f32
-                + match q.place {
-                    Place::Palace => 2530.,
-                    Place::Inn => 3470.,
-                    _ => 640.,
-                },
+        let view = match q.place {
+            Place::Palace => View { center: coords(q.pos), right: Vec2::NEG_Y, distance: 6150., pitch: 0.42, lift: q.height as f32 + 2530., reach: 14000. },
+            _ => View::trailing(&a.eye),
         };
         room.draw(out, &view, field);
         hud::lights(out, &self.hud, &field.lights, tick, |at, v| view.project(raised(at, 0.) + v));
         let side = out.margin() as f32;
         let bodies = &mut self.bodies;
-        out.clear_depth();
         for (i, s) in field.sites.iter().enumerate() {
             if !field.open(q, i) {
                 continue;
@@ -300,7 +312,7 @@ impl MatchScene {
             }
             let height = field.height(s.at) as f32;
             if let Some(walker) = &s.walker {
-                hud::flame(out, &self.hud, walker, tick, i, |at, v| view.project(raised(at, height) + v));
+                hud::flame(out, &self.hud, walker, tick, i, |at, v| view.over(raised(at, height) + v));
                 continue;
             }
             if field.villager.is_some_and(|v| v.at == s.at) {
@@ -319,14 +331,14 @@ impl MatchScene {
         bodies[0].draw_pose(out, player, &self.stage.lights, |p| {
             let local = p - world(player.pos);
             let oriented = if q.place == Place::Palace { Vec3::new(local.z, local.y, -local.x) } else { local };
-            view.project(oriented + raised(q.pos, (q.height + q.drop) as f32))
+            view.over(oriented + raised(q.pos, (q.height + q.drop) as f32))
         });
         if let Some(v) = field.villager.filter(|v| v.slot == f.players[1].pick.slot) {
             let at = raised(v.at, field.height(v.at) as f32);
             let villager = &f.players[1];
             bodies[1].draw_pose(out, villager, &self.stage.lights, |p| {
                 let local = p - world(villager.pos);
-                view.project(at + local)
+                view.over(at + local)
             });
         }
         if q.place == Place::Palace {
@@ -656,14 +668,9 @@ impl MatchScene {
             Some(l) if !walking => l.height(m.adventure.anchor),
             _ => m.progress.quest.as_ref().map_or(0, |q| q.height),
         }) as f32;
-        let view = View {
-            center: center + offset,
-            right: Vec2::X,
-            distance: if walking { span.max(7600.).max(half.y * 4.55 + 4700.) } else { span * 1.18 },
-            pitch: if walking { 0.87 } else { 0.51 },
-            lift: ground + 800.,
-        };
-        let project = |p| if heroes.is_empty() { cam.actor(p) } else { view.project(p + world(offset) + Vec3::Y * ground) };
+        let distance = if walking { span.max(7600.).max(half.y * 4.55 + 4700.) } else { span * 1.18 };
+        let view = View { center: center + offset, right: Vec2::X, distance, pitch: if walking { 0.87 } else { 0.51 }, lift: ground + 800., reach: distance * 1.6 + 4000. };
+        let project = |p| if heroes.is_empty() { cam.actor(p) } else { view.over(p + world(offset) + Vec3::Y * ground) };
         if heroes.is_empty() {
             self.stage.sky.draw(out, cam.right.to_angle());
         } else if let (Some(room), Some(field)) = (&mut self.room, heroes.first().and_then(|m| m.adventure.field.as_ref())) {
@@ -672,7 +679,9 @@ impl MatchScene {
         } else {
             out.fill(0, H, [0; 3]);
         }
-        out.clear_depth();
+        if heroes.is_empty() {
+            out.clear_depth();
+        }
         let side = out.margin() as f32;
         if walking && let Some(field) = &heroes[0].adventure.field {
             let quest = heroes[0].progress.quest.as_ref().context("Missing hero")?;
@@ -702,7 +711,7 @@ impl MatchScene {
             && let (Some(v), Some((_, body))) = (field.villager, self.party.get_mut(g.players.len()))
         {
             let at = raised(v.at, field.height(v.at) as f32);
-            body.draw_pose(out, a, &self.stage.lights, |p| view.project(at + p - world(a.pos)));
+            body.draw_pose(out, a, &self.stage.lights, |p| view.over(at + p - world(a.pos)));
         }
         if heroes.is_empty() {
             self.stage.ground(out, &cam);
