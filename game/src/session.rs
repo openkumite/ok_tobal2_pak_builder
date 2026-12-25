@@ -69,7 +69,8 @@ impl Round {
     }
     pub fn step(&mut self, f: &mut Fight, m: &mut Menu, mut input: [Pad; 2]) {
         if f.ended != 0 {
-            f.step([Pad::default(); 2]);
+            // (the last blow throws no one through a wall)
+            advance(f, m, [Pad::default(); 2]);
             return;
         }
         let difficulty = m.progress.difficulty;
@@ -136,24 +137,7 @@ impl Round {
         }
         let hits = f.hits[0];
         let stunned = f.players[1].stun > 0;
-        let before = f.players.each_ref().map(|p| p.pos);
-        f.step(input);
-        if m.mode == Mode::Quest
-            && let Some(field) = &m.adventure.field
-        {
-            // (the walls of the room push fighters too, 0x8009e898)
-            let origin = glam::Vec2::from_array(m.adventure.anchor.map(|v| v as f32));
-            let ground = field.height(m.adventure.anchor);
-            for (actor, old) in f.players.iter_mut().zip(before) {
-                let free = |v: glam::Vec2| {
-                    let at = (origin + v).to_array().map(|x| x.round() as i32);
-                    let (to, _) = field.settle(at, ground)?;
-                    Some(if to == at { v } else { glam::Vec2::from_array(to.map(|v| v as f32)) - origin })
-                };
-                let pos = actor.pos;
-                actor.pos = [pos, glam::Vec2::new(pos.x, old.y), glam::Vec2::new(old.x, pos.y)].into_iter().find_map(free).unwrap_or(old);
-            }
-        }
+        advance(f, m, input);
         if m.training() && f.hits[0] != hits {
             let follow = stunned || self.last_hit.is_some_and(|at| f.ticks - at <= 14);
             self.damage = f.damage[0];
@@ -199,6 +183,24 @@ impl Round {
         m.dirty = true;
     }
 }
+/// One tick of a fight. The walls of a Quest room push fighters too (0x8009e898).
+fn advance(f: &mut Fight, m: &Menu, input: [Pad; 2]) {
+    let before = f.players.each_ref().map(|p| p.pos);
+    f.step(input);
+    let Some(field) = m.adventure.field.as_ref().filter(|_| m.mode == Mode::Quest) else { return };
+    let origin = glam::Vec2::from_array(m.adventure.anchor.map(|v| v as f32));
+    let ground = field.height(m.adventure.anchor);
+    for (actor, old) in f.players.iter_mut().zip(before) {
+        let free = |v: glam::Vec2| {
+            let at = (origin + v).to_array().map(|x| x.round() as i32);
+            let (to, _) = field.settle(at, ground)?;
+            Some(if to == at { v } else { glam::Vec2::from_array(to.map(|v| v as f32)) - origin })
+        };
+        let pos = actor.pos;
+        actor.pos = [pos, glam::Vec2::new(pos.x, old.y), glam::Vec2::new(old.x, pos.y)].into_iter().find_map(free).unwrap_or(old);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +313,27 @@ mod match_tests {
         let slot = m.picks[1].slot;
         assert!(m.progress.seen.contains(&slot));
         assert!(!m.progress.available(slot));
+        // The blow that ends a round throws no one out of the room.
+        let room = |m: &Menu, f: &Fight| {
+            let field = m.adventure.field.as_ref().unwrap();
+            f.players.iter().all(|p| field.valid([0, 1].map(|i| m.adventure.anchor[i] + p.pos[i].round() as i32)))
+        };
+        let mut beaten = m.progress.clone();
+        let mut f = Fight::matchup(&root, m.picks)?;
+        let mut r = Round::default();
+        r.start(&mut f, &m);
+        for _ in 0..3600 {
+            if f.ended == 0 {
+                f.players[0].hp = f.players[0].hp.min(4);
+            }
+            r.step(&mut f, &mut m, Default::default());
+            assert!(room(&m, &f), "ended {}", f.ended);
+            if f.ended > 200 {
+                break;
+            }
+        }
+        assert_eq!((f.winner, f.ended > 200), (Some(1), true));
+        std::mem::swap(&mut m.progress, &mut beaten);
         let mut f = Fight::matchup(&root, m.picks)?;
         let mut r = Round::default();
         r.start(&mut f, &m);

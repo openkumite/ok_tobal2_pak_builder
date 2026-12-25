@@ -1,7 +1,7 @@
 //! Native Quest tile rendering in local motion coordinates.
 use super::super::raster::H;
 use super::*;
-use crate::rules::quest::field as quest_field;
+use crate::rules::quest::{field as quest_field, ground as quest_ground};
 use ok_tobal2_converter::quest::{self, Scene, TILE};
 use std::sync::Arc;
 
@@ -19,6 +19,8 @@ pub(super) struct Room {
     cells: Vec<u8>,
     pieces: Vec<Piece>,
     meshes: Vec<Model>,
+    /// Which mesh is a gate.
+    gate: Option<usize>,
 }
 impl Room {
     pub(super) fn load(root: &Path, field: &quest_field::Field) -> Result<Self> {
@@ -61,9 +63,10 @@ impl Room {
                 }
             }
         }
-        Ok(Self { id, cells: field.cells.clone(), pieces, meshes })
+        let gate = quest_ground::gate(&scene).and_then(|i| lists[1].clone().nth(i));
+        Ok(Self { id, cells: field.cells.clone(), pieces, meshes, gate })
     }
-    pub(super) fn draw(&mut self, out: &mut Frame, cam: &View) {
+    pub(super) fn draw(&mut self, out: &mut Frame, cam: &View, gates: &quest_ground::Gates) {
         out.fill(0, H, [0; 3]);
         out.clear_depth();
         let eye = cam.eye();
@@ -80,19 +83,30 @@ impl Room {
             // (the levels of detail are by the depth in tiles, 0x800d4940)
             let depth = cam.project(world(base)).z / TILE as f32;
             let detail = if depth < 2. { 2 } else { usize::from(depth < 4.) };
-            let tile = &mut self.meshes[piece.meshes[detail]];
-            for (dst, &(_, p)) in tile.projected.iter_mut().zip(&tile.vertices) {
-                let [x, z] = match piece.turn {
-                    0 => [p.x, p.z],
-                    1 => [p.z, -p.x],
-                    2 => [-p.x, -p.z],
-                    _ => [-p.z, p.x],
-                };
-                *dst = cam.project(Vec3::new(x + base.x, p.y, z + base.y));
+            place(&mut self.meshes[piece.meshes[detail]], out, cam, base, piece.turn, Vec3::ZERO);
+        }
+        if let Some(mesh) = self.gate.filter(|_| gates.height < quest_ground::Gates::UP) {
+            for &(tile, turn) in &gates.at {
+                // (0x800906f4)
+                let by = Vec3::new(0., gates.height as f32, -TILE as f32 / 2.);
+                place(&mut self.meshes[mesh], out, cam, coords(tile) * TILE as f32, turn, by);
             }
-            tile.draw(out, None, false);
         }
     }
+}
+/// Draws a mesh of a tile, moved before it is turned.
+fn place(mesh: &mut Model, out: &mut Frame, cam: &View, base: Vec2, turn: u8, by: Vec3) {
+    for (dst, &(_, p)) in mesh.projected.iter_mut().zip(&mesh.vertices) {
+        let p = p + by;
+        let [x, z] = match turn {
+            0 => [p.x, p.z],
+            1 => [p.z, -p.x],
+            2 => [-p.x, -p.z],
+            _ => [-p.z, p.x],
+        };
+        *dst = cam.project(Vec3::new(x + base.x, p.y, z + base.y));
+    }
+    mesh.draw(out, None, false);
 }
 pub(super) struct View {
     pub center: Vec2,
@@ -164,8 +178,8 @@ impl MatchScene {
         let tall = f.players.iter().map(|p| p.target(3).y.max(p.target(0).y)).fold(1800., f32::max);
         let view = View { center: mid + cam.center, right: cam.right, distance: (cam.distance * 6.5).max(tall * 2.55), pitch: 0.54, lift: ground + tall * 0.47 };
         let out = &mut self.frame;
-        if let Some(room) = &mut self.room {
-            room.draw(out, &view);
+        if let (Some(room), Some(field)) = (&mut self.room, &m.adventure.field) {
+            room.draw(out, &view, field.gates());
         }
         out.clear_depth();
         let project = |p| view.project(p + offset);
@@ -221,7 +235,7 @@ impl MatchScene {
                     _ => 640.,
                 },
         };
-        room.draw(out, &view);
+        room.draw(out, &view, field.gates());
         let side = out.margin() as f32;
         let bodies = &mut self.bodies;
         out.clear_depth();
@@ -545,8 +559,8 @@ impl MatchScene {
         let project = |p| if heroes.is_empty() { cam.actor(p) } else { view.project(p + world(offset) + Vec3::Y * ground) };
         if heroes.is_empty() {
             self.stage.sky.draw(out, cam.right.to_angle());
-        } else if let Some(room) = &mut self.room {
-            room.draw(out, &view);
+        } else if let (Some(room), Some(field)) = (&mut self.room, heroes.first().and_then(|m| m.adventure.field.as_ref())) {
+            room.draw(out, &view, field.gates());
         } else {
             out.fill(0, H, [0; 3]);
         }

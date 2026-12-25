@@ -134,7 +134,15 @@ impl Menu {
             Event::Encounter(slot) if field.open(q, i) => Some(slot),
             _ => None,
         });
-        a.anchor = if enemy.is_some() { field.sites.get(usize::from(q.cell)).and_then(|s| field.settle(s.at, 0)).map_or(q.pos, |s| s.0) } else { q.pos };
+        a.anchor = match field.sites.get(usize::from(q.cell)).filter(|_| enemy.is_some()) {
+            Some(site) => field.stage(site.at),
+            None => q.pos,
+        };
+        if enemy.is_some() {
+            field.shut(a.anchor);
+        } else {
+            field.unshut();
+        }
         a.field = Some(field);
         if let Some(item) = q.found.take() {
             a.note(format!("Got {}", q.pack.name(item)));
@@ -156,6 +164,12 @@ impl Menu {
     pub fn prowl(&mut self, heroes: &[[i32; 2]]) {
         if let (Some(field), Some(q)) = (&mut self.adventure.field, &self.progress.quest) {
             field.prowl(q, heroes);
+        }
+    }
+    /// One tick of the floor, in a fight too.
+    pub fn floor_tick(&mut self) {
+        if let Some(field) = &mut self.adventure.field {
+            field.step();
         }
     }
     pub fn field_tick(&mut self, pad: Pad) -> Action {

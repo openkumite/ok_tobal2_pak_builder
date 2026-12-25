@@ -7,10 +7,72 @@ use std::collections::BTreeMap;
 /// How far a body stays from a wall, and how high it can step.
 pub const RADIUS: i32 = 512;
 
+/// The gates that shut a room while an opponent fights in it (0x8008c19c).
+#[derive(Clone, Debug, Default)]
+pub struct Gates {
+    /// The tile and the side of each.
+    pub at: Vec<(Point, u8)>,
+    /// How high they hang.
+    pub height: i32,
+    shut: bool,
+}
+impl Gates {
+    /// No gate is seen from this height on.
+    pub const UP: i32 = 3072;
+    /// They fall from above.
+    pub fn close(at: Vec<(Point, u8)>) -> Self {
+        Self { at, height: Self::UP, shut: true }
+    }
+    pub fn open(&mut self) {
+        self.shut = false;
+    }
+    /// One tick (0x80090614).
+    pub fn step(&mut self) {
+        self.height = if self.shut { (self.height - 102).max(0) } else { self.height + 20 };
+        if self.height > Self::UP {
+            self.at.clear();
+        }
+    }
+    /// A falling gate stops a body at once.
+    fn sill(&self) -> i32 {
+        if self.shut {
+            0
+        } else {
+            self.height
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Ground {
     /// By tile, about its middle.
     tiles: BTreeMap<Point, Vec<Solid>>,
+    /// The solids of a gate, on the side of -z. Empty where the map has none.
+    gate: Vec<Solid>,
+    pub gates: Gates,
+}
+/// The mesh of the gates of a map, in the list of the walls (0x80069c94).
+pub fn gate(scene: &Scene<'_>) -> Option<usize> {
+    scene.header.get(92).copied().filter(|&n| n != 0).map(usize::from)
+}
+/// Half a tile towards -z. The mesh of a gate lies about its own middle.
+fn aside(solid: &Solid) -> Solid {
+    let mut solid = solid.clone();
+    let by = TILE / 2;
+    match &mut solid {
+        Solid::Level(_) => {}
+        // (to keep the distance to a plane, its offset takes the way back)
+        Solid::Face { corners, normal, offset, .. } => {
+            corners.iter_mut().for_each(|c| c[2] -= by);
+            *offset += (by * normal[2]) >> 12;
+        }
+        Solid::Slab { corner, normal, offset, .. } => {
+            corner[2] -= by;
+            *offset += (by * normal[2]) >> 12;
+        }
+        Solid::Side { middle, .. } => middle[2] -= by,
+    }
+    solid
 }
 fn dot(a: [i32; 3], b: [i32; 3]) -> i64 {
     (0..3).map(|i| i64::from(a[i]) * i64::from(b[i])).sum()
@@ -104,11 +166,15 @@ impl Ground {
             }
             tiles.insert([tile.x as i32, tile.y as i32], solids);
         }
-        Ok(Self { tiles })
+        let gate = gate(scene).and_then(|i| lists[1].get(i)).into_iter().flatten().map(aside).collect();
+        Ok(Self { tiles, gate, gates: Gates::default() })
+    }
+    pub fn has_gates(&self) -> bool {
+        !self.gate.is_empty()
     }
     #[cfg(test)]
     pub fn level<const N: usize>(tiles: [Point; N]) -> Self {
-        Self { tiles: tiles.map(|t| (t, vec![Solid::Level(0)])).into() }
+        Self { tiles: tiles.map(|t| (t, vec![Solid::Level(0)])).into(), ..Self::default() }
     }
     /// The tile of a point and the point about its middle.
     fn local([x, z]: Point) -> (Point, Point) {
@@ -128,6 +194,13 @@ impl Ground {
             for solid in self.tiles.get(tile).into_iter().flatten() {
                 if let Some(to) = push(solid, [p[0] - base[0], y + RADIUS, p[1] - base[1]]) {
                     p = [to[0] + base[0], to[2] + base[1]];
+                }
+            }
+            for &(_, turns) in self.gates.at.iter().filter(|g| g.0 == *tile) {
+                for solid in &self.gate {
+                    if let Some(to) = push(&turn(solid, turns), [p[0] - base[0], y + RADIUS - self.gates.sill(), p[1] - base[1]]) {
+                        p = [to[0] + base[0], to[2] + base[1]];
+                    }
                 }
             }
         }
@@ -154,7 +227,7 @@ mod tests {
         Solid::Side { axis, middle, up, half: [1638, 2048] }
     }
     fn ground(solids: Vec<Solid>) -> Ground {
-        Ground { tiles: BTreeMap::from([([0, 0], solids)]) }
+        Ground { tiles: BTreeMap::from([([0, 0], solids)]), ..Ground::default() }
     }
     #[test]
     fn a_wall_pushes_to_its_front_and_lets_slide_along_it() {
@@ -184,6 +257,28 @@ mod tests {
         let g = ground(vec![Solid::Side { axis: 2, middle: [0, -512, 0], up: true, half: [512, 2048] }]);
         assert_eq!(g.free([0, 100], 0), [0, 100]);
         assert_eq!(g.free([0, 100], -1024), [0, 512]);
+    }
+    #[test]
+    fn a_gate_stops_at_once_when_it_falls_and_until_it_is_high_enough() {
+        let mut g = ground(vec![Solid::Level(0)]);
+        g.gate = vec![aside(&wall(2, 0, true))];
+        assert_eq!(g.free([300, -1900], 0), [300, -1900]);
+        g.gates = Gates::close(vec![([0, 0], 0)]);
+        for _ in 0..32 {
+            assert_eq!(g.free([300, -1900], 0), [300, -1536]);
+            g.gates.step();
+        }
+        assert_eq!(g.gates.height, 0);
+        g.gates.open();
+        let ticks = (0..400).take_while(|_| {
+            g.gates.step();
+            g.free([300, -1900], 0) != [300, -1900]
+        });
+        assert_eq!(ticks.count(), 35);
+        for _ in 0..154 {
+            g.gates.step();
+        }
+        assert!(g.gates.at.is_empty());
     }
     #[test]
     fn a_slanted_wall_keeps_its_distance() {
