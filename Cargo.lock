@@ -465,6 +465,7 @@ dependencies = [
 [[package]]
 name = "kumite_fs"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "wasm-bindgen",
  "web-sys",
@@ -473,6 +474,7 @@ dependencies = [
 [[package]]
 name = "kumite_pak"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "anyhow",
  "serde",
@@ -483,6 +485,7 @@ dependencies = [
 [[package]]
 name = "kumite_sdk"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "bytemuck",
  "glam",
@@ -494,6 +497,7 @@ dependencies = [
 [[package]]
 name = "kumite_view"
 version = "0.13.0"
+source = "git+https://github.com/openkumite/openkumite?branch=main#b619ec2514b4565bb96d1cc0499c4e7b52474e24"
 dependencies = [
  "bytemuck",
  "glam",
@@ -638,6 +642,7 @@ dependencies = [
 [[package]]
 name = "ok_pak_common"
 version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_pak_common?branch=main#d353251d5b4e4159ea3942187f6139f91fb60688"
 dependencies = [
  "anyhow",
  "glam",
@@ -651,6 +656,7 @@ dependencies = [
 [[package]]
 name = "ok_tobal2_converter"
 version = "0.1.0"
+source = "git+https://github.com/openkumite/ok_tobal2_converter?branch=main#f45f554458ad9a96b820e3c7dd00fd3b54f74085"
 dependencies = [
  "anyhow",
  "ok_converter_common",
