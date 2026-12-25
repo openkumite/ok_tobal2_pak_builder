@@ -6,7 +6,7 @@ use super::{
 };
 use crate::rules::{
     burst::{Burst, Kind, Width},
-    fight::{Fight, State, HEALTH},
+    fight::{Fight, HEALTH},
 };
 use glam::Vec3;
 use kumite_sdk::Align;
@@ -136,9 +136,8 @@ pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fig
             0 => f.quest.as_ref().map_or(HEALTH, |stats| stats.max_hp.into()),
             _ => f.rival.map_or(HEALTH, |e| e.life.into()),
         };
-        let health = player.hp.clamp(0, max) * 190 / max;
+        let [health, trail] = [player.hp, player.trail].map(|hp| hp.clamp(0, max) * 190 / max);
         // The PS1 repeats a 16-pixel texture window across each strip.
-        let trail = (health + if player.state == State::Hit { i32::from(player.stun) } else { 0 }).min(190);
         for (width, u, clut) in [(trail, 96, 279), (health, 144, 276)] {
             let gap = if i == 1 { 0 } else { 190 - width };
             for dx in (0..width).step_by(16) {

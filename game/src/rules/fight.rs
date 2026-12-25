@@ -513,6 +513,9 @@ pub struct Fighter {
     pub pose: Pose,
     pub bearing: Bearing,
     pub hp: i32,
+    /// The end of the red part of the life bar, which follows the life one point every second tick (0x8002bab0).
+    pub trail: i32,
+    drains: bool,
     pub state: State,
     pub id: u16,
     pub frame: usize,
@@ -576,6 +579,8 @@ impl Fighter {
             pose,
             bearing: Bearing::default(),
             hp: HEALTH,
+            trail: HEALTH,
+            drains: false,
             state: State::Idle,
             id: lib.idle,
             frame: 0,
@@ -1025,6 +1030,12 @@ impl Fighter {
         };
         damage
     }
+    fn drain(&mut self) {
+        if self.drains && self.trail > self.hp {
+            self.trail -= 1;
+        }
+        self.drains = !self.drains;
+    }
     /// What it strikes with now: where from, where to and how thick.
     fn strikes(&self) -> Vec<(Vec3, Vec3, f32)> {
         let mask = self.library.clips[&self.id].strikes;
@@ -1280,6 +1291,7 @@ impl Fight {
     }
     pub fn step(&mut self, mut pads: [Pad; 2]) {
         Burst::go_on(&mut self.bursts);
+        self.players.iter_mut().for_each(Fighter::drain);
         self.bursts.extend(self.players.iter().filter_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
             self.ended = self.ended.saturating_add(1);
@@ -1587,6 +1599,12 @@ mod tests {
             f.step([Pad::default(); 2]);
         }
         assert_eq!((f.winner, f.ticks, f.ended), (Some(1), 3600, 3));
+        // The red part of the bar goes on after the round, down to the life.
+        assert_eq!(f.players[0].trail, HEALTH - 1);
+        for _ in 0..2 * HEALTH {
+            f.step([Pad::default(); 2]);
+        }
+        assert_eq!((f.players[0].trail, f.players[1].trail), (70, HEALTH));
         let mut f = battle()?;
         f.players[1].pos.y = OUT + 1.;
         f.step([Pad::default(); 2]);
