@@ -43,6 +43,8 @@ pub struct Adventure {
     pub lines: Vec<String>,
     pub line: usize,
     dialogue: Vec<u8>,
+    /// How often one has talked at each place.
+    met: std::collections::BTreeMap<&'static str, usize>,
 }
 // Preserve explicit line breaks in the converted messages and wrap long
 // lines before pagination. The English prologue uses five rows per page.
@@ -77,14 +79,20 @@ impl Adventure {
         self.timer = 115;
     }
     fn talk(&mut self, q: &Quest) {
-        let (group, start, n) = match q.place {
-            Place::Inn => (16, 0, 3),
-            Place::Temple => (19, 7, 1),
-            Place::Store => (14, 0, 2),
-            Place::Town => (15, 0, 4),
-            Place::Palace => (53, 0, 0),
-            Place::Dungeon => (38, 1, 2),
+        let met = self.met.entry(q.place.name()).or_default();
+        let (group, said): (usize, Vec<usize>) = match (q.place, *met) {
+            // (0x8009594c, 0x80095c14, 0x80095adc, 0x800959ec)
+            (Place::Lobby, 0) => (16, (0..4).collect()),
+            (Place::Lobby, _) => (16, vec![4]),
+            (Place::Temple, 0) => (19, (0..7).collect()),
+            (Place::Temple, _) => (19, vec![7]),
+            (Place::Store, 0) => (14, (0..5).collect()),
+            (Place::Store, n) => (14, [15..20, 20..22, 3..5][(n - 1) % 3].clone().collect()),
+            (Place::Elder, 0) => (45, (0..14).chain([6]).collect()),
+            (Place::Elder, _) => (45, (7..14).chain([6]).collect()),
+            _ => (53, Vec::new()),
         };
+        *met += 1;
         self.lines.clear();
         self.line = 0;
         if q.place == Place::Palace
@@ -93,7 +101,7 @@ impl Adventure {
         {
             self.lines.extend(pages(s));
         }
-        for i in start..start + n {
+        for i in said {
             if let Some(line) = ok_tobal2_converter::quest::message(&self.dialogue, group, i) {
                 self.lines.extend(pages(&line));
             }
@@ -150,7 +158,8 @@ impl Menu {
         if q.place == Place::Palace {
             a.talk(q);
         }
-        self.picks[1] = Pick::first(enemy.or(preview).unwrap_or(usize::from(q.hero == 0)));
+        let villager = q.place.villager().map(|v| v.slot);
+        self.picks[1] = Pick::first(enemy.or(preview).or(villager).unwrap_or(usize::from(q.hero == 0)));
         if let Some(slot) = enemy {
             self.progress.encounter(slot);
             return self.battle();
@@ -262,9 +271,8 @@ impl Menu {
                 Bag | Sell | Choose(_) | Mix(_) => items::BAG,
                 Buy => items::SHELF,
                 Equip => 5,
-                Shop => 2,
-                Status => 3,
-                Travel => 4,
+                Shop | Status => 3,
+                Travel => 5,
                 _ => return Action::None,
             };
             a.row = shift(a.row, prev, n);
@@ -311,8 +319,8 @@ impl Menu {
                 } else {
                     match q.place {
                         Place::Town => a.panel(Travel),
-                        Place::Inn | Place::Temple | Place::Store => {
-                            q.visit(Place::Town);
+                        Place::Inn => {
+                            q.visit(Place::Lobby);
                             return self.explore();
                         }
                         _ => a.note("MOVE CLOSER"),
@@ -365,9 +373,10 @@ impl Menu {
                 a.note(result);
             }
             Travel => {
-                q.visit([Place::Dungeon, Place::Store, Place::Inn, Place::Temple][row]);
+                q.visit([Place::Dungeon, Place::Store, Place::Lobby, Place::Temple, Place::Elder][row]);
                 return self.explore();
             }
+            Shop if row == 2 => a.talk(q),
             Shop => a.panel(if row == 0 { Buy } else { Sell }),
             Buy => a.note(q.pack.buy(row)),
             Sell => a.note(q.pack.sell(row)),
@@ -411,7 +420,7 @@ mod tests {
             m.input(0, Key::Button(0));
         }
         assert_eq!(m.progress.quest.as_ref().unwrap().place, Place::Inn);
-        for key in [Key::Button(0), Key::Button(1), Key::Down, Key::Button(0)] {
+        for key in [Key::Button(0), Key::Button(0), Key::Button(1), Key::Down, Key::Button(0)] {
             m.input(0, key);
         }
         assert_eq!(m.progress.quest.as_ref().unwrap().place, Place::Store);

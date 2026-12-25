@@ -19,8 +19,8 @@ fn panel(m: &Menu) -> String {
     let desc = match a.panel {
         Panel::Walk => return a.field.as_ref().and_then(|f| f.near(q)).map_or(q.place.name().to_owned(), |(_, e)| e.label().to_owned()),
         Panel::Talk => return a.lines.get(a.line).cloned().unwrap_or_default(),
-        Panel::Travel => [DUNGEONS[q.dungeon], "SHOP", "INN", "TEMPLE"][n].to_owned(),
-        Panel::Shop => ["BUY", "SELL"][n].to_owned(),
+        Panel::Travel => [DUNGEONS[q.dungeon], "SHOP", "INN", "TEMPLE", "ELDER"][n].to_owned(),
+        Panel::Shop => ["BUY", "SELL", "TALK"][n].to_owned(),
         Panel::Status => ["BAG", "REST", "EQUIPMENT"][n].to_owned(),
         Panel::Rest => return "RESTING".into(),
         Panel::Over => return "GAME OVER".into(),

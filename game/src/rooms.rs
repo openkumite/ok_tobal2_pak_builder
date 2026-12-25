@@ -285,6 +285,9 @@ impl MatchScene {
                 hud::flame(out, &self.hud, walker, tick, i, |at, v| view.project(raised(at, height) + v));
                 continue;
             }
+            if field.villager.is_some_and(|v| v.at == s.at) {
+                continue;
+            }
             let anchor = raised(s.at, height);
             let p = view.project(anchor);
             if p.z < 1. || p.x < 12. - side || p.x > 500. + side || p.y < 55. || p.y > 475. {
@@ -300,6 +303,14 @@ impl MatchScene {
             let oriented = if q.place == Place::Palace { Vec3::new(local.z, local.y, -local.x) } else { local };
             view.project(oriented + raised(q.pos, (q.height + q.drop) as f32))
         });
+        if let Some(v) = field.villager.filter(|v| v.slot == f.players[1].pick.slot) {
+            let at = raised(v.at, field.height(v.at) as f32);
+            let villager = &f.players[1];
+            bodies[1].draw_pose(out, villager, &self.stage.lights, |p| {
+                let local = p - world(villager.pos);
+                view.project(at + local)
+            });
+        }
         if q.place == Place::Palace {
             dialogue(out, a.lines.get(a.line).map(String::as_str), tick);
             return;
@@ -335,8 +346,6 @@ impl MatchScene {
                     bar(out, event.label());
                 } else if q.place == Place::Town {
                     bar(out, "HIGH  TRAVEL");
-                } else if q.place == Place::Temple || q.place == Place::Store {
-                    bar(out, "ACTION  TO TOWN");
                 }
             }
             Panel::Talk => dialogue(out, a.lines.get(a.line).map(String::as_str), tick),
@@ -356,8 +365,8 @@ impl MatchScene {
                     Vec3::new((166. - x * 72. / height).clamp(132., 200.), (446. - local.y * 78. / height).clamp(362., 447.), 4096. - z)
                 });
             }
-            Panel::Shop => list(out, &["BUY", "SELL"], a.row, 149),
-            Panel::Travel => list(out, &[DUNGEONS[q.dungeon], "SHOP", "INN", "TEMPLE"], a.row, 152),
+            Panel::Shop => list(out, &["BUY", "SELL", "TALK"], a.row, 149),
+            Panel::Travel => list(out, &[DUNGEONS[q.dungeon], "SHOP", "INN", "TEMPLE", "ELDER"], a.row, 152),
             state => {
                 let len = match state {
                     Panel::Equip => 5,
