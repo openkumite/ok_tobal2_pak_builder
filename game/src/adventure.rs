@@ -362,7 +362,18 @@ impl Menu {
                 Ask(_) => 2,
                 _ => return Action::None,
             };
-            a.row = shift(a.row, prev, n);
+            let (col, wide) = (a.row % items::ACROSS, matches!(key, Key::Left | Key::Right));
+            a.row = match a.panel {
+                // (two rows of the bag, which end at the sides)
+                Bag | Sell | Choose(_) | Mix(_) => match (wide, prev) {
+                    (true, true) => a.row - usize::from(col > 0),
+                    (true, false) => a.row + usize::from(col + 1 < items::ACROSS),
+                    (false, true) => col,
+                    (false, false) => col + n - items::ACROSS,
+                },
+                Equip if !wide => a.row,
+                _ => shift(a.row, prev, n),
+            };
             return Action::None;
         }
         self.dirty = true;
@@ -508,6 +519,15 @@ mod tests {
             m.input(0, key);
         }
         assert_eq!(m.adventure.panel, Panel::Equip);
+        // The bag has two rows of four, and the cursor stops at their ends.
+        m.adventure.panel(Panel::Bag);
+        let mut go = |key| {
+            m.input(0, key);
+            m.adventure.row
+        };
+        assert_eq!([Key::Left, Key::Up, Key::Right, Key::Down, Key::Down].map(&mut go), [0, 0, 1, 5, 5]);
+        assert_eq!([Key::Right, Key::Right, Key::Right, Key::Up].map(&mut go), [6, 7, 7, 3]);
+        m.adventure.panel(Panel::Equip);
         for _ in 0..3 {
             m.input(0, Key::Back);
         }

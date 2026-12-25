@@ -11,6 +11,8 @@ use std::{path::Path, sync::OnceLock};
 pub const STATS: [&str; 8] = ["HEAD", "BODY", "L HAND", "R HAND", "L FOOT", "R FOOT", "GRAB", "GUARD"];
 pub const GRAB: usize = 6;
 pub const DEFENCE: usize = 7;
+/// So many of them are side by side on the screen.
+pub const ACROSS: usize = 4;
 pub const BAG: usize = 8;
 /// How many things lie in the shop.
 pub const SHELF: usize = 6;
@@ -604,7 +606,7 @@ impl Pack {
             item.row().map_or(0, |r| r.kind.into())
         }
     }
-    pub fn tint(&self, item: Item) -> [u8; 3] {
+    fn tint(&self, item: Item) -> [u8; 3] {
         rules().colors.get(self.color(item)).map_or([255; 3], |c| c.1)
     }
     pub fn name(&self, item: Item) -> String {

@@ -40,6 +40,8 @@ impl Lights {
         Ok(Self { directions, colors, ambient: at(156) / 4096. })
     }
 }
+/// How the things in the bag are seen: from above, by 384 of 4096.
+const TILT: f32 = 384. * std::f32::consts::TAU / 4096.;
 pub struct ActorLight<'a> {
     stage: &'a Lights,
     local: [Mat3; 65],
@@ -104,6 +106,16 @@ impl Model {
             *dst = project(p);
         }
         self.draw(out, Some(&ActorLight { stage, local: [stage.directions; 65] }), false);
+    }
+    /// Turning about its middle, seen from a little above, in the middle of a place on the screen (0x800a49b8).
+    pub(super) fn show(&mut self, out: &mut Frame, stage: &Lights, [x, y]: [usize; 2], away: f32, tick: u32) {
+        let turn = Mat3::from_rotation_x(TILT) * Mat3::from_rotation_y((tick * 16 % 4096) as f32 * std::f32::consts::TAU / 4096.);
+        for (dst, &(_, p)) in self.projected.iter_mut().zip(&self.vertices) {
+            let p = turn * p;
+            let z = away - p.z;
+            *dst = Vec3::new(x as f32 + p.x * 512. / z, y as f32 - p.y * 512. / z, z);
+        }
+        self.draw(out, Some(&ActorLight { stage, local: [stage.directions * turn; 65] }), false);
     }
     /// A thing of Quest, about its middle.
     pub(super) fn thing(m: &items::Model, mem: std::sync::Arc<Vram>) -> Self {
