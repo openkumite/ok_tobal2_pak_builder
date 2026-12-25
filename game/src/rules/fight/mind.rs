@@ -22,11 +22,6 @@ const HELD: u32 = 0x10_0000;
 const DOWN: u32 = 0x1000_0000;
 /// So near an edge of the ring it turns back (0x80037330).
 const BRINK: f32 = 1331.;
-/// How long it keeps to a way that the original goes with a dash. (its own: there are no dashes yet)
-const STEPS: u8 = 14;
-/// The scripts that dash: forward, back, up and down.
-const DASHES: [(u8, u8); 4] = [(25, 2), (27, 8), (31, 1), (29, 4)];
-
 /// What the disc says about how one fighter plays.
 pub(super) struct Brain {
     scripts: Vec<Vec<Press>>,
@@ -192,9 +187,7 @@ impl Mind {
         if !self.script.is_empty() {
             return;
         }
-        if let Some(&(_, keys)) = DASHES.iter().find(|d| d.0 == id) {
-            self.script.push_back(Press { keys, plain: false, ticks: STEPS });
-        } else if let Some(s) = v.brain.scripts.get(usize::from(id)) {
+        if let Some(s) = v.brain.scripts.get(usize::from(id)) {
             self.script.extend(s);
         }
     }
@@ -791,6 +784,36 @@ mod tests {
             hits += u32::from(f.hits[1]);
         }
         Ok((won, hits, left))
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn two_taps_dash_and_run_and_a_strike_out_of_it_differs() -> Result<()> {
+        let mut f = Fight::load(&root()?)?;
+        for (i, p) in f.players.iter_mut().enumerate() {
+            p.pos = Vec2::X * if i == 0 { -7000. } else { 7000. };
+        }
+        let forward = Pad { right: true, ..Pad::default() };
+        let mut ids = vec![];
+        for (pad, ticks) in [(forward, 4), (Pad::default(), 4), (forward, 80), (Pad::default(), 40)] {
+            for _ in 0..ticks {
+                f.step([pad, Pad::default()]);
+                if ids.last() != Some(&f.players[0].id) {
+                    ids.push(f.players[0].id);
+                }
+            }
+        }
+        // (it stops after the left or the right foot)
+        assert_eq!(ids[..7], [8, 1026, 83, 174, 175, 176, 175], "{ids:?}");
+        assert!(ids[7..].iter().any(|id| [177, 178].contains(id)) && ids.last() == Some(&1026), "{ids:?}");
+        for (ticks, buttons, strike) in [(30, 2, 1068), (30, 1, 1045), (30, 4, 1088)] {
+            let mut f = Fight::load(&root()?)?;
+            f.players[0].pos = Vec2::X * -7000.;
+            for (pad, ticks) in [(forward, 4), (Pad::default(), 4), (forward, ticks), (Pad { buttons, ..forward }, 1)] {
+                (0..ticks).for_each(|_| f.step([pad, Pad::default()]));
+            }
+            assert_eq!(f.players[0].id, strike);
+        }
+        Ok(())
     }
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]

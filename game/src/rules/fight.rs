@@ -77,8 +77,56 @@ const BELOW: f32 = 5120. * STAGE;
 const STAGE: f32 = 4. / 3.;
 /// Of two strikes in one tick, one that does so much more damage wins (0x8004c644).
 const STRONGER: i32 = 5;
-const WALK: [u16; 4] = [8, 9, 11, 12];
-const STRIDE: [u16; 4] = [14, 13, 15, 16];
+/// How one walks, dashes and runs, by eighths of a circle: forward, then around by way of the up key.
+#[derive(Clone, Copy)]
+struct Steps {
+    /// The first step, and all others.
+    walk: [u16; 8],
+    stride: [u16; 8],
+    /// After two taps, and the run that follows if the second one is held (0x8002f0c0).
+    dash: [u16; 8],
+    start: [u16; 8],
+    run: [u16; 8],
+    /// The other foot of a run forward.
+    foot: u16,
+}
+/// The shared ones. Many creatures have their own.
+const STEPS: Steps = Steps {
+    walk: [8, 43, 12, 41, 9, 45, 11, 47],
+    stride: [14, 44, 16, 42, 13, 46, 15, 48],
+    dash: [83, 89, 86, 91, 84, 92, 85, 90],
+    start: [174, 466, 466, 466, 468, 464, 464, 464],
+    run: [175, 643, 467, 617, 469, 618, 465, 644],
+    foot: 176,
+};
+impl Steps {
+    /// Of a fighter's table. `has` says whether there is such a move.
+    fn read(entry: impl Fn(usize) -> u16, has: impl Fn(u16) -> bool) -> Self {
+        let or = |i: usize, shared: u16| Some(entry(i)).filter(|&id| id != 0 && has(id)).unwrap_or(shared);
+        let all = |at: fn(usize) -> usize, shared: [u16; 8]| std::array::from_fn(|i| or(at(i), shared[i]));
+        Self {
+            walk: all(|i| 8 + 2 * i, STEPS.walk),
+            stride: all(|i| 9 + 2 * i, STEPS.stride),
+            dash: all(|i| 24 + i, STEPS.dash),
+            start: all(|i| [40, 117, 117, 117, 118, 116, 116, 116][i], STEPS.start),
+            run: all(|i| if i == 0 { 41 } else { 118 + i }, STEPS.run),
+            foot: or(42, STEPS.foot),
+        }
+    }
+    fn ids(&self) -> impl Iterator<Item = u16> {
+        [self.walk, self.stride, self.dash, self.start, self.run].into_iter().flatten().chain([self.foot])
+    }
+}
+/// How a run forward stops after either foot.
+const STOP: [u16; 2] = [177, 178];
+/// So long a dash lasts before a run.
+const DASHES: usize = 16;
+/// The first of three strikes out of a run.
+const CHARGE: usize = 254;
+/// The eighth that keys go in.
+fn eighth(way: u8) -> Option<usize> {
+    [1, 5, 4, 6, 2, 10, 8, 9].iter().position(|&w| w == way)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Pose {
@@ -277,6 +325,8 @@ struct Library {
     grab: u16,
     holds: [u16; 4],
     throws: [[u16; 4]; 4],
+    charges: [u16; 3],
+    steps: Steps,
     brain: Option<Brain>,
 }
 impl Library {
@@ -311,6 +361,10 @@ impl Library {
         pending.extend(falls.iter().flatten().chain(&rises).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
         let (grab, holds, throws) = if id >= 677 { Default::default() } else { (entry(pair::GRAB), pair::HOLDS.map(entry), pair::THROWS.map(|row| row.map(entry))) };
         pending.extend([grab].iter().chain(&holds).chain(throws.iter().flatten()).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
+        let steps = Steps::read(entry, |id| bank.ids().contains(&id) || shared.ids().contains(&id) || monsters.as_ref().is_some_and(|m| m.ids().contains(&id)));
+        pending.extend(steps.ids());
+        let charges = if id >= 677 { [0; 3] } else { std::array::from_fn(|i| entry(CHARGE + i)) };
+        pending.extend(charges.iter().filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
         while let Some(key) = pending.pop() {
             if clips.contains_key(&key) {
                 continue;
@@ -334,10 +388,10 @@ impl Library {
             }
             clips.insert(key, clip);
         }
-        for key in [4, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 58, 61, 264, 265] {
+        for key in [4, 6, 7, 58, 61, 264, 265].into_iter().chain(STEPS.ids()).chain(STOP) {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?);
         }
-        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, throws, brain: None })
+        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, throws, charges, steps, brain: None })
     }
 }
 
@@ -449,7 +503,7 @@ impl Fighter {
     pub fn explore(&mut self, face: Vec2, walking: bool, tick: u32) {
         self.pos = Vec2::ZERO;
         self.face = face.try_normalize().unwrap_or(Vec2::NEG_Y);
-        if walking && let Some(stride) = self.library.clips.get(&STRIDE[0]) {
+        if walking && let Some(stride) = self.library.clips.get(&self.library.steps.stride[0]) {
             self.pose = stride.frames[tick as usize % stride.frames.len()];
             self.pose.center();
         } else {
@@ -539,6 +593,50 @@ impl Fighter {
         let v = self.pos + self.face.perp() * p.x - self.face * p.z;
         Vec3::new(v.x, p.y, v.y)
     }
+    /// It runs straight ahead.
+    fn runs_ahead(&self) -> bool {
+        self.state == State::Walk && {
+            let s = &self.library.steps;
+            [s.start[0], s.run[0], s.foot].iter().chain(&STOP).any(|&id| id == self.id)
+        }
+    }
+    /// The step to go on with, if any (0x8003ad14, 0x8002f0c0).
+    fn gait(&self, last: bool) -> Option<u16> {
+        let Steps { walk, stride, dash: dashes, start, run: runs, foot } = self.library.steps;
+        let way = eighth(self.history.held());
+        let now = (self.state == State::Walk).then_some(self.id);
+        let (dash, run) = (dashes.iter().position(|&id| Some(id) == now), start.iter().chain(&runs).chain([&foot]).any(|&id| Some(id) == now));
+        if let Some(way) = way.filter(|&w| dash != Some(w) && self.history.twice()) {
+            return Some(dashes[way]);
+        }
+        if let Some(to) = dash {
+            return match way {
+                // (one who dashed back walks on)
+                Some(w) if w == to && self.frame >= DASHES && to != 4 => Some(start[w]),
+                Some(w) if w != to => Some(walk[w]),
+                _ => now.filter(|_| !last).or(way.map(|w| walk[w])),
+            };
+        }
+        if run {
+            let ahead = now.filter(|&id| [start[0], runs[0], foot].contains(&id));
+            return match way {
+                Some(0) if ahead.is_some() => ahead.map(|id| match (last, id == runs[0]) {
+                    (false, _) => id,
+                    (true, true) => foot,
+                    (true, false) => runs[0],
+                }),
+                Some(w) => now.filter(|&id| !last && (id == runs[w] || id == start[w])).or(Some(runs[w])),
+                // (it stops with the next step)
+                None => ahead.map(|id| if last { STOP[usize::from(id == runs[0])] } else { id }),
+            };
+        }
+        if now.is_some_and(|id| STOP.contains(&id)) && way.is_none() {
+            return now.filter(|_| !last);
+        }
+        let way = way?;
+        let goes_on = now == Some(stride[way]) || (now == Some(walk[way]) && last);
+        Some(if goes_on { stride[way] } else { walk[way] })
+    }
     fn advance(&mut self, p: Pad, other: Vec2) {
         self.heard.clear();
         self.history.record(p, self.side < 0.);
@@ -609,11 +707,6 @@ impl Fighter {
             if dir.length_squared() > 0.5 {
                 self.aim = dir;
             }
-            // The camera follows the line between the players. P1 stays
-            // on the left even after walking around the back of the ring.
-            let side = self.side;
-            let forward = (i32::from(p.right) - i32::from(p.left)) as f32 * side;
-            let lateral = (i32::from(p.down) - i32::from(p.up)) as f32 * side;
             self.low = p.down && p.buttons & 8 != 0;
             let (id, state) = if let Some((button, row)) = attack {
                 let guarded = p.buttons & 8 != 0;
@@ -622,26 +715,16 @@ impl Fighter {
                     self.library.grab
                 } else if guarded {
                     ordinary
+                } else if let Some(&id) = self.library.charges.get(usize::from(button)).filter(|id| self.runs_ahead() && self.library.clips.contains_key(id)) {
+                    id
                 } else {
                     self.history.row().map(|i| self.library.directional.0[i][usize::from(button)]).filter(|id| self.library.clips.contains_key(id)).unwrap_or(ordinary)
                 };
                 (action, State::Strike)
             } else if p.buttons & 8 != 0 {
                 (if self.low { 61 } else { 58 }, State::Guard)
-            } else if forward != 0. || lateral != 0. {
-                let index = if forward > 0. {
-                    0
-                } else if forward < 0. {
-                    1
-                } else if lateral > 0. {
-                    2
-                } else {
-                    3
-                };
-                let walk = WALK[index];
-                let stride = STRIDE[index];
-                let continuing = self.state == State::Walk && (self.id == stride || (self.id == walk && last));
-                (if continuing { stride } else { walk }, State::Walk)
+            } else if let Some(id) = self.gait(last) {
+                (id, State::Walk)
             } else {
                 (self.library.idle, State::Idle)
             };
@@ -1117,7 +1200,7 @@ mod tests {
             let mut points = [Vec3::Y * 1100.; 6];
             points[3] = Vec3::Y * 1500.;
             points[4].z = -770.;
-            for id in [1, 4, 8, 9, 11, 12, 13, 14, 15, 16, 58, 61, 264, 265, 100] {
+            for id in [1, 4, 58, 61, 264, 265, 100].into_iter().chain(STEPS.ids()).chain(STOP) {
                 let phase = if id == 100 { Phase::Active } else { Phase::Unphased };
                 let pose = Pose { points, angles: [Vec3::ZERO; 14], lean: 0., phase };
                 clips.insert(
@@ -1141,7 +1224,20 @@ mod tests {
                 );
             }
             let mut f = Fighter::new(
-                Library { clips, idle: 1, directional: Directional::default(), attacks: [[100; 5]; 2], falls: [[4; 3]; 3], rises: [0; 2], grab: 0, holds: [0; 4], throws: [[0; 4]; 4], brain: None },
+                Library {
+                    clips,
+                    idle: 1,
+                    directional: Directional::default(),
+                    attacks: [[100; 5]; 2],
+                    falls: [[4; 3]; 3],
+                    rises: [0; 2],
+                    grab: 0,
+                    holds: [0; 4],
+                    throws: [[0; 4]; 4],
+                    charges: [0; 3],
+                    steps: STEPS,
+                    brain: None,
+                },
                 Shape::plain(),
                 side,
                 DEFAULT_MATCH[side],
@@ -1421,8 +1517,8 @@ mod roster_tests {
                 assert!(f.ended != 0, "{} side {side}", entry.name);
                 hits[side] = f.hits[side] > 0;
             }
-            // (the strikes of a few creatures carry them away from one who never moves)
-            let enough = if slot < roster::QUEST_START { hits == [true; 2] } else { hits != [false; 2] };
+            // (a few creatures strike with a tail, whose joints are not known yet)
+            let enough = if slot < QUEST_START { hits == [true; 2] } else { hits != [false; 2] };
             assert!(enough, "{} {hits:?}", entry.name);
         }
         Ok(())
