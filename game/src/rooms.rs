@@ -1,7 +1,7 @@
 //! Native Quest tile rendering in local motion coordinates.
 use super::super::raster::H;
 use super::*;
-use crate::rules::fight::missile::Missiles;
+use crate::rules::fight::missile::{self, Missiles};
 use crate::rules::quest::{field as quest_field, ground as quest_ground};
 use ok_tobal2_converter::{
     items,
@@ -75,8 +75,19 @@ impl Room {
         let things = things.iter().map(|m| Model::thing(m, mem.clone())).collect();
         Ok(Self { id, cells: field.cells.clone(), pieces, meshes, gate, things })
     }
+    /// Draws what lies on the floor.
+    fn litter(&mut self, out: &mut Frame, q: &Quest, field: &quest_field::Field, stage: &Lights, view: &View) {
+        for &(item, at) in &q.litter {
+            let at = raised(at, field.height(at) as f32 + missile::REST);
+            if view.project(at).z > 0.
+                && let Some(mesh) = self.things.get_mut(q.pack.kind(item))
+            {
+                mesh.lay(out, stage, |p| view.project(at + p));
+            }
+        }
+    }
     /// Draws what flies and lies in a fight, and what the fighters are about to throw.
-    fn missiles<'a>(&mut self, out: &mut Frame, hud: &Vram, all: &Missiles, players: impl Iterator<Item = &'a Fighter>, light: &ActorLight, project: impl Fn(Vec3) -> Vec3) {
+    fn missiles<'a>(&mut self, out: &mut Frame, hud: &Vram, all: &Missiles, players: impl Iterator<Item = &'a Fighter>, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
         let held = players.filter_map(Fighter::carried).map(|(at, t)| (at, Some(t)));
         for (at, thing) in all.all().map(|p| (p.pos, p.thing)).chain(held) {
             let Some(mesh) = thing.and_then(|t| self.things.get_mut(usize::from(t.kind))) else {
@@ -84,10 +95,7 @@ impl Room {
                 out.spark(hud, raster::SPARK, [pt.x as i32 - 20, pt.y as i32 - 20], 40, [95, 160, 255], pt.z);
                 continue;
             };
-            for (dst, &(_, p)) in mesh.projected.iter_mut().zip(&mesh.vertices) {
-                *dst = project(at + p);
-            }
-            mesh.draw(out, Some(light), false);
+            mesh.lay(out, stage, |p| project(at + p));
         }
     }
     pub(super) fn draw(&mut self, out: &mut Frame, cam: &View, gates: &quest_ground::Gates) {
@@ -212,7 +220,10 @@ impl MatchScene {
             body.draw_pose(out, p, &self.stage.lights, project);
         }
         if let Some(room) = &mut self.room {
-            room.missiles(out, &self.hud, &f.missiles, f.players.iter(), &ActorLight::still(&self.stage.lights), project);
+            if let (Some(q), Some(field)) = (&m.progress.quest, &m.adventure.field) {
+                room.litter(out, q, field, &self.stage.lights, &view);
+            }
+            room.missiles(out, &self.hud, &f.missiles, f.players.iter(), &self.stage.lights, project);
         }
         hud::bursts(out, &self.hud, &f.bursts, 1., project);
         hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
@@ -281,6 +292,7 @@ impl MatchScene {
             }
             marker(out, p, s.event, tick);
         }
+        room.litter(out, q, field, &self.stage.lights, &view);
         let player = &f.players[0];
         bodies[0].hidden = q.pack.status.hidden > 0;
         bodies[0].draw_pose(out, player, &self.stage.lights, |p| {
@@ -317,6 +329,8 @@ impl MatchScene {
             Panel::Walk => {
                 if a.timer > 0 {
                     bar(out, &a.note);
+                } else if let Some((_, item)) = q.at_feet() {
+                    bar(out, &format!("TAKE {}", bag.name(item)));
                 } else if let Some((_, event)) = field.near(q) {
                     bar(out, event.label());
                 } else if q.place == Place::Town {
@@ -662,7 +676,7 @@ impl MatchScene {
             }
         }
         match &mut self.room {
-            Some(room) if !heroes.is_empty() => room.missiles(out, &self.hud, &g.missiles, g.players.iter(), &ActorLight::still(&self.stage.lights), project),
+            Some(room) if !heroes.is_empty() => room.missiles(out, &self.hud, &g.missiles, g.players.iter(), &self.stage.lights, project),
             _ => {
                 for p in g.missiles.all() {
                     let pt = project(p.pos);

@@ -44,11 +44,7 @@ pub struct ActorLight<'a> {
     stage: &'a Lights,
     local: [Mat3; 65],
 }
-impl<'a> ActorLight<'a> {
-    /// Of something that does not turn.
-    fn still(stage: &'a Lights) -> Self {
-        Self { stage, local: [stage.directions; 65] }
-    }
+impl ActorLight<'_> {
     fn shade(&self, joint: usize, normal: Vec3) -> Vec3 {
         let intensity = (self.local[joint] * (normal / 4096.)).max(Vec3::ZERO);
         self.stage.ambient + self.stage.colors * intensity
@@ -101,6 +97,13 @@ impl Model {
             })
             .collect();
         Self { vertices, faces, mem: mem.into(), projected }
+    }
+    /// Draws a thing that does not turn.
+    fn lay(&mut self, out: &mut Frame, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
+        for (dst, &(_, p)) in self.projected.iter_mut().zip(&self.vertices) {
+            *dst = project(p);
+        }
+        self.draw(out, Some(&ActorLight { stage, local: [stage.directions; 65] }), false);
     }
     /// A thing of Quest, about its middle.
     pub(super) fn thing(m: &items::Model, mem: std::sync::Arc<Vram>) -> Self {

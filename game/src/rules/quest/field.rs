@@ -1,5 +1,6 @@
 //! Runtime Quest positions are saved in PS1 motion units. Rebuild the
 //! terrain from the pack when entering a room or loading a save.
+use super::items::Item;
 use super::{
     ground::{self, Gates, Ground},
     items,
@@ -21,6 +22,8 @@ use std::{
 pub type Point = [i32; 2];
 /// How high above a floor one who falls to it begins (0x8009f3a4).
 const DROP: i32 = 4096;
+/// How far the hero reaches for something on the floor.
+const REACH: i64 = 1025;
 /// The map of each dungeon, the tile where its door leads to and, in hundredths of a tile, where the door out is
 /// (0x800d6628).
 const MAPS: [(usize, Point, Point); 8] = [
@@ -561,6 +564,7 @@ impl Quest {
             self.pack.restock();
         }
         self.pos = [0; 2];
+        self.litter.clear();
         self.height = 0;
         self.face = [0, -1];
         self.moving = false;
@@ -592,6 +596,20 @@ impl Quest {
     pub fn missile(&self) -> Option<Missile> {
         self.pack.ready().map(|r| r.2).or_else(|| (self.stones() > 0).then(super::items::Pack::stone))
     }
+    /// Something on the floor that the hero can reach (0x80093590).
+    pub fn at_feet(&self) -> Option<(usize, Item)> {
+        let near = self.litter.iter().enumerate().map(|(i, &(item, at))| (distance(self.pos, at), i, item));
+        near.filter(|n| n.0 < REACH * REACH).min_by_key(|n| n.0).map(|(_, i, item)| (i, item))
+    }
+    /// Pick it up, and what to say about it (0x80093c24).
+    pub fn pick_up(&mut self) -> Option<String> {
+        let (i, item) = self.at_feet()?;
+        if !self.pack.insert(item) {
+            return Some("BAG IS FULL".into());
+        }
+        self.litter.remove(i);
+        Some(format!("Got {}", self.pack.name(item)))
+    }
     pub fn throw(&mut self) {
         if self.pack.ready().is_some() {
             self.pack.hurl();
@@ -610,6 +628,28 @@ mod tests {
     /// Three tiles without walls.
     fn flat() -> Ground {
         Ground::level([[2, 2], [2, 3], [3, 2]])
+    }
+    #[test]
+    fn what_an_opponent_leaves_is_picked_up_from_the_floor() {
+        let mut q = Quest::new(0, 5);
+        q.visit(Place::Dungeon);
+        q.pos = [5000, 5000];
+        let stone = Item::with(Item::STONE, 2);
+        q.litter = vec![(stone, [5000, 6100]), (Item::new(1), [5600, 5000]), (stone, [5300, 5000])];
+        assert_eq!(q.at_feet(), Some((2, stone)));
+        assert!(q.pick_up().is_some());
+        assert_eq!((q.stones(), q.litter.len()), (2, 2));
+        // A full bag takes nothing but what it has already, and the thing stays.
+        while q.pack.insert(Item::new(2)) {}
+        assert_eq!(q.pick_up().as_deref(), Some("BAG IS FULL"));
+        assert_eq!(q.litter.len(), 2);
+        // The rest is out of reach, and gone on another floor.
+        q.pos = [5000, 1000];
+        assert_eq!(q.pick_up(), None);
+        let kept: Quest = serde_json::from_str(&serde_json::to_string(&q).unwrap()).unwrap();
+        assert_eq!(kept.litter, q.litter);
+        q.descend([5000, 1000]);
+        assert!(q.litter.is_empty());
     }
     #[test]
     fn held_input_stops_at_an_edge_and_slides_along_it() {

@@ -279,6 +279,8 @@ impl Menu {
                     a.panel(Status);
                 } else if key == Key::Button(1) && q.place == Place::Town {
                     a.panel(Travel);
+                } else if let Some(note) = q.pick_up() {
+                    a.note(note);
                 } else if let Some((index, event)) = a.field.as_ref().and_then(|f| f.near(q)) {
                     match event {
                         Event::Travel(to) => {

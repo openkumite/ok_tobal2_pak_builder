@@ -157,11 +157,27 @@ impl Round {
                 let enemy = m.picks[1].slot;
                 if f.winner == Some(0) {
                     let hp = f.players[0].hp;
+                    let anchor = m.adventure.anchor;
+                    let place = |x: f32, z: f32| {
+                        let field = m.adventure.field.as_ref()?;
+                        let at = [anchor[0] + x.round() as i32, anchor[1] + z.round() as i32];
+                        field.settle(at, field.height(anchor)).map(|to| to.0)
+                    };
+                    let [winner, loser] = f.players.each_ref().map(|p| place(p.pos.x, p.pos.y));
+                    let at = Some(loser.unwrap_or(anchor));
+                    // The hero goes on from where the fight ended, and what missed lies there.
+                    if let Some(q) = p.quest.as_mut().filter(|q| !q.boss()) {
+                        q.pos = winner.unwrap_or(q.pos);
+                        for p in f.missiles.all() {
+                            let at = place(p.pos.x, p.pos.z).unwrap_or(anchor);
+                            q.litter.extend(p.thing.map(|t| (t.item(), at)));
+                        }
+                    }
                     if let Some(before) = f.capture_hp {
-                        self.captured = p.capture(enemy, before, hp);
+                        self.captured = p.capture(enemy, before, hp, at);
                     }
                     if !self.captured {
-                        p.victory(enemy, hp);
+                        p.victory(enemy, hp, at);
                     }
                 } else if let Some(q) = p.quest.as_mut() {
                     q.fail();

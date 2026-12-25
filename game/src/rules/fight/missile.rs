@@ -1,5 +1,6 @@
 //! What flies: the spells of some fighters, and what a hero of Quest throws (0x8002e230, 0x80093ce0, 0x8008f89c).
 use super::*;
+use crate::rules::quest::items::Item;
 
 /// The clip in which both hands throw something.
 pub(super) const THROW: u16 = 404;
@@ -10,12 +11,14 @@ const FALL: f32 = 677. / 64.;
 /// How much of its weight holds a thing back on the ground.
 const RUB: f32 = 0.75;
 /// A thing lies this high.
-const REST: f32 = 100.;
+pub const REST: f32 = 100.;
 const LIFE: u8 = 92;
 
 /// Something a hero can throw. A stone does no damage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thing {
+    /// The number of the item.
+    pub id: u8,
     /// Its model.
     pub kind: u8,
     pub damage: i32,
@@ -23,6 +26,10 @@ pub struct Thing {
     pub blast: bool,
 }
 impl Thing {
+    /// As it lies on the floor.
+    pub fn item(&self) -> Item {
+        Item::with(self.id, i8::from(self.stone()))
+    }
     fn stone(&self) -> bool {
         self.damage == 0
     }
@@ -204,7 +211,7 @@ impl Motion {
 mod tests {
     use super::*;
     fn thrown(damage: i32) -> Projectile {
-        let thing = Thing { kind: 42, damage, blast: false };
+        let thing = Thing { id: 59, kind: 42, damage, blast: false };
         Projectile { pos: Vec3::Y * 1400., velocity: Vec3::new(0., UP, AHEAD), damage, life: LIFE, thing: Some(thing) }
     }
     #[test]
@@ -235,7 +242,7 @@ mod tests {
     #[ignore = "requires OK_TOBAL2_EXPORT"]
     fn the_hands_let_go_in_the_middle_of_the_clip() -> Result<()> {
         let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
-        let bone = Thing { kind: 42, damage: 30, blast: false };
+        let bone = Thing { id: 59, kind: 42, damage: 30, blast: false };
         let mut f = Fight::load(&root)?;
         f.players[1].hp = HEALTH;
         assert!(f.hurl(bone));

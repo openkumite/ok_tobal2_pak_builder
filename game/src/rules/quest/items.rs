@@ -48,6 +48,7 @@ impl Item {
     const HAND: u8 = 33;
     const FOOT: u8 = 34;
     const THROW: u8 = 35;
+    const FOOD: u8 = 36;
     const ATTACK: u8 = 37;
     const DEFENCE: u8 = 38;
     /// An empty gem takes the life of the hero, and the full one gives it back.
@@ -419,6 +420,14 @@ impl Pack {
         self.colors.get(usize::from(item.id()).wrapping_sub(1)).map_or(COLORS - 1, |&c| usize::from(c))
     }
     /// The color of a potion.
+    /// Its model. That of a potion has the color that it has in this quest.
+    pub fn kind(&self, item: Item) -> usize {
+        if item.potion() {
+            self.color(item)
+        } else {
+            item.row().map_or(0, |r| r.kind.into())
+        }
+    }
     pub fn tint(&self, item: Item) -> [u8; 3] {
         rules().colors.get(self.color(item)).map_or([255; 3], |c| c.1)
     }
@@ -471,11 +480,11 @@ impl Pack {
     pub fn ready(&self) -> Option<(&'static str, usize, Thing)> {
         let row = Item::new(self.hand).row()?;
         let n = self.bag.iter().filter(|i| i.id() == self.hand).count();
-        let thing = Thing { kind: row.kind, damage: row.damage.into(), blast: row.action == Use::Dynamite };
+        let thing = Thing { id: self.hand, kind: row.kind, damage: row.damage.into(), blast: row.action == Use::Dynamite };
         (n > 0).then_some((&row.name, n, thing))
     }
     pub fn stone() -> Thing {
-        Thing { kind: Item::new(Item::STONE).row().map_or(0, |r| r.kind), damage: 0, blast: false }
+        Thing { id: Item::STONE, kind: Item::new(Item::STONE).row().map_or(0, |r| r.kind), damage: 0, blast: false }
     }
     pub fn hurl(&mut self) {
         if let Some(i) = self.bag.iter().position(|i| i.id() == self.hand) {
@@ -549,8 +558,11 @@ impl Pack {
                 }
             }
             252 => Item::with(Item::STONE, 1 + self.random(4) as i8),
+            // (0x80093798 never puts it down)
+            &Item::FOOD => return None,
             _ => Item::new(*id),
         })
+        .filter(|item| item.id() != Item::FOOD)
     }
     /// Fill the shop (0x80094a68).
     pub fn restock(&mut self) {
@@ -969,6 +981,7 @@ mod tests {
         // (191, 25, 25) + (25, 51, 204) = (216, 76, 229) is nearest to pink.
         p.mix(0, 2);
         assert_eq!((p.bag.len(), rules().colors[p.color(p.bag[0])].0.as_str()), (2, "Pink"));
+        assert_eq!((p.kind(p.bag[0]), p.kind(Item::new(Item::BONE))), (p.color(p.bag[0]), 42));
         p.bag = vec![Item::with(Item::HAND, 2), Item::with(Item::FOOT, -3), Item::with(Item::STONE, 2), Item::new(Item::LIFE)];
         assert_eq!(p.mix(0, 2), "These do not mix");
         assert_eq!(p.mix(0, 3), "These do not mix");
@@ -978,7 +991,7 @@ mod tests {
         p.bag = vec![Item::new(Item::BONE), Item::with(Item::STONE, 1)];
         assert_eq!(p.ready(), None);
         p.use_item(0, &mut hp, None);
-        assert_eq!(p.ready(), Some(("Sm Bone", 1, Thing { kind: 42, damage: 30, blast: false })));
+        assert_eq!(p.ready(), Some(("Sm Bone", 1, Thing { id: Item::BONE, kind: 42, damage: 30, blast: false })));
         p.hurl();
         assert_eq!((p.ready(), p.stones()), (None, 1));
         Ok(())

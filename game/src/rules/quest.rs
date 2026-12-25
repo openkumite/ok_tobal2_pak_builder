@@ -196,7 +196,7 @@ impl Progress {
         rival.map_or(HEALTH, |e| e.life.into()) / 4
     }
     /// A stone caught an opponent that had this life left.
-    pub fn capture(&mut self, slot: usize, hp: i32, remaining: i32) -> bool {
+    pub fn capture(&mut self, slot: usize, hp: i32, remaining: i32, at: Option<Point>) -> bool {
         let Some(q) = &self.quest else { return false };
         if remaining <= 0 || !(1..=Self::weak(q.rival())).contains(&hp) {
             return false;
@@ -207,12 +207,13 @@ impl Progress {
 
         self.seen.insert(slot);
         self.controlled.insert(slot);
-        self.victory(slot, remaining);
+        self.victory(slot, remaining, at);
         true
     }
     /// Advance a cleared encounter once. Boss rewards require the last
     /// opponent of the encounter, including both phases in the Castle.
-    pub fn victory(&mut self, slot: usize, remaining: i32) {
+    /// What the opponent leaves lies at `at`, or is the hero's at once.
+    pub fn victory(&mut self, slot: usize, remaining: i32, at: Option<Point>) {
         let Some(q) = &mut self.quest else { return };
         if remaining <= 0 || q.enemy() != Some(slot) {
             return;
@@ -221,7 +222,12 @@ impl Progress {
         q.pending = None;
         if q.levels() {
             q.experience = q.experience.saturating_add(1);
-            q.found = q.pack.loot(slot, q.dungeon).filter(|&item| q.pack.insert(item));
+            q.found = q.pack.loot(slot, q.dungeon);
+            // (a floor with a boss is over with it, and nothing can lie there)
+            if let Some(at) = at.filter(|_| !q.boss()) {
+                q.litter.extend(q.found.take().map(|item| (item, at)));
+            }
+            q.found = q.found.filter(|&item| q.pack.insert(item));
         }
         if !q.boss() {
             q.defeated |= 1 << q.cell;
@@ -302,9 +308,12 @@ pub struct Quest {
     /// How high above the floor, while falling to it.
     #[serde(skip)]
     pub drop: i32,
-    /// What the last opponent left.
+    /// What the last opponent left, if the hero has it already.
     #[serde(skip)]
     pub found: Option<Item>,
+    /// What lies on the floor, and where.
+    #[serde(default)]
+    pub litter: Vec<(Item, Point)>,
     /// What the priest remembers.
     #[serde(default)]
     saved: Option<Box<Quest>>,
@@ -339,6 +348,7 @@ impl Quest {
             fell: false,
             drop: 0,
             found: None,
+            litter: Vec::new(),
             saved: None,
             told: false,
         };
@@ -396,6 +406,7 @@ impl Quest {
         self.moving = false;
         self.cell = 0;
         self.defeated = 0;
+        self.litter.clear();
         self.entry = 0;
         self.fell = false;
         self.drop = 0;
@@ -447,11 +458,11 @@ mod tests {
         p.encounter(enemy);
         assert!(!p.available(enemy));
         for hp in [0, 65, 100] {
-            assert!(!p.capture(enemy, hp, 50));
+            assert!(!p.capture(enemy, hp, 50, None));
         }
-        assert!(!p.capture(enemy + 1, 1, 50));
-        assert!(p.capture(enemy, 12, 50));
-        assert!(!p.capture(enemy, 12, 50));
+        assert!(!p.capture(enemy + 1, 1, 50, None));
+        assert!(p.capture(enemy, 12, 50, None));
+        assert!(!p.capture(enemy, 12, 50, None));
         assert!(p.available(enemy));
         Ok(())
     }
@@ -464,7 +475,7 @@ mod tests {
                 break;
             }
             if let Some(enemy) = q.enemy() {
-                p.victory(enemy, 100);
+                p.victory(enemy, 100, None);
             } else if q.place != Place::Dungeon {
                 q.visit(Place::Dungeon);
             } else if q.boss() || q.beaten() == 0 {
