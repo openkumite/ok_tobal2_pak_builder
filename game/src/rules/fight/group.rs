@@ -28,7 +28,6 @@ pub struct Group {
     pub bursts: Vec<Burst>,
     pub capture: Option<(usize, i32)>,
     pub hits: [u16; 5],
-    throwing: [bool; 4],
     /// Who hold each other.
     pairs: Vec<([usize; 2], pair::Grip)>,
     reactions: Option<Reactions>,
@@ -84,21 +83,7 @@ impl Group {
             a.pos = Vec2::new(-a.side * offset, z);
             a.indoors = rule == Rule::Quest;
         }
-        Self {
-            rule,
-            players,
-            missiles: Missiles::new(n),
-            ticks: 0,
-            ended: 0,
-            winning_team: None,
-            bursts: vec![],
-            capture: None,
-            hits: [0; 5],
-            throwing: [false; 4],
-            pairs: vec![],
-            reactions: None,
-            rival: None,
-        }
+        Self { rule, players, missiles: Missiles::new(n), ticks: 0, ended: 0, winning_team: None, bursts: vec![], capture: None, hits: [0; 5], pairs: vec![], reactions: None, rival: None }
     }
     fn team(&self, i: usize) -> usize {
         self.rule.team(i, self.players.len())
@@ -165,20 +150,7 @@ impl Group {
                 } else {
                     q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
                 }
-                // (in a hold the same buttons strike)
-                let held = pad.buttons & 12 == 12 && a.state != State::Paired;
-                if held {
-                    pad.buttons = 0;
-                    if !self.throwing[i]
-                        && let Some(thing) = q.missile()
-                        && self.missiles.free(i)
-                        && a.hurl(thing)
-                    {
-                        q.throw();
-                        self.throwing[i] = true;
-                    }
-                }
-                self.throwing[i] &= held;
+                a.handle(&q.pack, &mut pad, self.missiles.free(i));
             }
             self.players[i].grabs = self.players[i].wrestles(&self.players[j]);
             self.players[i].advance(pad, pos[j]);
@@ -207,8 +179,14 @@ impl Group {
         for (i, &target) in targets.iter().enumerate().take(n) {
             let Some(j) = target else { continue };
             self.missiles.release(i, &mut self.players[i]);
-            if let Some(q) = heroes.get(i) {
+            if let Some(q) = heroes.get_mut(i) {
                 self.missiles.blend(i, &q.pack);
+                let actor = &mut self.players[i];
+                let mut hp = actor.hp.max(0) as u16;
+                if actor.finish(&mut q.pack, &mut hp) == Some(Deed::Light) {
+                    self.bursts.push(Burst::new(burst::Kind::Blast, actor.target(0), self.ticks));
+                }
+                actor.hp = hp.into();
             }
             let a = &self.players[i];
             let b = &self.players[j];

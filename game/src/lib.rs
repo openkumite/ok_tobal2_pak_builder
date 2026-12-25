@@ -12,6 +12,7 @@ pub mod rules;
 mod session;
 mod sound;
 mod view;
+use crate::rules::fight::missile::Deed;
 use crate::rules::{
     fight::{self, catalog, Fight},
     quest::eye,
@@ -52,6 +53,8 @@ struct Play {
     /// Ticks the picture before has been going dark.
     fade: Option<u8>,
     /// The size and the shapes of the last picture, as long as no tick changed anything: a screen may be faster.
+    /// The first player has the guard up.
+    guards: bool,
     last: Option<([f32; 2], Vec<kumite_sdk::Draw>)>,
 }
 impl Play {
@@ -79,6 +82,7 @@ impl Play {
             sound: Sound::load(root)?,
             loaded: false,
             fade: None,
+            guards: false,
             last: None,
         })
     }
@@ -195,6 +199,19 @@ impl Play {
         if side >= 2 || (self.menu.walking() && direction) {
             return Ok(false);
         }
+        if side == 0
+            && self.menu.walking()
+            && let Some(q) = &self.menu.progress.quest
+        {
+            // (with something in the hand the guard is one, and the buttons are for that then)
+            let holds = q.pack.held.is_some() && matches!(key, Key::Button(_)) && (self.guards || key == Key::Button(3));
+            if holds || (matches!(key, Key::Button(0 | 1)) && q.at_feet().is_some()) {
+                if !holds && self.menu.strolls() {
+                    self.fight.players[0].begins(Deed::Take);
+                }
+                return Ok(false);
+            }
+        }
         if side == 0 && self.menu.screen == Screen::Title && self.menu.title == 5 && matches!(key, Key::Start | Key::Button(0..=2)) {
             self.party = Some(Box::new(party::Party::new(&self.server)));
             self.menu.idle = 0;
@@ -273,6 +290,7 @@ impl Play {
             input.text.chars().for_each(|c| party.text(c));
         }
         let mut pads = input.pads.map(pad);
+        self.guards = pads[0].buttons & 8 != 0;
         for &(side, key) in &input.keys {
             if self.press(usize::from(side), key)? {
                 kumite_sdk::release_keys();
@@ -330,12 +348,14 @@ impl Play {
                 self.menu.prowl(&[at]);
             }
             let hero = &mut self.fight.players[0];
+            let mut pad = if self.menu.strolls() { pads[0] } else { Pad::default() };
             if let Some(q) = &self.menu.progress.quest {
+                hero.handle(&q.pack, &mut pad, q.roomy());
                 hero.grow(q.pack.status.bulk());
                 hero.face = glam::Vec2::from_array(q.face.map(|v| v as f32)).normalize_or(glam::Vec2::NEG_Y);
             }
-            let pad = if self.menu.strolls() { pads[0] } else { Pad::default() };
             let by = hero.stroll(pad, self.menu.adventure.eye.yaw);
+            self.menu.handle(hero, &mut self.fight.missiles);
             let whole = |v: glam::Vec2| v.round().to_array().map(|v| v as i32);
             let action = self.menu.field_stride(whole(by), whole(hero.face * eye::ROUND as f32));
             self.sound.heard(Path::new(ROOT), self.menu.arena, &hero.heard);

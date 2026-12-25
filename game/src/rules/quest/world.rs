@@ -318,14 +318,15 @@ impl Quest {
         }
         self.pack.said.hear(board::DONE);
     }
-    /// Put something of the bag on the floor. False in a dungeon, where it is thrown at opponents.
+    /// Whether the floor has room for one more thing.
+    pub fn roomy(&self) -> bool {
+        self.litter.len() < LITTER
+    }
+    /// Put something of the bag on the floor.
     pub fn put_down(&mut self, i: usize) -> bool {
-        if matches!(self.place, Place::Dungeon | Place::Palace) {
-            return false;
-        }
-        if i >= self.pack.bag.len() || self.litter.len() >= LITTER {
+        if i >= self.pack.bag.len() || !self.roomy() {
             self.pack.said.hear(board::REFUSED);
-            return true;
+            return false;
         }
         let item = self.pack.bag.remove(i);
         self.litter.push((item, self.pos));

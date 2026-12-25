@@ -4,6 +4,7 @@ use super::menu::{
     adventure::{Adventure, Panel},
     Menu, Mode, Screen,
 };
+use crate::rules::fight::missile::Deed;
 use crate::rules::{
     fight::{
         group::{Group, Rule},
@@ -385,7 +386,21 @@ impl Party {
                 return Ok(());
             }
             if let Some(k) = key(buttons[i]) {
-                if m.walking() && matches!(k, Key::Button(3)) {
+                let q = m.progress.quest.as_mut().context("Missing hero")?;
+                if m.adventure.panel == Panel::Walk && q.pack.held.is_some() && matches!(k, Key::Button(_)) && pads[i].buttons & 8 != 0 {
+                    // (there are no clips for it here, and nothing to throw at)
+                    match q.pack.deed(pads[i].buttons) {
+                        Some(Deed::Throw) | None => {}
+                        Some(deed) => {
+                            let left = q.pack.held.filter(|_| deed == Deed::Drop).map(|item| (item, q.pos));
+                            if left.is_none() || q.roomy() {
+                                q.pack.did(deed, &mut q.hp);
+                                q.litter.extend(left);
+                                m.dirty = true;
+                            }
+                        }
+                    }
+                } else if m.walking() && matches!(k, Key::Button(3)) {
                     if i == 0 {
                         self.persist()?;
                         self.close();

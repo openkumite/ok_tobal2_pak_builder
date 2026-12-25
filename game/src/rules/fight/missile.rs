@@ -2,8 +2,33 @@
 use super::*;
 use crate::rules::quest::items::{Item, Pack};
 
-/// The clip in which both hands throw something.
-pub(super) const THROW: u16 = 404;
+/// What the hands do with a thing, each in a clip of its own (0x8002e230).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deed {
+    Take,
+    Throw,
+    Drink,
+    Drop,
+    Eat,
+    /// Dynamite goes off in the hand at once.
+    Light,
+}
+impl Deed {
+    pub(super) const ALL: [Self; 5] = [Self::Take, Self::Throw, Self::Drink, Self::Drop, Self::Eat];
+    pub(super) fn clip(self) -> u16 {
+        match self {
+            Self::Take => 402,
+            Self::Throw => 404,
+            Self::Drink => 405,
+            Self::Drop => 406,
+            Self::Eat => 407,
+            Self::Light => 0,
+        }
+    }
+    fn lets_go(self) -> bool {
+        matches!(self, Self::Throw | Self::Drop)
+    }
+}
 /// How fast a thrown thing is ahead and up, and what it loses in a tick. The original counts in 64ths.
 const AHEAD: f32 = 9830. / 64.;
 const UP: f32 = 3276. / 64.;
@@ -263,8 +288,36 @@ impl Projectile {
             self.velocity = along.clamp_length_max((along.length() - RUB * FALL).max(0.));
         }
     }
+    /// Back from where the room ends.
+    pub fn collide(&mut self, old: Vec3, open: impl Fn(f32, f32) -> bool) {
+        if !open(self.pos.x, self.pos.z) && open(old.x, old.z) {
+            let blocked = [!open(self.pos.x, old.z), !open(old.x, self.pos.z)];
+            self.bounce(old, if blocked == [false; 2] { [true; 2] } else { blocked });
+        }
+    }
+    /// One tick of what the hero lets go where nobody fights. True when it lies still.
+    pub fn drift(&mut self, open: impl Fn(f32, f32) -> bool) -> bool {
+        let old = self.pos;
+        self.life = self.life.saturating_sub(1);
+        self.drop();
+        if self.pos.y <= REST {
+            self.life = 0;
+        }
+        self.collide(old, open);
+        self.pos.y <= REST && self.velocity == Vec3::ZERO
+    }
+    /// What it is on the floor, and where.
+    pub fn lies(&self) -> Option<(Item, [i32; 2])> {
+        Some((self.thing?.item, [self.pos.x, self.pos.z].map(|v| v.round() as i32)))
+    }
+    /// What becomes of something that lies there when this one is thrown onto it, if the two mix.
+    pub fn meets(&self, at: Vec3, lies: Item, pack: &Pack) -> Option<Item> {
+        // (what has bounced is too slow for it)
+        let near = self.life > 0 && (self.pos - at).abs().cmplt(MEETS).all();
+        pack.blend(lies, self.thing.filter(|_| near)?.item)
+    }
     /// Back from a wall on the way along x or z.
-    pub fn bounce(&mut self, old: Vec3, blocked: [bool; 2]) {
+    fn bounce(&mut self, old: Vec3, blocked: [bool; 2]) {
         if blocked[0] {
             (self.pos.x, self.velocity.x) = (old.x, -self.velocity.x / 2.);
         }
@@ -292,11 +345,13 @@ impl Missiles {
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Projectile> {
         self.flying.iter_mut().flatten().chain(&mut self.fallen)
     }
+    /// Everything, to go on elsewhere.
+    pub fn take(&mut self) -> Vec<Projectile> {
+        self.flying.iter_mut().filter_map(Option::take).chain(self.fallen.drain(..)).collect()
+    }
     /// What a fighter has thrown goes into something that lies in its way, if the two mix. False where nothing does.
     pub fn mix(&mut self, i: usize, at: Vec3, lies: &mut Item, pack: &Pack) -> bool {
-        // (what has bounced is too slow for it)
-        let thrown = self.flying[i].as_ref().filter(|p| p.life > 0 && (p.pos - at).abs().cmplt(MEETS).all());
-        let Some(mixed) = thrown.and_then(|p| pack.blend(*lies, p.thing?.item)) else { return false };
+        let Some(mixed) = self.flying[i].as_ref().and_then(|p| p.meets(at, *lies, pack)) else { return false };
         *lies = mixed;
         self.flying[i] = None;
         true
@@ -320,7 +375,8 @@ impl Missiles {
         self.fallen.iter_mut().for_each(Projectile::drop);
     }
     /// What the hands or a spell let go.
-    pub(super) fn release(&mut self, i: usize, actor: &mut Fighter) {
+    pub fn release(&mut self, i: usize, actor: &mut Fighter) {
+        actor.work();
         match actor.toss() {
             Some((thing, true)) => self.flying[i] = Some(thing),
             Some((thing, false)) => self.fallen.push(thing),
@@ -365,27 +421,67 @@ impl Missiles {
     }
 }
 impl Fighter {
-    /// The thing it is about to throw, and where it is: between the hands (0x80093dd4).
+    /// The thing in its hands, and where that is: between them (0x80093dd4).
     pub fn carried(&self) -> Option<(Vec3, Thing)> {
         self.holds.map(|thing| ((self.target(4) + self.target(5)) / 2., thing))
     }
-    /// Take something to throw it, if it is free to.
-    pub(super) fn hurl(&mut self, thing: Thing) -> bool {
-        let free = self.state == State::Idle && self.library.clips.contains_key(&THROW);
-        if free {
-            self.begin(THROW, State::Strike);
-            self.holds = Some(thing);
+    /// Begin with something, if it is free to.
+    pub fn begins(&mut self, deed: Deed) -> bool {
+        if !matches!(self.state, State::Idle | State::Walk | State::Guard) {
+            return false;
         }
-        free
+        (self.deed, self.done) = (None, None);
+        if self.library.clips.contains_key(&deed.clip()) {
+            self.begin(deed.clip(), State::Strike);
+            self.deed = Some(deed);
+        } else {
+            self.done = Some(deed);
+        }
+        true
     }
-    /// What the hands let go, and whether it was thrown. One who is struck drops it.
-    fn toss(&mut self) -> Option<(Projectile, bool)> {
-        let (pos, thing) = self.carried()?;
-        let throws = self.state == State::Strike && self.id == THROW;
-        if throws && self.frame <= self.library.clips[&THROW].startup {
-            return None;
+    pub(super) fn busy(&self) -> bool {
+        self.state == State::Strike && Deed::ALL.iter().any(|d| d.clip() == self.id)
+    }
+    /// With the guard up the buttons are for the thing in the hand (0x8003a1b0). In a hold they strike.
+    pub fn handle(&mut self, pack: &Pack, pad: &mut Pad, free: bool) {
+        self.holds = pack.ready().map(|r| r.2);
+        self.pressed &= pad.buttons & 8 != 0 && pad.buttons & 7 != 0;
+        let deed = pack.deed(pad.buttons).filter(|_| self.state != State::Paired && pack.status.out == 0);
+        if self.pressed || deed.is_some() {
+            pad.buttons = 0;
         }
+        if let Some(deed) = deed.filter(|&d| !self.pressed && (free || !d.lets_go())) {
+            self.pressed = self.begins(deed);
+        }
+    }
+    /// What they have done changes the pack.
+    pub fn finish(&mut self, pack: &mut Pack, hp: &mut u16) -> Option<Deed> {
+        let deed = self.done.take()?;
+        if deed == Deed::Light {
+            self.say(Noise::Effect(BLAST));
+        }
+        pack.did(deed, hp);
+        self.holds = pack.ready().map(|r| r.2);
+        Some(deed)
+    }
+    /// In the middle of the clip it is done. One who is struck before that keeps the thing.
+    fn work(&mut self) {
+        let Some(deed) = self.deed else { return };
+        if self.state != State::Strike || self.id != deed.clip() {
+            self.deed = None;
+        } else if self.frame > self.library.clips[&self.id].startup {
+            (self.deed, self.done) = (None, Some(deed));
+        }
+    }
+    /// What the hands let go, and whether it was thrown. Of some stones that is one.
+    fn toss(&mut self) -> Option<(Projectile, bool)> {
+        let deed = self.done.filter(|d| d.lets_go())?;
+        let (pos, mut thing) = self.carried()?;
+        let throws = deed == Deed::Throw;
         self.holds = None;
+        if throws && thing.stone() {
+            thing.item = Item::with(Item::STONE, 1).owned(thing.item.unpaid());
+        }
         let velocity = if throws { Vec3::new(self.face.x * AHEAD, UP, self.face.y * AHEAD) } else { Vec3::ZERO };
         Some((Projectile::thrown(thing, pos, velocity), throws))
     }
@@ -476,6 +572,15 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl Fighter {
+        fn hurl(&mut self, thing: Thing) -> bool {
+            let does = self.begins(Deed::Throw);
+            if does {
+                self.holds = Some(thing);
+            }
+            does
+        }
+    }
     fn thrown(damage: i32) -> Projectile {
         let thing = Thing { item: Item::new(59), kind: 42, damage, blast: false };
         Projectile::thrown(thing, Vec3::Y * 1400., Vec3::new(0., UP, AHEAD))
@@ -573,8 +678,8 @@ mod tests {
         let bone = Thing { item: Item::new(59), kind: 42, damage: 30, blast: false };
         let mut f = Fight::load(&root)?;
         f.players[1].hp = HEALTH;
-        assert!(f.hurl(bone));
-        assert!(!f.hurl(bone));
+        assert!(f.players[0].hurl(bone));
+        assert!(!f.players[0].hurl(bone));
         let mut waited = 0;
         while f.missiles.free(0) {
             assert!(f.players[0].carried().is_some());
@@ -591,15 +696,14 @@ mod tests {
         }
         assert!(f.players[1].hp < HEALTH);
         assert_eq!(f.missiles.all().count(), 0);
-        // One who is struck before that lets it fall.
+        // One who is struck before that keeps it.
         let mut f = Fight::load(&root)?;
-        assert!(f.hurl(bone));
+        assert!(f.players[0].hurl(bone));
         f.step([Pad::default(); 2]);
         let hit = f.players[0].library.falls[0][0];
         f.players[0].begin(hit, State::Hit);
         f.step([Pad::default(); 2]);
-        assert!(f.missiles.free(0) && f.players[0].carried().is_none());
-        assert_eq!(f.missiles.fallen.len(), 1);
+        assert!(f.missiles.free(0) && f.missiles.fallen.is_empty() && f.players[0].carried().is_some());
         Ok(())
     }
     #[test]
@@ -619,7 +723,7 @@ mod tests {
             f.quest = Some(Pack::new(1));
             f.players[1].hp = f.rival.as_ref().context("rival")?.enemy.life.into();
             f.players[1].pos.x += away;
-            assert!(f.hurl(pack.ready().context("in hand")?.2));
+            assert!(f.players[0].hurl(pack.ready().context("in hand")?.2));
             for _ in 0..75 {
                 f.step([Pad::default(); 2]);
             }
@@ -663,7 +767,7 @@ mod tests {
             f.rival = Some(Rival::dressed(items::enemy(slot).context("opponent")?, worn));
             f.quest = Some(Pack::new(1));
             f.players[1].hp = hp;
-            assert!(f.hurl(pack.ready().context("in hand")?.2));
+            assert!(f.players[0].hurl(pack.ready().context("in hand")?.2));
             for _ in 0..75 {
                 f.step([Pad::default(); 2]);
             }
