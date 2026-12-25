@@ -5,6 +5,7 @@ pub mod backdrop;
 pub mod frame;
 mod hud;
 mod menu;
+mod opening;
 mod paint;
 mod party;
 pub mod raster;
@@ -46,7 +47,7 @@ struct Play {
     round: session::Round,
     tick: u32,
     paused: bool,
-    countdown: u8,
+    opening: opening::Opening,
     sound: sound::Sound,
     /// A match was loaded in this tick.
     loaded: bool,
@@ -80,7 +81,7 @@ impl Play {
             round: session::Round::default(),
             tick: 0,
             paused: false,
-            countdown: 0,
+            opening: opening::Opening::load(root)?,
             sound: Sound::load(root)?,
             loaded: false,
             fade: None,
@@ -111,7 +112,10 @@ impl Play {
             self.fight.players[0].pos = glam::Vec2::ZERO;
         }
         // (a fight of a Quest begins at once)
-        self.countdown = if self.menu.training() || quest { 0 } else { 45 };
+        self.opening.end();
+        if !self.menu.training() && !quest {
+            self.opening.begin(self.menu.set, self.menu.versus());
+        }
         self.loaded = true;
         Ok(())
     }
@@ -245,7 +249,7 @@ impl Play {
             self.menu.seed = self.tick;
             // Both players steer 1P outside versus.
             self.menu.input(if direction && !self.menu.versus() { 0 } else { side }, key)
-        } else if side == 0 && !self.paused && self.countdown == 0 && session::Round::key(&mut self.fight, &mut self.menu, key) {
+        } else if side == 0 && !self.paused && !self.opening.on() && session::Round::key(&mut self.fight, &mut self.menu, key) {
             return Ok(true);
         } else {
             match key {
@@ -265,8 +269,8 @@ impl Play {
                 Key::Button(0) if self.paused && self.menu.training() => Action::Load,
                 Key::Start if self.fight.ended > 0 => return Ok(false),
                 Key::Start => {
-                    if self.countdown > 0 {
-                        self.countdown = 0;
+                    if self.opening.on() {
+                        self.opening.end();
                     } else {
                         self.paused = !self.paused;
                     }
@@ -294,9 +298,6 @@ impl Play {
             }
             self.fade = None;
             kumite_sdk::release_keys();
-            if self.menu.screen == Screen::Battle && self.countdown > 0 {
-                self.sound.play(Path::new(ROOT), sound::READY);
-            }
         }
         let place = self.place();
         self.play(input)?;
@@ -310,7 +311,7 @@ impl Play {
     }
     fn play(&mut self, input: &Input) -> Result<()> {
         if input.blurred {
-            self.paused = self.menu.walking() || (self.menu.screen == Screen::Battle && self.countdown == 0 && self.fight.ended == 0);
+            self.paused = self.menu.walking() || (self.menu.screen == Screen::Battle && !self.opening.on() && self.fight.ended == 0);
         }
         if let Some(party) = self.party.as_mut().filter(|p| p.editing) {
             input.text.chars().for_each(|c| party.text(c));
@@ -448,11 +449,16 @@ impl Play {
             }
             return Ok(());
         }
-        if self.countdown > 0 {
+        if self.opening.on() {
             self.look();
-            self.countdown -= 1;
-            if self.countdown == 0 {
-                self.sound.play(Path::new(ROOT), sound::FIGHT);
+            let stood = self.opening.stood();
+            self.fight.players.iter_mut().for_each(|p| p.wait(stood));
+            if let Some(call) = self.opening.step() {
+                let voice = match call {
+                    opening::Call::Ready => sound::READY,
+                    opening::Call::Fight => sound::FIGHT,
+                };
+                self.sound.play(Path::new(ROOT), voice);
             }
             return Ok(());
         }
@@ -499,7 +505,7 @@ impl Play {
         } else if let Some(party) = &self.party {
             self.scene.party(&mut p, view, Path::new(ROOT), party, &self.menu)?;
         } else {
-            self.scene.paint(&mut p, view, &self.fight, &self.menu, self.paused, self.countdown == 0, self.tick);
+            self.scene.paint(&mut p, view, &self.fight, &self.menu, self.paused, self.opening.cue(), self.tick);
             if self.menu.screen == Screen::Battle {
                 hud::status(&mut p, view, &self.menu, &self.round, &self.fight, self.paused);
             }

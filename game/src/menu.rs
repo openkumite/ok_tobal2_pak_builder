@@ -60,6 +60,8 @@ pub struct Menu {
     /// Matches each side won: in versus all, else in a row.
     pub victories: [u16; 2],
     pub starting_hp: [i32; 2],
+    /// The number of the set, from 1 on.
+    pub set: u8,
     pub continued: bool,
     pub progress: Progress,
     pub roster: Vec<Character>,
@@ -103,6 +105,7 @@ impl Menu {
             wins: [0; 2],
             victories: [0; 2],
             starting_hp: [HEALTH; 2],
+            set: 1,
             continued: false,
             progress: Progress::default(),
             roster: Vec::new(),
@@ -142,6 +145,7 @@ impl Menu {
     fn reset_score(&mut self) {
         self.wins = [0; 2];
         self.starting_hp = [HEALTH; 2];
+        self.set = 1;
     }
     pub fn select(&mut self) {
         self.screen = Screen::Select;
@@ -212,6 +216,7 @@ impl Menu {
             Mode::Quest => return self.explore(),
             _ => {}
         }
+        self.set = self.set.saturating_add(1);
         let Some(i) = winner else { return self.battle() };
         self.wins[i] += 1;
         if self.wins[i] < self.progress.rounds {

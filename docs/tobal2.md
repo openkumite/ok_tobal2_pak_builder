@@ -100,7 +100,7 @@ fighter, the second to confirm gets the costume that is left. Confirm with Start
 attack. On the title and select screens, Back or the guard button goes back
 one step. Back on the title returns to Game data.
 
-During a fight, Start skips READY (there is none in Quest), pauses or resumes. Escape or Back leaves the match, in Quest when it is paused. M toggles sound on a keyboard.
+During a fight, Start skips what comes before a set (there is none in Quest), pauses or resumes. Escape or Back leaves the match, in Quest when it is paused. M toggles sound on a keyboard.
 
 | Action | Player 1 | Player 2 |
 | --- | --- | --- |
@@ -388,6 +388,11 @@ fighters once they went 18 degrees around each other, and does not follow smalle
 large as its mesh and what stands around it 4 times, and scenery nearer than a plane of the arena is left out,
 so that no wall stands before the fighters.
 
+[Before each set](../game/src/opening.rs) the camera flies around the ring on one of the ten paths of record 922, each
+set on the next one. "SET 1" stands there for 85 ticks (53 in versus, where the path begins later and faster), READY
+for 74 and FIGHT for 4, and the last 10 ticks of the first two are without words. The sky moves up while the camera
+looks down. A pak that is older than these paths opens from where the fight begins.
+
 The [panorama reader](../game/src/backdrop.rs) places the sky
 tiles separately from the arena mesh. They turn with the camera by the disc's
 own angles and repeat around the ring.
@@ -452,7 +457,7 @@ What is our own and may differ from the PS1 game:
   hold staggers.
 - Polygon order (a depth buffer is used).
 - The effects of single moves (four clips have one), and where the sparks of a spell go by chance.
-- The camera during the intro of a fight, throws and the pose of the winner, and the place of the one behind the
+- The camera during throws, the replay and the pose of the winner, and the place of the one behind the
   character selection.
 - The camera and the walk of a party in Quest.
 

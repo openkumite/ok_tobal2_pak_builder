@@ -4,6 +4,7 @@ use super::{
     raster::{self, Frame, Page},
     session::Round,
 };
+use crate::opening::Word;
 use crate::rules::fight::missile::Projectile;
 use crate::rules::{
     burst::{Burst, Kind, Spark, Width},
@@ -90,7 +91,7 @@ impl Captions {
             write(out, mem, fonts, Size::Small, (At::Center, 256, 232), "SELECT  EXIT", PLAIN);
         }
     }
-    fn draw(&self, out: &mut Frame, mem: &Vram, fonts: &Fonts, f: &Fight, ready: bool) {
+    fn draw(&self, out: &mut Frame, mem: &Vram, fonts: &Fonts, f: &Fight, word: Word) {
         let mut text = |size, at, text: &str, tint| write(out, mem, fonts, size, at, text, tint);
         for (i, at) in [(At::Right, 212, 34), (At::Left, 300, 34)].into_iter().enumerate() {
             if let Some(n) = self.wins[i] {
@@ -110,9 +111,13 @@ impl Captions {
         if self.lit {
             text(Size::Small, (At::Center, 256, 416), self.bottom, PLAIN);
         }
-        if !ready {
-            text(Size::Big, (At::Center, 256, 216), "READY", CAPTION);
-        } else if self.paused {
+        match word {
+            Word::None => {}
+            Word::Set(n) => text(Size::Big, (At::Center, 256, 130), &format!("SET {n}"), CAPTION),
+            Word::Ready => text(Size::Big, (At::Center, 256, 216), "READY", CAPTION),
+            Word::Fight => text(Size::Big, (At::Center, 256, 216), "FIGHT", CAPTION),
+        }
+        if self.paused {
             if self.lit {
                 text(Size::Small, (At::Center, 256, 200), "PAUSE", PLAIN);
             }
@@ -141,7 +146,7 @@ pub fn game_over(out: &mut Frame, mem: &Vram, fonts: &Fonts) {
 pub const VERDICT: u16 = 64;
 
 // The match atlas uses 4-bit pages at (768,256) and (832,256).
-pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fight, ready: bool) {
+pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fight, word: Word) {
     let white = [128; 3];
     let atlas = |x: u16, y: u16| Page { page: 29, clut: y * 64 + x / 16 };
     for (i, player) in f.players.iter().enumerate() {
@@ -187,7 +192,7 @@ pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fig
             }
         }
     }
-    said.draw(out, mem, fonts, f, ready);
+    said.draw(out, mem, fonts, f, word);
 }
 
 /// Sparks and dust, added to the picture. `unit` is how many units before the camera one of the world is.
