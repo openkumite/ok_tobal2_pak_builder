@@ -91,18 +91,27 @@ impl Play {
     fn load_match(&mut self) -> Result<()> {
         let root = Path::new(ROOT);
         let mut fight = Fight::matchup(root, self.menu.picks)?;
+        let quest = self.menu.mode == Mode::Quest;
+        if quest {
+            fight.players[0].go_on(&self.fight.players[0]);
+        }
         self.round.start(&mut fight, &self.menu);
         self.scene.select(root, &fight, self.menu.arena)?;
         fight.stage(self.scene.depth());
         self.scene.field(root, &self.menu)?;
         self.fight = fight;
-        self.countdown = if self.menu.training() { 0 } else { 45 };
+        if self.menu.screen == Screen::Explore {
+            self.fight.players[0].pos = glam::Vec2::ZERO;
+        }
+        // (a fight of a Quest begins at once)
+        self.countdown = if self.menu.training() || quest { 0 } else { 45 };
         self.loaded = true;
         Ok(())
     }
     /// What is loaded for a screen. The pages of the menu are one.
     fn place(&self) -> (bool, Screen) {
         let screen = match self.menu.screen {
+            Screen::Battle if self.menu.mode == Mode::Quest => Screen::Explore,
             s @ (Screen::Select | Screen::Battle | Screen::Explore | Screen::Champion) => s,
             _ => Screen::Title,
         };
@@ -264,6 +273,10 @@ impl Play {
         kumite_sdk::share_keyboard(self.party.is_some() || (self.menu.screen == Screen::Battle && (self.menu.versus() || (self.menu.training() && self.menu.dummy == 3))));
         Ok(())
     }
+    /// Whether the hero of a Quest has won the fight.
+    fn won(&self) -> bool {
+        self.menu.mode == Mode::Quest && self.menu.screen == Screen::Battle && self.fight.ended > 0 && self.fight.winner == Some(0)
+    }
     /// The camera of a Quest's fight.
     fn look(&mut self) {
         if self.menu.mode == Mode::Quest {
@@ -313,7 +326,9 @@ impl Play {
             }
             if matches!(action, Action::Load | Action::Preview) {
                 self.load_match()?;
-                kumite_sdk::release_keys();
+                if self.menu.screen != Screen::Battle {
+                    kumite_sdk::release_keys();
+                }
             }
             if self.menu.screen == Screen::Explore
                 && let Some(q) = &self.menu.progress.quest
@@ -355,6 +370,9 @@ impl Play {
         self.persist()?;
         if self.fight.ended > 120 && matches!(self.menu.mode, Mode::Demo | Mode::Replay) {
             self.menu.leave();
+        } else if self.won() && self.fight.ended > hud::VERDICT {
+            // (the hero of a Quest just goes on)
+            self.press(0, Key::Start)?;
         } else if self.fight.ended > hud::VERDICT + 200 {
             // (the original does not wait for a button for ever)
             self.press(0, Key::Start)?;
@@ -365,6 +383,7 @@ impl Play {
                 self.sound.heard(Path::new(ROOT), self.menu.arena, &p.heard);
             }
             if self.fight.ended == 1
+                && self.menu.mode != Mode::Quest
                 && let Some(id) = self.call()
             {
                 self.sound.play(Path::new(ROOT), id);

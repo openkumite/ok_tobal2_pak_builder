@@ -648,6 +648,8 @@ pub struct Fighter {
     /// How fast it runs in a Quest, and how sharp its bend is.
     speed: i32,
     bend: i32,
+    /// In a Quest it goes where it wants, seen from a camera with this heading, until an opponent is near.
+    pub free: Option<i32>,
     /// What it is about to throw.
     holds: Option<Thing>,
     /// The health it paid for the orb between its hands, and whether it is done with that.
@@ -661,6 +663,8 @@ pub struct Fighter {
     library: std::sync::Arc<Library>,
     mind: Mind,
 }
+/// The hero of a Quest faces an opponent who is as near as this (0x80037a7c).
+const NEAR: f32 = 3072.;
 impl Blow {
     fn burst(&self, at: Vec3, seed: u32) -> Burst {
         Burst::new(if self.guarded { burst::Kind::Guard } else { burst::Kind::Hit }, at, seed)
@@ -720,6 +724,7 @@ impl Fighter {
             heard: Vec::new(),
             speed: 0,
             bend: 0,
+            free: None,
             holds: None,
             charge: 0,
             charged: false,
@@ -751,9 +756,14 @@ impl Fighter {
     pub fn stroll(&mut self, pad: Pad, camera: i32) -> Vec2 {
         self.heard.clear();
         self.pos = Vec2::ZERO;
+        let way = toward(pad, camera, eye::heading(self.face));
+        self.history.record(way.map_or_else(Pad::default, ahead), false);
+        self.roam(pad, camera);
+        std::mem::take(&mut self.pos)
+    }
+    fn roam(&mut self, pad: Pad, camera: i32) {
         let own = eye::heading(self.face);
         let way = toward(pad, camera, own);
-        self.history.record(way.map_or_else(Pad::default, ahead), false);
         if !matches!(self.state, State::Idle | State::Walk) {
             self.state = State::Idle;
         }
@@ -807,7 +817,20 @@ impl Fighter {
         }
         self.face = eye::facing(own + turn.clamp(-VEERS, VEERS));
         self.pace(last, false);
-        std::mem::take(&mut self.pos)
+    }
+    /// The same hero as in the fight or on the floor before, in the middle of a step.
+    pub fn go_on(&mut self, old: &Self) {
+        if self.pick != old.pick || !self.library.clips.contains_key(&old.id) {
+            return;
+        }
+        (self.pose, self.source, self.face, self.aim, self.prev) = (old.pose, old.source, old.face, old.face, old.prev);
+        self.history = old.history.clone();
+        (self.id, self.frame, self.offset) = (old.id, old.frame, old.offset);
+        if matches!(old.state, State::Idle | State::Walk) {
+            (self.state, self.blend, self.speed, self.bend) = (old.state, old.blend, old.speed, old.bend);
+        } else {
+            self.begin(self.library.idle, State::Idle);
+        }
     }
     /// What the pad of a Quest's hero says in a fight: the way it is held in as the opponent has it. With the guard up
     /// the lower key still crouches.
@@ -1064,8 +1087,9 @@ impl Fighter {
         let goes_on = now == Some(stride[way]) || (now == Some(walk[way]) && last);
         Some(if goes_on { stride[way] } else { walk[way] })
     }
-    fn advance(&mut self, p: Pad, other: Vec2) {
+    fn advance(&mut self, pad: Pad, other: Vec2) {
         self.heard.clear();
+        let p = self.free.map_or(pad, |camera| self.steer(pad, camera));
         self.history.record(p, self.side < 0.);
         let press = p.buttons & !self.prev;
         self.prev = p.buttons;
@@ -1139,7 +1163,14 @@ impl Fighter {
         self.glide();
         let held = self.state == State::Guard && self.stun > 0;
         if matches!(self.state, State::Idle | State::Walk | State::Guard) && !held {
-            if dir.length_squared() > 0.5 {
+            if let Some(camera) = self.free {
+                self.aim = self.face;
+                if attack.is_none() && p.buttons & 8 == 0 {
+                    self.low = false;
+                    self.roam(pad, camera);
+                    return;
+                }
+            } else if dir.length_squared() > 0.5 {
                 self.aim = dir;
             }
             self.low = p.down && p.buttons & 8 != 0;
@@ -1575,7 +1606,8 @@ impl Fight {
             self.missiles.settle();
             let pos = self.players.each_ref().map(|p| p.pos);
             for (i, p) in self.players.iter_mut().enumerate() {
-                p.advance(Pad::default(), pos[1 - i]);
+                // (the hero of a Quest has something else to do)
+                p.advance(if self.quest.is_some() && self.winner == Some(i) { pads[i] } else { Pad::default() }, pos[1 - i]);
                 p.measure();
             }
             let [a, b] = &mut self.players;
@@ -1583,6 +1615,9 @@ impl Fight {
             return;
         }
         self.ticks += 1;
+        if self.players[0].pos.distance(self.players[1].pos) < NEAR {
+            self.players[0].free = None;
+        }
         if let Some(stats) = &mut self.quest {
             let hero = &mut self.players[0];
             let mut hp = hero.hp as u16;
