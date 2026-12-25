@@ -271,7 +271,7 @@ impl MatchScene {
         }
         let project = |p| view.over(p + offset);
         self.bodies[1].hidden = f.rival.as_ref().is_some_and(|r| r.status().hidden > 0);
-        self.bodies[0].hidden = m.progress.quest.as_ref().is_some_and(|q| q.pack.status.hidden > 0);
+        self.bodies[0].hidden = f.quest.as_ref().is_some_and(|p| p.status.hidden > 0);
         for (body, p) in self.bodies.iter_mut().zip(&f.players) {
             body.draw_pose(out, p, &self.stage.lights, project);
         }
@@ -287,11 +287,17 @@ impl MatchScene {
             line(out, 256 - 17 * 8 / 2, 300, "CAPTURED", GOLD);
         }
         if let Some(q) = m.progress.quest.as_ref().filter(|_| f.ended == 0) {
-            if let Some((name, n, _)) = q.pack.ready() {
+            let bag = f.quest.as_ref().unwrap_or(&q.pack);
+            let open = m.adventure.panel != Panel::Walk;
+            if let (true, Some(room)) = (open, &mut self.room) {
+                // (the hero stands in it as he does in the fight)
+                sheet(out, room, &mut self.bodies[0], &f.players[0], &self.stage.lights, &m.adventure, bag, f.ticks);
+            }
+            if let Some((name, n, _)) = bag.ready().filter(|_| !open) {
                 let many = if n > 1 { format!(" x{n}") } else { String::new() };
                 line(out, 28, 440, &format!("Guard+High {name}{many}"), WHITE);
             }
-            effects(out, 26, 94, &q.pack.status, f.ticks);
+            effects(out, 26, 94, &bag.status, f.ticks);
             let hp = format!("HP {}", f.players[1].hp);
             line(out, 486 - 17 * hp.len(), 94, &hp, WHITE);
         }
@@ -405,53 +411,60 @@ impl MatchScene {
             Panel::Talk => dialogue(out, a.lines.get(a.line).map(String::as_str), tick),
             Panel::Rest => bar(out, "RESTING"),
             Panel::Over => hud::game_over(out, &self.hud, &self.fonts),
-            Panel::Status => {
-                status(out, bag, a.row);
-                figure(out, &mut bodies[0], player, &self.stage.lights);
-                room.worn(out, bag, &self.stage.lights, tick);
-            }
             Panel::Ask(_) | Panel::Deal(_) => ask(out, a.lines.first().map_or("", String::as_str), a.row),
-            state => {
-                let gems = state == Panel::Equip;
-                let item = if gems { bag.gems[a.row] } else { bag.bag.get(a.row).copied() };
-                plate(out, bag, item.map(|i| bag.note(i)).as_deref().unwrap_or_default());
-                // Its places pulse: the chosen one is grey, up to white at the bottom (0x800a49b8, 0x800a59c4).
-                let wave = (tick * 8) as u8 ^ if tick % 64 < 32 { 0 } else { 255 };
-                let glow = [[wave / 2; 3], [wave / 2; 3], [wave; 3], [wave; 3]];
-                out.clear_depth();
-                if gems {
-                    blend(out, [375 + 27 * a.row, 339, 24, 23], glow);
-                    figure(out, &mut bodies[0], player, &self.stage.lights);
-                } else {
-                    let [left, top, wide, high] = [100, 343, 200, 116];
-                    pane(out, [left, top, wide, high], [[0; 3]; 4]);
-                    let place = |i: usize| [left + wide / ACROSS * (i % ACROSS) + 25, top + high / 2 * (i / ACROSS) + 29];
-                    let [x, y] = place(a.row);
-                    blend(out, [x - 20, y - 22, 40, 44], glow);
-                    for (i, item) in bag.bag.iter().enumerate() {
-                        if let Some(mesh) = room.things.get_mut(bag.kind(*item)) {
-                            mesh.show(out, &self.stage.lights, place(i), 10240., tick);
-                        }
-                    }
-                }
-                room.worn(out, bag, &self.stage.lights, tick);
-                if !gems {
-                    let help = match state {
-                        Panel::Choose(_) => "SELECT GEM",
-                        Panel::Mix(_) => "MIX WITH",
-                        _ => "HIGH: MIX  LOW: DROP",
-                    };
-                    out.rect([304, 394, 208, 60], [0, 0, 6]);
-                    small(out, 312, 401, help, BLUE);
-                }
-                if let Some(item) = item {
-                    let name = bag.name(item);
-                    window(out, 306, 424, 196.max(9 * name.len() + 12), 24);
-                    small(out, 313, 429, &name, WHITE);
-                }
-            }
+            _ => sheet(out, room, &mut bodies[0], player, &self.stage.lights, a, bag, tick),
         }
         said(out, &a.board);
+    }
+}
+/// The pages of the hero and the bag.
+#[allow(clippy::too_many_arguments)]
+fn sheet(out: &mut Frame, room: &mut Room, body: &mut Body, player: &Fighter, stage: &Lights, a: &crate::menu::adventure::Adventure, bag: &Pack, tick: u32) {
+    match a.panel {
+        Panel::Status => {
+            status(out, bag, a.row);
+            figure(out, body, player, stage);
+            room.worn(out, bag, stage, tick);
+        }
+        state => {
+            let gems = state == Panel::Equip;
+            let item = if gems { bag.gems[a.row] } else { bag.bag.get(a.row).copied() };
+            plate(out, bag, item.map(|i| bag.note(i)).as_deref().unwrap_or_default());
+            // Its places pulse: the chosen one is grey, up to white at the bottom (0x800a49b8, 0x800a59c4).
+            let wave = (tick * 8) as u8 ^ if tick % 64 < 32 { 0 } else { 255 };
+            let glow = [[wave / 2; 3], [wave / 2; 3], [wave; 3], [wave; 3]];
+            out.clear_depth();
+            if gems {
+                blend(out, [375 + 27 * a.row, 339, 24, 23], glow);
+                figure(out, body, player, stage);
+            } else {
+                let [left, top, wide, high] = [100, 343, 200, 116];
+                pane(out, [left, top, wide, high], [[0; 3]; 4]);
+                let place = |i: usize| [left + wide / ACROSS * (i % ACROSS) + 25, top + high / 2 * (i / ACROSS) + 29];
+                let [x, y] = place(a.row);
+                blend(out, [x - 20, y - 22, 40, 44], glow);
+                for (i, item) in bag.bag.iter().enumerate() {
+                    if let Some(mesh) = room.things.get_mut(bag.kind(*item)) {
+                        mesh.show(out, stage, place(i), 10240., tick);
+                    }
+                }
+            }
+            room.worn(out, bag, stage, tick);
+            if !gems {
+                let help = match state {
+                    Panel::Choose(_) => "SELECT GEM",
+                    Panel::Mix(_) => "MIX WITH",
+                    _ => "HIGH: MIX  LOW: DROP",
+                };
+                out.rect([304, 394, 208, 60], [0, 0, 6]);
+                small(out, 312, 401, help, BLUE);
+            }
+            if let Some(item) = item {
+                let name = bag.name(item);
+                window(out, 306, 424, 196.max(9 * name.len() + 12), 24);
+                small(out, 313, 429, &name, WHITE);
+            }
+        }
     }
 }
 fn dialogue(out: &mut Frame, page: Option<&str>, tick: u32) {

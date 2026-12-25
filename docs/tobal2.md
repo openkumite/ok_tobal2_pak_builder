@@ -100,7 +100,7 @@ fighter, the second to confirm gets the costume that is left. Confirm with Start
 attack. On the title and select screens, Back or the guard button goes back
 one step. Back on the title returns to Game data.
 
-During a fight, Start skips READY (there is none in Quest), pauses or resumes. Escape or Back leaves the match. M toggles sound on a keyboard.
+During a fight, Start skips READY (there is none in Quest), pauses or resumes. Escape or Back leaves the match, in Quest when it is paused. M toggles sound on a keyboard.
 
 | Action | Player 1 | Player 2 |
 | --- | --- | --- |
@@ -205,7 +205,8 @@ entrance and individual encounter and pickup positions reset once.
 
 ### Inventory and progression
 
-Press Start or Low (V) to open the status panel. Use the directional pad
+Press Start or Low (V) to open the status panel. In a fight Escape, Back or SELECT opens it: the hero stands
+still then, and the opponent goes on, as in the original. Use the directional pad
 to select an entry, F to confirm and Guard (B) or Back to return.
 The panel shows the selected fighter, limb levels and experience, the five
 gem slots, food, gold and elapsed play time. During conversations, inventory
