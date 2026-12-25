@@ -25,7 +25,7 @@ pub struct Group {
     pub ticks: u32,
     pub ended: u16,
     pub winning_team: Option<usize>,
-    pub flash: Option<(Vec3, bool, u8)>,
+    pub bursts: Vec<Burst>,
     pub capture: Option<(usize, i32)>,
     pub hits: [u16; 5],
     throwing: [bool; 4],
@@ -81,7 +81,7 @@ impl Group {
             };
             a.pos = Vec2::new(-a.side * offset, z);
         }
-        Self { rule, players, missiles: vec![None; n], ticks: 0, ended: 0, winning_team: None, flash: None, capture: None, hits: [0; 5], throwing: [false; 4], pairs: vec![], reactions: None }
+        Self { rule, players, missiles: vec![None; n], ticks: 0, ended: 0, winning_team: None, bursts: vec![], capture: None, hits: [0; 5], throwing: [false; 4], pairs: vec![], reactions: None }
     }
     fn team(&self, i: usize) -> usize {
         self.rule.team(i, self.players.len())
@@ -103,9 +103,8 @@ impl Group {
     pub fn step(&mut self, input: [Pad; 4], heroes: &mut [&mut Quest]) {
         // (one who is out does not move any more)
         self.players.iter_mut().for_each(|p| p.heard.clear());
-        if let Some((p, b, t)) = self.flash {
-            self.flash = (t > 1).then(|| (p, b, t - 1));
-        }
+        Burst::go_on(&mut self.bursts);
+        self.bursts.extend(self.players.iter().filter_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
             self.ended = self.ended.saturating_add(1);
             return;
@@ -215,7 +214,7 @@ impl Group {
         let mut quiet = [true; 5];
         for (i, j, point, _, blow) in hits {
             (quiet[i], quiet[j]) = (false, false);
-            self.flash = Some((point, blow.guarded, 10));
+            self.bursts.push(blow.burst(point, self.ticks));
             self.players[j].take(&blow);
             self.hits[i] = self.hits[i].saturating_add(u16::from(!blow.guarded));
         }

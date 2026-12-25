@@ -1,9 +1,9 @@
 //! Native match view. Stage coordinates are one quarter of motion units.
-use super::raster::{Frame, Page, Pixel, Vertex};
+use super::raster::{self, Frame, Page, Pixel, Vertex};
 use crate::rules::fight::{Fight, Fighter, Pick, DEFAULT_MATCH};
 use crate::rules::rig;
 use anyhow::{ensure, Context, Result};
-use glam::{Mat3, Vec2, Vec3};
+use glam::{Affine3A, Mat3, Vec2, Vec3};
 use ok_tobal2_converter::{
     blocks::parts,
     font::{self, Fonts},
@@ -98,6 +98,11 @@ impl Model {
             .collect();
         Self { vertices, faces, mem: mem.into(), projected }
     }
+    fn place(&mut self, joints: &[Affine3A; 65], project: impl Fn(Vec3) -> Vec3) {
+        for (dst, &(bone, local)) in self.projected.iter_mut().zip(&self.vertices) {
+            *dst = project(joints[bone].transform_point3(local));
+        }
+    }
     fn draw(&self, out: &mut Frame, light: Option<&ActorLight<'_>>, shadow: bool) {
         for face in &self.faces {
             let mut points = [Vertex::default(); 4];
@@ -133,6 +138,8 @@ impl Model {
 }
 pub struct Body {
     pub model: Model,
+    /// A coarser body, only to cast the shadow.
+    shadow: Model,
     pub dimensions: Dimensions,
 }
 impl Body {
@@ -140,13 +147,15 @@ impl Body {
         let read = |j| kumite_fs::read(&root.join(format!("parts/{id:04}_{j:03}.bin")));
         let bytes = read(0)?;
         let (dimensions, g) = Geometry::fighter(&bytes).context("Invalid Tobal 2 fighter mesh")?;
-        ensure!(g.vertices.iter().all(|v| v.bone < 65), "Invalid fighter joint");
+        let coarse = read(1)?;
+        let (_, shadow) = Geometry::fighter(&coarse).context("Invalid Tobal 2 shadow mesh")?;
+        ensure!(g.vertices.iter().chain(&shadow.vertices).all(|v| v.bone < 65), "Invalid fighter joint");
         let mut mem = Vram::default();
         let pixels = read(2)?;
         if pixels != [0; 4] {
             mem.upload(&pixels)?;
         }
-        Ok(Self { model: Model::new(g, mem), dimensions })
+        Ok(Self { model: Model::new(g, mem), shadow: Model::new(shadow, Vram::default()), dimensions })
     }
     fn draw(&mut self, out: &mut Frame, camera: &Camera, p: &Fighter, stage: &Lights) {
         self.draw_pose(out, p, stage, |point| camera.actor(point));
@@ -154,23 +163,18 @@ impl Body {
     pub fn draw_pose(&mut self, out: &mut Frame, p: &Fighter, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
         let joints = rig::solve(p, &self.dimensions);
         let light = ActorLight { stage, local: joints.map(|j| stage.directions * Mat3::from(j.matrix3)) };
-        for shadow in [true, false] {
-            if shadow && p.state == crate::rules::fight::State::Falling {
-                continue;
-            }
-            for (dst, &(bone, local)) in self.model.projected.iter_mut().zip(&self.model.vertices) {
-                let mut point = joints[bone].transform_point3(local);
-                if shadow {
-                    point.x += point.y * 0.035;
-                    point.z -= point.y * 0.11;
-                    point.y = 0.;
-                }
-                *dst = project(point);
-            }
-            self.model.draw(out, Some(&light), shadow);
+        // (0x8005cb18 of SLPM-86033 flattens the shadow straight down)
+        if p.state != crate::rules::fight::State::Falling {
+            self.shadow.place(&joints, |point| project(point.with_y(0.)));
+            self.shadow.draw(out, None, true);
         }
+        self.model.place(&joints, project);
+        self.model.draw(out, Some(&light), false);
     }
 }
+
+/// At the opening shot the actor plane is 4112 motion units away.
+const ACTOR: f32 = 768. / 4112.;
 
 pub struct Camera {
     pub center: Vec2,
@@ -193,10 +197,8 @@ impl Camera {
         Vec3::new((255.999 + k * delta.dot(self.right) * h).floor(), (240. + k * (height - p.y * v)).floor(), z)
     }
     fn actor(&self, p: Vec3) -> Vec3 {
-        // At the opening shot the actor plane is 4112 motion units
-        // away. Y includes the pixel aspect correction for a 4:3 display.
-        let scale = 768. / 4112.;
-        self.project(p, scale, scale * 1.25, 310.)
+        // (Y includes the pixel aspect correction for a 4:3 display)
+        self.project(p, ACTOR, ACTOR * 1.25, 310.)
     }
 }
 pub struct Stage {
@@ -356,12 +358,9 @@ impl MatchScene {
         self.stage.ground(out, &cam);
         for spell in f.projectiles.iter().flatten() {
             let pos = cam.actor(spell.pos);
-            out.spark(&self.hud, [pos.x as i32 - 22, pos.y as i32 - 22], 44, if spell.stone { [210, 80, 255] } else { [95, 160, 255] });
+            out.spark(&self.hud, raster::SPARK, [pos.x as i32 - 22, pos.y as i32 - 22], 44, if spell.stone { [210, 80, 255] } else { [95, 160, 255] }, pos.z);
         }
-        if let Some((point, blocked, life)) = f.flash {
-            let pos = cam.actor(point);
-            super::hud::impact(out, &self.hud, pos.x as i32, pos.y as i32, blocked, life);
-        }
+        super::hud::bursts(out, &self.hud, &f.bursts, ACTOR, |p| cam.actor(p));
         if !f.training {
             super::hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
         }
@@ -373,6 +372,20 @@ impl MatchScene {
 mod tests {
     use super::super::raster::{H, W};
     use super::*;
+
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn everybody_has_a_shadow_of_its_own() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?);
+        let fighters = crate::rules::fight::catalog(&root)?;
+        assert!(!fighters.is_empty());
+        for model in fighters.iter().flat_map(|f| f.models) {
+            let body = Body::load(&root, model).with_context(|| format!("model {model}"))?;
+            assert!(!body.shadow.faces.is_empty(), "model {model}");
+            assert!(body.shadow.vertices.len() < body.model.vertices.len(), "model {model}");
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
@@ -519,11 +532,11 @@ mod tests {
         for _ in 0..240 {
             let pads = [0, 1].map(|i| f.cpu(i, crate::rules::fight::mind::Foe::usual(1)));
             f.step(pads);
-            if f.flash.is_some() {
+            if !f.bursts.is_empty() {
                 break;
             }
         }
-        assert!(f.flash.is_some());
+        assert!(!f.bursts.is_empty());
         assert_ne!(&scene.render(&f, true)[160 * W..400 * W], &initial[160 * W..400 * W]);
         Ok(())
     }
