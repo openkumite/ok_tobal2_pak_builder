@@ -113,9 +113,13 @@ During a fight, Start skips READY, pauses or resumes. Escape or Back leaves the 
 The game uses OpenKumite's controller assignments. The four attack buttons
 map to mid, high, low and guard in that order. Hold down while guarding to
 block low. Guard plus high or low selects another opener. Guard plus mid
-grabs one who stands, even behind a guard. Keep Guard down to hold on and press
-mid again to throw. In front, a direction with that press picks another throw.
-Without a throw the hold opens after a second and a half. Quest uses
+grabs one who stands, even behind a guard. Keep Guard down to hold on: the hold lasts
+until you let go of it. In a hold, mid throws, and forward or back with it picks
+another throw. High and low strike. A direction pulls the other one along, for a
+third kind of throw, and two taps back push the other one away.
+One who is held gets away with two taps back, turns the throw around with Guard
+and mid, or strikes with high or low. Guard just before such a strike lands stops
+it (crouch for a low one), and pushing against a pull stops the pull. Quest uses
 Guard plus low for a stone. Tap a direction once or twice and press an
 attack for a directional move. The single tap window lasts ten ticks
 including the initial press. Some attacks accept a follow-up during the move.
@@ -296,9 +300,9 @@ with their animated mesh and travelling spells.
 
 What is our own and may differ from the PS1 game:
 
-- The computer does not struggle in a hold, and is as strong as the sixth opponent of a tournament in training.
-- Which direction picks which throw, and how long a hold lasts. Escapes from a
-  throw and attacks inside a hold are missing.
+- In training the computer is as strong as the sixth opponent of a tournament.
+- Which throw comes out of which pull, and how long one who is struck out of a
+  hold staggers.
 - Secondary joints: the [rig](../game/src/rules/rig.rs) estimates bend planes.
 - Polygon order (a depth buffer is used), lighting, shadows, attack effects
   and the damage trail.

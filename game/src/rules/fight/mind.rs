@@ -114,6 +114,9 @@ struct Look {
     lands: i32,
     /// Thrown up by a blow.
     flies: bool,
+    /// In a hold: it is pulled along, and it strikes.
+    pulled: bool,
+    hold_strike: bool,
 }
 impl Look {
     fn at(p: &Fighter) -> Self {
@@ -124,7 +127,8 @@ impl Look {
             State::Strike => p.pose.phase != Phase::Complete && !last,
             State::Hit => p.stun > 0 || !last,
             State::Guard => p.stun > 0,
-            State::Rise | State::Falling | State::Paired | State::Down => true,
+            State::Paired => !p.loose(),
+            State::Rise | State::Falling | State::Down => true,
             State::Idle | State::Walk => false,
         };
         let mut flags = clip.flags & !BUSY | u32::from(busy);
@@ -137,8 +141,9 @@ impl Look {
             State::Hit => flags |= HIT,
             _ => {}
         }
+        let (pulled, hold_strike) = p.plight();
         let lands = clip.frames.iter().position(|f| f.phase == Phase::Active).unwrap_or(0) as i32 - p.frame as i32;
-        Self { flags, hp: p.hp, frame: p.frame, height: clip.height, lands, flies }
+        Self { flags, hp: p.hp, frame: p.frame, height: clip.height, lands, flies, pulled, hold_strike }
     }
     fn is(&self, flags: u32) -> bool {
         self.flags & flags != 0
@@ -345,6 +350,7 @@ impl Mind {
             5
         } else if me.is(HELD) {
             self.stop();
+            self.timer = 0;
             6
         } else if self.chance(v, 0) && him.is(GRABS) && !him.is(STANDS) && !busy && v.far < 1740 {
             self.react = v.odds[10] as u16 + 1;
@@ -416,6 +422,30 @@ impl Mind {
                 }
             }
             6 if !me.is(HELD) => self.reset(),
+            6 if me.pulled => self.pick(v, 1),
+            // (it guesses how to guard)
+            6 if him.hold_strike => {
+                self.stop();
+                let low = self.roll() >= 129;
+                self.play(v, u8::from(low));
+            }
+            6 if busy => self.timer = 0,
+            6 if self.timer < 4 => self.timer += 1,
+            // (0x80041a18: one who knows better strikes or turns the throw around, or tries to get away)
+            6 => {
+                let knows = self.chance(v, 8);
+                let first = self.roll() < 129;
+                if knows {
+                    if first {
+                        self.pick(v, 4);
+                    }
+                    if self.roll() < 129 {
+                        self.pick(v, 1);
+                    }
+                } else {
+                    self.pick(v, if first { 1 } else { 3 });
+                }
+            }
             7 if !me.is(DOWN | LIES) => self.reset(),
             7 => self.rise(v),
             8 if self.react > 0 => {}
@@ -840,6 +870,28 @@ mod tests {
         };
         let (first, last) = (of(0, [0, 1, 2])?, of(2, [10, 11, 12])?);
         assert!(last > first, "{first} and {last} of 90");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn it_pulls_and_throws_out_of_a_hold() -> Result<()> {
+        let (mut pulled, mut thrown) = (0, 0);
+        for slot in 0..10 {
+            let foe = Foe { level: 2, rung: Some(12) };
+            let mut f = Fight::matchup(&root()?, [Pick::first((slot + 3) % 10), Pick::first(slot)])?;
+            let mut was = None;
+            while f.ended == 0 {
+                let pads = [f.cpu(0, foe), f.cpu(1, foe)];
+                f.step(pads);
+                let now = f.pair.map(|g| g.now());
+                if let (Some((from, by, pulls, hurts)), true) = (now, now != was) {
+                    pulled += usize::from(pulls > 0);
+                    thrown += usize::from(from == by && hurts);
+                }
+                was = now;
+            }
+        }
+        assert!(pulled > 0 && thrown > 0, "{pulled} pulls, {thrown} throws");
         Ok(())
     }
     #[test]
