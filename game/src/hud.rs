@@ -257,19 +257,7 @@ pub fn status(p: &mut Painter, view: [f32; 2], m: &Menu, round: &Round, f: &Figh
                 label(33., 432., "START   Training controls");
             }
         }
-        Mode::Quest => {
-            if let Some(q) = &m.progress.quest {
-                if round.captured {
-                    label(250., 393., "CAPTURED");
-                }
-                if f.ended == 0 {
-                    let (name, n, _) = q.pack.ready().unwrap_or(("Capture", q.stones(), 0));
-                    label(43., 412., &format!("Guard + Low   {name}   x{n}"));
-                    label(467., 412., &format!("HP  {}", f.players[1].hp));
-                }
-            }
-        }
-        Mode::Tournament | Mode::Replay | Mode::Demo | Mode::Vs => {}
+        Mode::Quest | Mode::Tournament | Mode::Replay | Mode::Demo | Mode::Vs => {}
     }
 }
 

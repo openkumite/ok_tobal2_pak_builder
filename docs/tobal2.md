@@ -196,6 +196,8 @@ Saves made before this update count earlier walking and resting time only.
 - To mix two things of the bag, press high on the first one and choose the second. Two potions become the one whose
   color is nearest to the sum of both. Two gems add up their plus, and the first one stays; stones only go with stones.
 - Bones, bolts and dynamite are thrown with Guard and Low, like stones, once they are chosen in the bag.
+- Hyper takes the recovery from every strike. What works on the hero is written beside the name, as the original does:
+  `X2` for Double, `MUTEKI` (no damage), `HYPER` with the time left, `TETSUJIN` (no guard helps) and `GUARD X2`.
 - Opponents have the life and levels of the disc, and leave what they do on the disc: food, potions, gems, stones or
   Mol, the money. The shop has six things from the disc's list, new ones with every visit, and buys for half the price.
 - The difference between the level of an attack and that of the defence scales the damage. A hit earns one point of
@@ -224,8 +226,8 @@ fighters in an encounter, and there is no ring to fall from. The original change
 into the shaft of the stairs; here the hero stops at its rim and needs the key.
 Interaction markers stand in for many objects and NPCs. The complete
 village, story branches, animated objects, generated dungeons, failure rules and original camera
-still require further work. The Food gem has no effect that we found. Hyper and Super (which shows a map)
-do nothing yet, and a changed size changes damage but not the picture. Things that are thrown fly straight at the
+still require further work. The Food gem has no effect that we found. Super (which shows a map)
+does nothing yet, and a changed size changes damage but not the picture. Things that are thrown fly straight at the
 opponent, look alike, and dynamite has no blast. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 

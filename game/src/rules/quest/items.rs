@@ -159,7 +159,33 @@ pub struct Status {
     pub awake: bool,
     /// Not to be seen.
     pub hidden: u32,
+    /// Strikes have no recovery.
+    pub hyper: u32,
 }
+impl Status {
+    /// What the original writes beside the hero's name (0x80058768).
+    pub fn labels(&self) -> String {
+        let mut all = Vec::new();
+        if self.dose > 1 {
+            all.push(format!("X{}", self.dose));
+        }
+        if self.safe > 0 {
+            all.push("MUTEKI".into());
+        }
+        if self.hyper > 0 {
+            all.push(format!("HYPER {}", self.hyper / 64));
+        }
+        if self.unblocked > 0 {
+            all.push("TETSUJIN".into());
+        }
+        if self.armored > 0 {
+            all.push(format!("GUARD X{}", self.armor));
+        }
+        all.join(" ")
+    }
+}
+/// The longest time of Hyper.
+const HYPER: u32 = 63936;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Pack {
@@ -615,6 +641,8 @@ impl Pack {
             2 => self.base_hp = (i32::from(self.base_hp) - much).max(20) as u16,
             3 => self.base_stamina = (i32::from(self.base_stamina) + much * 4).min(STAMINA) as u16,
             4 => self.base_stamina = (i32::from(self.base_stamina) - much * 4).max(4) as u16,
+            // (the time adds up)
+            5 => self.status.hyper = (self.status.hyper + long).min(HYPER),
             6 => self.train(true, much),
             7 => self.train(true, -much),
             8 => self.train(false, much),
@@ -748,7 +776,7 @@ impl Pack {
     pub fn clock(&mut self, hp: &mut u16, rest: bool, dungeon: bool) {
         self.time = self.time.wrapping_add(1);
         let s = &mut self.status;
-        for n in [&mut s.safe, &mut s.unblocked, &mut s.out, &mut s.thrift, &mut s.poison, &mut s.armored, &mut s.sized, &mut s.dosed, &mut s.hidden] {
+        for n in [&mut s.safe, &mut s.unblocked, &mut s.out, &mut s.thrift, &mut s.poison, &mut s.armored, &mut s.sized, &mut s.dosed, &mut s.hidden, &mut s.hyper] {
             *n = n.saturating_sub(1);
         }
         if s.sized == 0 {
@@ -896,6 +924,18 @@ mod tests {
         again.sanitize();
         assert_eq!((again.stamina, again.levels, again.colors, again.bag), (p.stamina, p.levels, p.colors, p.bag));
         Ok(())
+    }
+    #[test]
+    fn hyper_adds_up_and_is_shown() {
+        let (mut p, mut hp) = (Pack::new(1), 100);
+        assert_eq!(p.status.labels(), "");
+        p.drink(5, 60, &mut hp);
+        p.drink(5, 60, &mut hp);
+        assert_eq!((p.status.hyper, p.status.labels().as_str()), (7680, "HYPER 120"));
+        p.clock(&mut hp, false, true);
+        assert_eq!(p.status.hyper, 7679);
+        p.drink(5, 5000, &mut hp);
+        assert_eq!(p.status.hyper, HYPER);
     }
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
