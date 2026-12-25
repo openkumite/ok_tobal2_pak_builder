@@ -258,6 +258,21 @@ pub fn spell(out: &mut Frame, mem: &Vram, unit: f32, p: &Projectile, project: im
             flash(out, mem, raster::GLOW, &spark, unit, project(spark.at));
         }
     }
+    if let Some((wide, seed)) = p.ball() {
+        // (0x80081664: it flickers, and is dark around its light)
+        let at = project(p.pos);
+        if at.z > 1. {
+            let size = (wide * (0.75 + seed as f32 / 512.) * unit * 512. / at.z) as i32;
+            out.shadow(mem, self::look(57), [at.x as i32 - size / 2, at.y as i32 - size / 2], size, at.z);
+            out.spark(mem, raster::EMBER, [at.x as i32 - size / 4, at.y as i32 - size / 4], size / 2, [64, 64, 128], at.z);
+        }
+        for [a, b] in p.arcs() {
+            let [a, b] = [a, b].map(&project);
+            if a.z > 1. && b.z > 1. {
+                out.line(a.truncate(), b.truncate(), [255; 4], a.z.min(b.z));
+            }
+        }
+    }
     if let Some(beam) = p.beam() {
         let from = project(beam.from);
         flash(out, mem, look, &Spark { at: beam.from, width: Width::World(beam.glow), light: 128 }, unit, from);

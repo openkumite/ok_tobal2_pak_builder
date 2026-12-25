@@ -354,7 +354,25 @@ impl Frame {
         }
     }
     /// A square of 16 texels, stretched and added to the picture where nothing is nearer than `depth`.
-    pub fn spark(&mut self, mem: &Vram, [clut, u, v]: [usize; 3], at: [i32; 2], size: i32, tint: [u8; 3], depth: f32) {
+    pub fn spark(&mut self, mem: &Vram, look: [usize; 3], at: [i32; 2], size: i32, tint: [u8; 3], depth: f32) {
+        self.stamp(mem, look, at, size, tint, depth, u8::saturating_add);
+    }
+    /// The same, taken away from the picture.
+    pub fn shadow(&mut self, mem: &Vram, look: [usize; 3], at: [i32; 2], size: i32, depth: f32) {
+        self.stamp(mem, look, at, size, [128; 3], depth, u8::saturating_sub);
+    }
+    /// A line, one pixel wide.
+    pub fn line(&mut self, from: Vec2, to: Vec2, color: Pixel, depth: f32) {
+        let depth = (depth * DEEP * ONE as f32) as i32;
+        let steps = (to - from).abs().max_element().min(1024.) as i32;
+        for i in 0..=steps {
+            let at = from.lerp(to, i as f32 / steps.max(1) as f32);
+            if let Some((_, at)) = self.clip([at.x as i32, at.y as i32], [1, 1]).filter(|(_, at)| depth <= self.z[*at]) {
+                self.pixels[at] = color;
+            }
+        }
+    }
+    fn stamp(&mut self, mem: &Vram, [clut, u, v]: [usize; 3], at: [i32; 2], size: i32, tint: [u8; 3], depth: f32, mix: impl Fn(u8, u8) -> u8) {
         let Some(([columns, rows], mut to)) = self.clip(at, [size; 2]) else { return };
         let (width, depth) = (self.width(), (depth * DEEP * ONE as f32) as i32);
         for y in rows {
@@ -366,7 +384,7 @@ impl Frame {
                 if word != 0 {
                     let light = shade(word, tint, 0);
                     for j in 0..3 {
-                        dst[j] = dst[j].saturating_add(light[j])
+                        dst[j] = mix(dst[j], light[j])
                     }
                 }
             }
