@@ -48,12 +48,15 @@ impl Scene {
     pub fn depth(&self) -> Option<i32> {
         self.game.stage.depth
     }
+    pub fn star(&mut self, root: &Path, model: usize) -> Result<()> {
+        self.game.star(root, model)
+    }
     pub fn field(&mut self, root: &Path, menu: &Menu) -> Result<()> {
         self.game.field(root, menu)
     }
     pub fn paint(&mut self, p: &mut Painter, view: [f32; 2], f: &Fight, menu: &Menu, paused: bool, cue: Cue, tick: u32) {
         self.game.resize(width(view));
-        self.game.say(hud::Captions::of(menu, paused, tick));
+        self.game.say(hud::Captions::of(menu, f.winner, paused, tick));
         let pixels = if menu.screen == Screen::Battle { self.game.battle(f, menu, cue) } else { self.game.menu(&mut self.art, menu, f, tick) };
         let screen = present(p, view, pixels);
         if menu.screen == Screen::Battle && menu.training() && paused {

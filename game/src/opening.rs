@@ -1,5 +1,6 @@
 //! What comes before each set: a flight of the camera around the ring under the number of the set, READY, and FIGHT
 //! (0x80017d30 of SLPM-86033).
+use crate::ending::View;
 use anyhow::Result;
 use ok_tobal2_converter::shots::{self, Shot, Shots, Stand};
 use std::path::Path;
@@ -26,8 +27,9 @@ pub enum Word {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cue {
     pub word: Word,
-    /// Where the camera is, unless it is where the fight begins.
+    /// Where the camera is, unless it is that of the fight.
     pub stand: Option<Stand>,
+    pub view: View,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -98,7 +100,7 @@ impl Opening {
             };
             shot[at.min(last)]
         });
-        Cue { word, stand }
+        Cue { word, stand, view: View::Fight }
     }
 }
 
@@ -150,6 +152,6 @@ mod tests {
     fn an_older_pak_opens_without_a_flight() {
         let mut o = Opening::default();
         o.begin(Word::Set(1), false);
-        assert_eq!(o.cue(), Cue { word: Word::Set(1), stand: None });
+        assert_eq!(o.cue(), Cue { word: Word::Set(1), ..Cue::default() });
     }
 }

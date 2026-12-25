@@ -2,6 +2,7 @@
 //! `crate::rules`; the disc's data is the pak's `assets`.
 mod art;
 pub mod backdrop;
+mod ending;
 pub mod frame;
 mod hud;
 mod menu;
@@ -19,6 +20,7 @@ use crate::rules::{
     quest::eye,
 };
 use anyhow::{Context, Result};
+use ending::View;
 use kumite_sdk::{button, Game, Input, Key};
 use menu::{adventure::Panel, Action, Menu, Mode, Screen};
 use ok_pak_common::input::Pad;
@@ -48,6 +50,7 @@ struct Play {
     tick: u32,
     paused: bool,
     opening: opening::Opening,
+    ending: ending::Ending,
     sound: sound::Sound,
     /// A match was loaded in this tick.
     loaded: bool,
@@ -58,6 +61,10 @@ struct Play {
     guards: bool,
     /// Buttons that did something else than strike, for as long as they are held.
     spent: u8,
+    /// What both hold now.
+    held: [Pad; 2],
+    /// What the winner is about to say: who, and in which pose.
+    boast: Option<(usize, usize)>,
     last: Option<([f32; 2], Vec<kumite_sdk::Draw>)>,
 }
 impl Play {
@@ -82,11 +89,14 @@ impl Play {
             tick: 0,
             paused: false,
             opening: opening::Opening::load(root)?,
+            ending: ending::Ending::load(root)?,
             sound: Sound::load(root)?,
             loaded: false,
             fade: None,
             guards: false,
             spent: 0,
+            held: Default::default(),
+            boast: None,
             last: None,
         })
     }
@@ -113,6 +123,7 @@ impl Play {
         }
         // (a fight of a Quest begins at once)
         self.opening.end();
+        self.ending.clear();
         if !self.menu.training() && !quest {
             let word = if self.fight.sudden { opening::Word::Sudden } else { opening::Word::Set(self.menu.set) };
             self.opening.begin(word, self.menu.versus());
@@ -262,6 +273,12 @@ impl Play {
                     self.menu.leave();
                     Action::None
                 }
+                // (what comes after a set ends with this key only)
+                Key::Start if self.ending.view() != View::Fight => {
+                    self.go_on()?;
+                    return Ok(true);
+                }
+                Key::Button(_) if self.ending.view() != View::Fight => return Ok(false),
                 Key::Start | Key::Button(0..=2) if self.fight.ended > hud::VERDICT => self.menu.result(self.fight.winner, self.fight.players.each_ref().map(|p| p.hp)),
                 Key::Left | Key::Right if self.paused && self.menu.training() => {
                     self.menu.dummy = (self.menu.dummy + if key == Key::Left { 3 } else { 1 }) % 4;
@@ -319,6 +336,7 @@ impl Play {
         }
         let mut pads = input.pads.map(pad);
         self.guards = pads[0].buttons & 8 != 0;
+        self.held = [pads[0], pads[1]];
         for &(side, key) in &input.keys {
             if self.press(usize::from(side), key)? {
                 kumite_sdk::release_keys();
@@ -331,9 +349,47 @@ impl Play {
         kumite_sdk::share_keyboard(self.party.is_some() || (self.menu.screen == Screen::Battle && (self.menu.versus() || (self.menu.training() && self.menu.dummy == 3))));
         Ok(())
     }
-    /// Whether the match has another set.
-    fn undecided(&self) -> bool {
-        matches!(self.menu.mode, Mode::Tournament | Mode::Vs) && self.menu.decided(self.fight.winner).is_none()
+    /// Whether there is something to see after a set.
+    fn ends(&self) -> bool {
+        matches!(self.menu.mode, Mode::Tournament | Mode::Vs)
+    }
+    /// From the replay of a set to the next one, or to who has the match, and from there to what comes after it.
+    fn go_on(&mut self) -> Result<()> {
+        let root = Path::new(ROOT);
+        let decided = self.menu.decided(self.fight.winner);
+        let Some(i) = decided.filter(|_| !matches!(self.ending.view(), View::Alone(_))) else {
+            self.ending.clear();
+            self.press(0, Key::Start)?;
+            kumite_sdk::release_keys();
+            return Ok(());
+        };
+        // In a tournament the player is seen, who may have lost.
+        let (who, won) = if self.menu.versus() { (i, true) } else { (0, i == 0) };
+        // (whoever holds a direction chooses the pose with it: 0x80071580)
+        let pad = self.held[who];
+        let way = [pad.left, pad.down, pad.right, pad.up].iter().position(|on| *on).map(|i| 3 - i);
+        let which = way.unwrap_or((self.tick.wrapping_mul(1664525) >> 16) as usize & 3);
+        self.ending.alone(root, &mut self.fight, who, won, which)?;
+        self.scene.star(root, self.fight.players[who].model)?;
+        self.boast = won.then_some((self.fight.players[who].pick.slot, which));
+        self.fade = Some(0);
+        Ok(())
+    }
+    /// What both are heard with in this tick of what comes after a set.
+    fn voices(&mut self) {
+        let root = Path::new(ROOT);
+        if let Some((slot, which)) = self.boast.take() {
+            self.sound.boast(root, slot, which);
+        }
+        let alone = match self.ending.view() {
+            View::Alone(who) => Some(who),
+            _ => None,
+        };
+        for (i, p) in self.fight.players.iter().enumerate() {
+            if alone.is_none_or(|who| who == i) {
+                self.sound.heard(root, self.menu.arena, &p.heard);
+            }
+        }
     }
     /// Whether the hero of a Quest has won the fight.
     fn won(&self) -> bool {
@@ -470,13 +526,32 @@ impl Play {
         if self.paused {
             return Ok(());
         }
+        if self.ending.view() != View::Fight {
+            if self.ending.step(&mut self.fight) {
+                self.voices();
+            } else {
+                self.go_on()?;
+            }
+            return Ok(());
+        }
         self.round.step(&mut self.fight, &mut self.menu, [pads[0], pads[1]]);
         self.look();
         self.persist()?;
+        if self.ends() && self.fight.ended <= hud::VERDICT {
+            self.ending.record(&self.fight);
+        }
         if self.fight.ended > 120 && matches!(self.menu.mode, Mode::Demo | Mode::Replay) {
             self.menu.leave();
-        } else if self.fight.ended > hud::VERDICT && (self.won() || self.undecided()) {
-            // (the hero of a Quest just goes on, and so do sets)
+        } else if self.fight.ended > hud::VERDICT && self.ends() {
+            if self.fight.repeats() {
+                self.ending.replay(&mut self.fight);
+                self.voices();
+            } else {
+                self.go_on()?;
+            }
+            return Ok(());
+        } else if self.fight.ended > hud::VERDICT && self.won() {
+            // (the hero of a Quest just goes on)
             self.press(0, Key::Start)?;
         } else if self.fight.ended > hud::VERDICT + 200 {
             // (the original does not wait for a button for ever)
@@ -510,7 +585,11 @@ impl Play {
         } else if let Some(party) = &self.party {
             self.scene.party(&mut p, view, Path::new(ROOT), party, &self.menu)?;
         } else {
-            self.scene.paint(&mut p, view, &self.fight, &self.menu, self.paused, self.opening.cue(), self.tick);
+            let mut cue = self.opening.cue();
+            if self.ending.view() != View::Fight {
+                (cue.view, cue.stand) = (self.ending.view(), self.ending.stand());
+            }
+            self.scene.paint(&mut p, view, &self.fight, &self.menu, self.paused, cue, self.tick);
             if self.menu.screen == Screen::Battle {
                 hud::status(&mut p, view, &self.menu, &self.round, &self.fight, self.paused);
             }

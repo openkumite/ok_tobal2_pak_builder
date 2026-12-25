@@ -45,6 +45,7 @@ use ok_tobal2_converter::{
     bodies::{Frame, Neck},
     geometry::Dimensions,
 };
+pub mod after;
 pub mod camera;
 pub mod group;
 pub mod guest;
@@ -444,6 +445,18 @@ impl Motion {
     }
 }
 
+/// Give clips that do not turn the head or the paws the angles they have in the stance.
+fn settle<'a>(neck: Neck, rest: &[Vec3; SLOTS], poses: impl Iterator<Item = &'a mut Pose>) {
+    let slots: &[usize] = match neck {
+        Neck::Short => &[],
+        Neck::Beast => &[14, 17, 18],
+        Neck::Long => &[7, 14],
+    };
+    for pose in poses.filter(|p| !p.extra.head) {
+        slots.iter().for_each(|&i| pose.angles[i] = rest[i]);
+    }
+}
+
 #[derive(Clone)]
 struct Library {
     clips: BTreeMap<u16, std::sync::Arc<Motion>>,
@@ -482,18 +495,10 @@ impl Library {
         }
         library
     }
-    /// Give clips that do not turn the head or the paws the angles they have in the stance.
     fn settle(&mut self) {
         let rest = self.clips[&self.idle].frames[0].angles;
-        let slots: &[usize] = match self.frame.neck {
-            Neck::Short => &[],
-            Neck::Beast => &[14, 17, 18],
-            Neck::Long => &[7, 14],
-        };
         // (those of a fight before are settled)
-        for pose in self.clips.values_mut().filter_map(|c| std::sync::Arc::get_mut(c)).flat_map(|c| &mut c.frames).filter(|p| !p.extra.head) {
-            slots.iter().for_each(|&i| pose.angles[i] = rest[i]);
-        }
+        settle(self.frame.neck, &rest, self.clips.values_mut().filter_map(|c| std::sync::Arc::get_mut(c)).flat_map(|c| &mut c.frames));
     }
     /// Some clips of a bank for the body of another fighter.
     fn some(root: &Path, id: u16, tables: &[u8], shared: &Moves<'_>, skeleton: &Dimensions, disc: Disc, ids: &std::collections::BTreeSet<u16>) -> Result<Vec<(u16, Motion)>> {

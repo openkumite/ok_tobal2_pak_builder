@@ -398,6 +398,12 @@ follows, which both begin with a second of Hyper. Nobody winning that is for the
 more matches in a row, else by chance. A second on the clock has 64 ticks, and its last six blink. A tournament shows
 the time of all its fights; losing a match takes the time of that match back.
 
+[After a set](../game/src/ending.rs) that one has won, unless the time was up, its last 165 ticks are shown once more
+from another side, on one of seven paths of record 922. After the last set the winner is alone in the middle of the
+ring in one of four poses, with a finer mesh and a voice where there are any, and the camera comes near on one of nine
+paths. Up, right, down or left, held as this begins, chooses the pose. In a tournament the player who has lost is seen
+instead. Start goes on.
+
 The [panorama reader](../game/src/backdrop.rs) places the sky
 tiles separately from the arena mesh. They turn with the camera by the disc's
 own angles and repeat around the ring.
@@ -462,8 +468,8 @@ What is our own and may differ from the PS1 game:
   hold staggers.
 - Polygon order (a depth buffer is used).
 - The effects of single moves (four clips have one), and where the sparks of a spell go by chance.
-- The camera during throws, the replay and the pose of the winner, and the place of the one behind the
-  character selection.
+- The camera during throws, and the place of the one behind the character selection.
+- The winner's lips do not move, there is no music for that scene, and the longer dance some fighters have is left out.
 - The camera and the walk of a party in Quest.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.

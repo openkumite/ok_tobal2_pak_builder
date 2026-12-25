@@ -37,6 +37,30 @@ impl Default for Eye {
 fn part(way: i32, pace: i32) -> i32 {
     (way * pace) >> 12
 }
+/// How far away both would be in the picture with some room around (0x8005dc0c), from where they are seen.
+fn wanted(middles: [Vec3; 2]) -> i32 {
+    // Half of the picture is 256 wide and 240 high, 512 ahead. The original takes these for the angle to its edge.
+    let sides = [(256., 256_f32), (240., 238.)].map(|(half, angle)| (Vec2::new(512., -half).normalize(), (angle * std::f32::consts::TAU / ROUND as f32).sin()));
+    let mut most = (f32::NEG_INFINITY, 0.);
+    for p in middles {
+        for (across, (side, sine)) in [p.x, p.y].into_iter().zip(sides) {
+            let out = side.dot(Vec2::new(across.abs(), p.z));
+            if out > most.0 {
+                most = (out, p.z + (out + ROOM) / sine);
+            }
+        }
+    }
+    (most.1 as i32).max(NEAREST)
+}
+/// Go back from what is looked at until both fighters are in the picture (0x8005bad4). They are measured as the camera
+/// saw them a tick ago, from one point to another.
+pub fn back_off([eye, target]: [Vec3; 2], [from, to]: [Vec3; 2], middles: [Vec3; 2]) -> Vec3 {
+    let (Some(way), Some(ahead)) = ((target - eye).try_normalize(), (to - from).try_normalize()) else { return eye };
+    let right = ahead.cross(Vec3::Y).normalize_or(Vec3::X);
+    let up = right.cross(ahead);
+    let seen = middles.map(|p| p - from).map(|d| Vec3::new(d.dot(right), d.dot(up) * 1.25, d.dot(ahead)));
+    target - way * eye.distance(target).max(wanted(seen) as f32)
+}
 impl Eye {
     /// Its right side on the ground.
     pub fn right(&self) -> Vec2 {
@@ -53,28 +77,13 @@ impl Eye {
         let ground = Vec2::new(d.x, d.z);
         Vec3::new(ground.dot(self.right()), d.y * 1.25, ground.dot(facing(self.yaw)))
     }
-    /// How far away both would be in the picture with some room around (0x8005dc0c).
-    fn wanted(&self, middles: [Vec3; 2]) -> i32 {
-        // Half of the picture is 256 wide and 240 high, 512 ahead. The original takes these for the angle to its edge.
-        let sides = [(256., 256_f32), (240., 238.)].map(|(half, angle)| (Vec2::new(512., -half).normalize(), (angle * std::f32::consts::TAU / ROUND as f32).sin()));
-        let mut most = (f32::NEG_INFINITY, 0.);
-        for p in middles {
-            for (across, (side, sine)) in [p.x, p.y].into_iter().zip(sides) {
-                let out = side.dot(Vec2::new(across.abs(), p.z));
-                if out > most.0 {
-                    most = (out, p.z + (out + ROOM) / sine);
-                }
-            }
-        }
-        (most.1 as i32).max(NEAREST)
-    }
     /// One tick. Where the fighters stand, and where the middles of their bodies are.
     pub fn follow(&mut self, stands: [Vec2; 2], middles: [Vec3; 2]) {
         let seen = middles.map(|p| self.sees(p.with_y(p.y.max(0.))));
         let left = usize::from(seen[1].x < seen[0].x);
         let across = stands[1 - left] - stands[left];
         let turn = if across == Vec2::ZERO { 0 } else { between(self.yaw, heading(-across.perp())) };
-        let wanted = self.wanted(seen);
+        let wanted = wanted(seen);
         let to = ((stands[0] + stands[1]) / 2.).to_array();
         for (at, to) in self.target.iter_mut().zip(to) {
             *at += part(to as i32 - *at, PACE);
@@ -99,6 +108,20 @@ mod tests {
     fn follow(eye: &mut Eye, stands: [Vec2; 2], ticks: usize) {
         let middles = stands.map(|p| Vec3::new(p.x, 1000., p.y));
         (0..ticks).for_each(|_| eye.follow(stands, middles));
+    }
+    #[test]
+    fn a_shot_goes_back_for_both() {
+        let target = Vec3::new(0., 1000., 0.);
+        let eye = Vec3::new(0., 1000., 5000.);
+        let pair = |half: f32| [Vec3::new(-half, 1000., 0.), Vec3::new(half, 1000., 0.)];
+        assert_eq!(back_off([eye, target], [eye, target], pair(300.)), eye);
+        // Wherever it begins, it comes to rest at one distance.
+        let rest = [5000., 12000.].map(|z| {
+            let shot = [eye, target];
+            (0..60).fold(Vec3::new(0., 1000., z), |last, _| back_off(shot, [last, target], pair(4000.)))
+        });
+        assert!(rest[0].z > 8000. && rest[0].distance(rest[1]) < 4., "{rest:?}");
+        assert_eq!(back_off([target; 2], [eye, target], pair(1.)), target);
     }
     #[test]
     fn it_does_not_move_for_small_steps() {
