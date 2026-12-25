@@ -1,5 +1,6 @@
 //! Native match view.
 use super::raster::{self, Frame, Page, Pixel, Vertex};
+use crate::ending::View;
 use crate::opening::Cue;
 use crate::rules::fight::{
     camera::{Eye, HEIGHT},
@@ -336,6 +337,8 @@ pub(super) struct MatchScene {
     blade: Model,
     party: Vec<(usize, Body)>,
     bodies: [Body; 2],
+    /// The winner's, with more faces.
+    star: Option<Body>,
     picks: [Pick; 2],
 }
 impl MatchScene {
@@ -355,6 +358,7 @@ impl MatchScene {
             blade: Model::new(Geometry::tool(&kumite_fs::read(&root.join("parts/1087_000.bin"))?).context("Invalid Tobal 2 blade")?, Vram::default()),
             picks: DEFAULT_MATCH,
             party: Vec::new(),
+            star: None,
             bodies: [Body::load(root, crate::rules::fight::STARTERS[0].models[0])?, Body::load(root, crate::rules::fight::STARTERS[1].models[0])?],
         })
     }
@@ -395,7 +399,13 @@ impl MatchScene {
         }
         Ok(())
     }
+    /// A finer mesh for the one who will be alone.
+    pub fn star(&mut self, root: &Path, model: usize) -> Result<()> {
+        self.star = crate::ending::finer(root, model).map(|id| Body::load(root, id)).transpose()?;
+        Ok(())
+    }
     pub fn select(&mut self, root: &Path, fight: &Fight) -> Result<()> {
+        self.star = None;
         let picks = fight.players.each_ref().map(|p| p.pick);
         for (i, pick) in picks.into_iter().enumerate() {
             if self.picks[i] != pick {
@@ -414,10 +424,19 @@ impl MatchScene {
     fn actors(&mut self, f: &Fight, cue: Cue, cam: Camera) -> &[Pixel] {
         let out = &mut self.frame;
         out.clear_depth();
-        for (body, p) in self.bodies.iter_mut().zip(&f.players) {
-            body.draw(out, &cam, p, &self.stage.lights);
+        if let View::Alone(who) = cue.view {
+            let body = self.star.as_mut().unwrap_or(&mut self.bodies[who]);
+            body.draw(out, &cam, &f.players[who], &self.stage.lights);
+        } else {
+            for (body, p) in self.bodies.iter_mut().zip(&f.players) {
+                body.draw(out, &cam, p, &self.stage.lights);
+            }
         }
         self.stage.ground(out, &cam);
+        if cue.view != View::Fight {
+            self.said.after(out, &self.hud, &self.fonts, f, cue.view);
+            return &out.pixels;
+        }
         self.blade.blades(out, &self.stage.lights, &f.missiles, |p| cam.project(p));
         for spell in f.missiles.seen() {
             super::hud::spell(out, &self.hud, 1., spell, |p| cam.project(p));
@@ -589,7 +608,7 @@ mod tests {
         for x in [26, 215, 296, 485] {
             assert!(initial[59 * W + x][1] > 200);
         }
-        assert_ne!(&scene.render(&f, Cue { word: Word::Ready, stand: None })[216 * W..256 * W], &initial[216 * W..256 * W]);
+        assert_ne!(&scene.render(&f, Cue { word: Word::Ready, ..Cue::default() })[216 * W..256 * W], &initial[216 * W..256 * W]);
         assert_eq!(scene.render(&f, Cue::default()), initial);
         for _ in 0..240 {
             let pads = [0, 1].map(|i| f.cpu(i, crate::rules::fight::mind::Foe::usual(1)));

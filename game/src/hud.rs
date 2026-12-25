@@ -4,6 +4,7 @@ use super::{
     raster::{self, Frame, Page},
     session::Round,
 };
+use crate::ending::View;
 use crate::opening::Word;
 use crate::rules::fight::missile::Projectile;
 use crate::rules::{
@@ -62,22 +63,23 @@ pub struct Captions {
     /// Matches won in a row; in versus all of this meeting, zero too.
     wins: [Option<u16>; 2],
     versus: bool,
-    /// Who has the match if nobody wins this set.
-    tie: Option<usize>,
+    /// Who has the match with this set.
+    decided: Option<usize>,
     quest: bool,
     bottom: &'static str,
     paused: bool,
     lit: bool,
+    blinks: bool,
 }
 impl Captions {
-    pub fn of(m: &Menu, paused: bool, tick: u32) -> Self {
+    pub fn of(m: &Menu, winner: Option<usize>, paused: bool, tick: u32) -> Self {
         let versus = m.mode == Mode::Vs;
         Self {
             stage: (m.mode == Mode::Tournament).then_some(m.round + 1),
             time: (m.mode == Mode::Tournament).then_some(m.time[0]),
             wins: m.victories.map(|n| (versus || n > 0).then_some(n)),
             versus,
-            tie: m.decided(None),
+            decided: winner.or(m.decided(None)),
             quest: m.mode == Mode::Quest,
             bottom: match m.mode {
                 Mode::Replay => "REPLAY",
@@ -86,6 +88,7 @@ impl Captions {
             },
             paused,
             lit: tick & 0x20 != 0,
+            blinks: tick & 0x10 != 0,
         }
     }
     /// The word over a Quest that waits, and how to leave it.
@@ -148,13 +151,26 @@ impl Captions {
         } else if f.ended > VERDICT && self.quest && f.winner != Some(0) {
             text(Size::Big, (At::Center, 256, 220), "GAME OVER", CAPTION);
         } else if f.ended > VERDICT {
-            let who = match f.winner.or(self.tie) {
-                None => "DRAW".to_string(),
-                Some(i) if self.versus => format!("{} WINS", f.players[i].name),
-                Some(0) => "YOU WIN".to_string(),
-                Some(_) => "YOU LOSE".to_string(),
-            };
-            text(Size::Big, (At::Center, 256, 360), &who, CAPTION);
+            self.belongs(out, mem, fonts, f);
+        }
+    }
+    /// Whom the match belongs to.
+    fn belongs(&self, out: &mut Frame, mem: &Vram, fonts: &Fonts, f: &Fight) {
+        let who = match self.decided {
+            None => "DRAW".to_string(),
+            Some(i) if self.versus => format!("{} WINS", f.players[i].name),
+            Some(0) => "YOU WIN".to_string(),
+            Some(_) => "YOU LOSE".to_string(),
+        };
+        write(out, mem, fonts, Size::Big, (At::Center, 256, 360), &who, CAPTION);
+    }
+    /// The only words over what comes after a set.
+    pub fn after(&self, out: &mut Frame, mem: &Vram, fonts: &Fonts, f: &Fight, view: View) {
+        match view {
+            View::Fight => {}
+            View::Replay if self.blinks => write(out, mem, fonts, Size::Big, (At::Center, 256, 380), "REPLAY", CAPTION),
+            View::Replay => {}
+            View::Alone(_) => self.belongs(out, mem, fonts, f),
         }
     }
 }

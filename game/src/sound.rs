@@ -128,6 +128,13 @@ impl Sound {
             kumite_sdk::sound(samples);
         }
     }
+    /// What a winner says in one of the four poses.
+    pub fn boast(&mut self, root: &Path, slot: usize, which: usize) {
+        let samples = sound::boasts(slot).and_then(|ids| kumite_fs::read(&root.join(format!("raw/{:04}.bin", ids[which & 3]))).ok()).and_then(|data| sound::boast(&data, RATE).ok());
+        if let Some(samples) = samples {
+            kumite_sdk::sound(&samples);
+        }
+    }
     fn render(&mut self, root: &Path, id: u16) -> Option<Vec<f32>> {
         let effect = Tables::read(&self.tables).ok()?.effect(id)?;
         let files = self.banks.entry(effect.source).or_insert_with(|| {
