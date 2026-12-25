@@ -31,7 +31,6 @@ fn demo_pad(word: u16) -> Pad {
 pub struct Round {
     tape: Vec<u16>,
     index: usize,
-    held: bool,
     pub captured: bool,
     pub combo: u16,
     pub damage: i32,
@@ -102,24 +101,9 @@ impl Round {
                 {
                     q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
                 }
-                // Guard + low throws what was chosen in the bag, or a purple
-                // stone. It must actually reach the target.
-                // In a hold the same buttons strike.
-                let throwing = input[0].buttons & 12 == 12 && !f.held();
-                if throwing {
-                    input[0].buttons = 0;
-                    if !self.held
-                        && let Some(q) = m.progress.quest.as_mut()
-                        && let Some(thing) = q.missile()
-                        && f.hurl(thing)
-                    {
-                        q.throw();
-                        m.dirty = true;
-                        self.held = true;
-                    }
+                if let Some(q) = &m.progress.quest {
+                    f.handle(&q.pack, &mut input[0]);
                 }
-                // (one who guards already throws a moment later)
-                self.held &= throwing;
                 let (hero, yaw) = (&mut f.players[0], m.adventure.eye.yaw);
                 if hero.free.is_some() {
                     hero.free = Some(yaw);
@@ -163,6 +147,9 @@ impl Round {
         let hits = f.hits[0];
         let stunned = f.players[1].stun > 0;
         advance(f, m, input);
+        if let (Mode::Quest, Some(q)) = (m.mode, &mut m.progress.quest) {
+            m.dirty |= f.finish(&mut q.pack);
+        }
         listen(f, m);
         // What the hero throws can meet what lay in the room before the fight.
         if let (Mode::Quest, Some(q), Some(pack)) = (m.mode, &mut m.progress.quest, &f.quest) {
@@ -277,11 +264,7 @@ fn advance(f: &mut Fight, m: &Menu, input: [Pad; 2]) {
     // (a missile that is new or has changed its list is at most a step from a place in the room)
     if flown.len() == f.missiles.all().count() {
         for (p, old) in f.missiles.all_mut().zip(flown) {
-            let open = |x: f32, z: f32| field.valid([origin.x + x, origin.y + z].map(|v| v.round() as i32));
-            if !open(p.pos.x, p.pos.z) && open(old.x, old.z) {
-                let blocked = [!open(p.pos.x, old.z), !open(old.x, p.pos.z)];
-                p.bounce(old, if blocked == [false; 2] { [true; 2] } else { blocked });
-            }
+            p.collide(old, |x, z| field.valid([origin.x + x, origin.y + z].map(|v| v.round() as i32)));
         }
     }
 }
@@ -457,7 +440,7 @@ mod match_tests {
         let locations = m.adventure.field.as_ref().context("field")?.sites.clone();
         let fight = locations.iter().find(|s| matches!(s.event, crate::rules::quest::field::Event::Encounter(_))).context("opponent")?;
         m.progress.quest.as_mut().unwrap().pos = fight.at;
-        m.progress.quest.as_mut().unwrap().stones = 1;
+        m.progress.quest.as_mut().unwrap().pack.keep(items::Item::with(items::Item::STONE, 1));
         m.input(0, Key::Button(0));
         assert_eq!(m.screen, Screen::Battle);
         let slot = m.picks[1].slot;
@@ -484,13 +467,14 @@ mod match_tests {
         }
         assert_eq!((f.winner, f.ended > 200), (Some(1), true));
         std::mem::swap(&mut m.progress, &mut beaten);
+        let q = m.progress.quest.as_mut().context("Quest")?;
+        assert!(q.stones() > 0);
+        // (the opponent may guard or step aside)
+        q.pack.held = Some(items::Item::with(items::Item::STONE, 21));
+        let stones = q.stones() - 20;
         let mut f = Fight::matchup(&root, m.picks)?;
         let mut r = Round::default();
         r.start(&mut f, &m);
-        let stones = m.progress.quest.as_ref().context("Quest")?.stones();
-        assert!(stones > 0);
-        // (the opponent may guard or step aside)
-        m.progress.quest.as_mut().context("Quest")?.stones += 20;
         let mut thrown = 0;
         for tick in 0..1200 {
             if f.ended > 0 {
@@ -498,7 +482,7 @@ mod match_tests {
             }
             f.players[1].hp = 9;
             // (fingers do not land at once: guard comes first)
-            let buttons = [8, 8, 12][(tick % 60).min(2)] * u8::from(tick % 60 < 50);
+            let buttons = [8, 8, 10][(tick % 60).min(2)] * u8::from(tick % 60 < 50);
             let before = m.progress.quest.as_ref().context("Quest")?.stones();
             r.step(&mut f, &mut m, [Pad { buttons, ..Pad::default() }, Pad::default()]);
             thrown += before - m.progress.quest.as_ref().context("Quest")?.stones();

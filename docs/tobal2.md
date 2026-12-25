@@ -120,8 +120,8 @@ another throw. High and low strike. A direction pulls the other one along, for a
 third kind of throw, and two taps back push the other one away.
 One who is held gets away with two taps back, turns the throw around with Guard
 and mid, or strikes with high or low. Guard just before such a strike lands stops
-it (crouch for a low one), and pushing against a pull stops the pull. Quest uses
-Guard plus low for a stone. Mid and high together, `1+2` on
+it (crouch for a low one), and pushing against a pull stops the pull. In Quest the
+buttons with Guard are for what the hero has in the hand. Mid and high together, `1+2` on
 the touch pad, are the fighter's spell. Every one of the ten has one. Tap a
 direction once or twice and press an attack for a directional move. The single tap window lasts ten ticks
 including the initial press. Some attacks accept a follow-up during the move.
@@ -195,7 +195,7 @@ entrance and individual encounter and pickup positions reset once.
    see. Behind the mountains are the crossroads, the hidden village, the shrine and the mines. Five
    rocks open the castle, and after it the last cave opens in Tagaro, which takes all levels away.
 6. Some opponents leave purple stones. For a capture, throw one while
-   standing still with Guard and Low together (B and V). It catches a monster that has a quarter of
+   Guard and High together (B and G), after you took it in the hand. It catches a monster that has a quarter of
    its life or less, even through its guard, and does nothing to others.
    Every throw costs a stone. In the Options
    monster list, F marks a fought opponent and C marks one you can play.
@@ -216,7 +216,12 @@ Saves made before this update count earlier walking and resting time only.
   potion shows only its color until the hero drinks it, and the colors are other ones in every game. Food fills
   stamina, jellies also protect, heal or strengthen for a while, and rotten food poisons. Double makes the next
   item stronger.
-- Outside of the dungeons, Low (V) in the item list puts a thing on the floor. In the warehouse of Tagaro it
+- The hero has one thing in the hand, and carries it visibly. What was on the floor is there first, and Mid in the
+  item list changes it for the chosen thing of the bag. With Guard held, High throws it, Mid eats, drinks or lights it,
+  and Low puts it down, where nobody fights too. Each has its clip from the disc and is done in the middle of that; one
+  who is struck before keeps the thing. Mid alone puts it in the bag, if there is nothing else to do. (The original does
+  that, and the taking, with Guard and Circle, which is our guard.)
+- Low (V) in the item list puts a thing on the floor. In the warehouse of Tagaro it
   stays, 32 things at most, and the priest remembers it too. In the village it stays until a saved quest is
   loaded, and elsewhere until the hero leaves. In a party each hero has their own things there.
 - The things of a shop lie on its floor. The hero takes one and talks to the keeper, who names the price of all that is
@@ -233,7 +238,7 @@ Saves made before this update count earlier walking and resting time only.
   back in need.
 - To mix two things of the bag, press high on the first one and choose the second. Two potions become the one whose
   color is nearest to the sum of both. Two gems add up their plus, and the first one stays; stones only go with stones.
-- Everything can be thrown with Guard and Low, like stones: press low on it in the bag to choose it.
+- Everything can be thrown.
   A potion works on the opponent it hits as on one who drinks it: it heals, hurts, poisons, puts to sleep, changes size or
   levels, and then the hero knows it. Food does one point of damage and falls down.
   A gem hurts nobody. The opponent wears it from then on, up to five of them, so a bad gem makes it weaker. An empty
@@ -241,7 +246,7 @@ Saves made before this update count earlier walking and resting time only.
   gems, and the bad ones have become up to four better.
   Both hands lift the thing and throw it straight ahead. It flies in an arc, and dynamite goes off on whom it hits. What
   misses bounces off walls and the floor, does no harm any more and stays there. If it meets something on the floor
-  before that, and the two mix, the one on the floor takes it up. One who is struck before the throw drops the thing.
+  before that, and the two mix, the one on the floor takes it up.
 - In a dungeon the corner of the picture has a map, as in the original. It gets the tiles the hero comes near: walls are
   light blue, gates, doors and the hole down are red, and the arrow is the hero. Super shows the whole floor. The map is
   empty again after a game is left and continued. A party has none.

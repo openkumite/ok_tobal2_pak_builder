@@ -3,7 +3,7 @@ use super::{
     board::{self, Said},
     world::RELICS,
 };
-use crate::rules::fight::missile::Thing;
+use crate::rules::fight::missile::{Deed, Thing};
 use ok_tobal2_converter::rules::{Enemy, Item as Row, Rules, Use, COLORS, FILE};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{path::Path, sync::OnceLock};
@@ -395,8 +395,8 @@ pub struct Pack {
     pub shop: Vec<Item>,
     /// And whose shop it is, by its map.
     pub(super) stocked: u8,
-    /// The number of the item that is thrown next. Without one it is a stone.
-    hand: u8,
+    /// What the hero has in the hand, which is not in the bag (+6524).
+    pub held: Option<Item>,
     pub xp: [u16; 8],
     pub levels: [u8; 8],
     pub gold: u32,
@@ -444,7 +444,7 @@ impl Default for Pack {
             gems: [None; 5],
             shop: Vec::new(),
             stocked: 0,
-            hand: 0,
+            held: None,
             xp: [0; 8],
             levels: [1; 8],
             gold: 0,
@@ -673,17 +673,69 @@ impl Pack {
         true
     }
     pub fn stones(&self) -> usize {
-        self.bag.iter().filter(|i| i.id() == Item::STONE).map(|i| i.plus().max(1) as usize).sum()
+        self.bag.iter().chain(&self.held).filter(|i| i.id() == Item::STONE).map(|i| i.plus().max(1) as usize).sum()
     }
-    /// Choose what is thrown next.
+    /// Take something of the bag in the hand, for what is there (0x800a6094).
     pub fn arm(&mut self, i: usize) {
-        let Some(&item) = self.bag.get(i) else { return self.said.hear(board::REFUSED) };
-        // (the first one of a kind is thrown first)
-        if let Some(first) = self.bag.iter().position(|other| other.id() == item.id()) {
-            self.bag.swap(first, i);
+        match (self.bag.get_mut(i), self.held.take()) {
+            (Some(slot), Some(held)) => self.held = Some(std::mem::replace(slot, held)),
+            (Some(_), None) => self.held = Some(self.bag.remove(i)),
+            (None, Some(held)) => {
+                self.bag.push(held);
+            }
+            (None, None) => return self.said.hear(board::REFUSED),
         }
-        self.hand = if item.id() == Item::STONE { 0 } else { item.id() };
-        self.said.both(board::HAND, "Guard + Low in a fight");
+        self.said.hear(board::HAND);
+    }
+    /// Something goes into the bag, or into the hand if that is full.
+    pub fn keep(&mut self, item: Item) {
+        if !self.insert(item) && self.held.is_none() {
+            self.held = Some(item);
+        }
+    }
+    /// Out of the hand into the bag (0x8002e4f4). False if that is full.
+    pub fn stow(&mut self) -> bool {
+        let Some(item) = self.held else { return true };
+        if !self.insert(item) {
+            self.said.both(board::REFUSED, "Bag is full");
+            return false;
+        }
+        self.held = None;
+        self.said.both(board::HAND, "Put item in bag.");
+        true
+    }
+    /// What the buttons do with the thing in the hand while the guard is up (0x8003a1b0, 0x8002e364).
+    pub fn deed(&self, buttons: u8) -> Option<Deed> {
+        let row = self.held?.row()?;
+        match buttons {
+            10 => Some(Deed::Throw),
+            12 => Some(Deed::Drop),
+            9 => match row.action {
+                Use::Nothing | Use::Throw => None,
+                Use::Potion => Some(Deed::Drink),
+                Use::Dynamite => Some(Deed::Light),
+                _ => Some(Deed::Eat),
+            },
+            _ => None,
+        }
+    }
+    /// The hands have done it.
+    pub fn did(&mut self, deed: Deed, hp: &mut u16) {
+        match deed {
+            Deed::Take => {}
+            Deed::Throw => self.hurl(),
+            Deed::Drop => self.held = None,
+            Deed::Drink | Deed::Eat | Deed::Light => {
+                let Some(item) = self.held.take() else { return };
+                let n = self.bag.len();
+                self.bag.insert(0, item);
+                self.use_item(0, hp, None);
+                // (a bone is left, or it is not paid)
+                if self.bag.len() > n {
+                    self.held = Some(self.bag.remove(0));
+                }
+            }
+        }
     }
     /// The hero saw what a potion does.
     pub fn learned(&mut self, id: u8) {
@@ -691,24 +743,20 @@ impl Pack {
             self.known.push(id);
         }
     }
-    /// What is thrown next beside stones: its name, how many there are and their damage.
+    /// What is in the hand: its name, how many there are and what it does.
     pub fn ready(&self) -> Option<(String, usize, Thing)> {
-        let mut all = self.bag.iter().filter(|i| i.id() == self.hand);
-        let item = *all.next()?;
-        Some((self.name(item), 1 + all.count(), self.thing(item)?))
+        let item = self.held?;
+        let n = if item.id() == Item::STONE { item.plus().max(1) as usize } else { 1 };
+        Some((self.name(item), n, self.thing(item)?))
     }
     /// An item to throw.
     pub fn thing(&self, item: Item) -> Option<Thing> {
         let row = item.row()?;
         Some(Thing { item, kind: self.kind(item) as u8, damage: row.damage.into(), blast: row.action == Use::Dynamite })
     }
-    pub fn stone() -> Thing {
-        Thing { item: Item::with(Item::STONE, 1), kind: Item::new(Item::STONE).row().map_or(0, |r| r.kind), damage: 0, blast: false }
-    }
+    /// It is thrown. Of some stones that is one.
     pub fn hurl(&mut self) {
-        if let Some(i) = self.bag.iter().position(|i| i.id() == self.hand) {
-            self.bag.remove(i);
-        }
+        self.held = self.held.filter(|i| i.id() == Item::STONE && i.plus() > 1).map(|i| Item::with(Item::STONE, i.plus() - 1).owned(i.unpaid()));
     }
     /// Mix two potions to the one with the nearest color, or add the plus of a gem to another one (0x80093e8c).
     pub fn mix(&mut self, first: usize, second: usize) {
@@ -740,15 +788,6 @@ impl Pack {
             (1..=Item::LAST_POTION).min_by_key(|&id| (away(id), self.color(Item::new(id)))).map(Item::new)
         } else {
             None
-        }
-    }
-    pub fn throw(&mut self) {
-        let Some(i) = self.bag.iter().position(|i| i.id() == Item::STONE) else { return };
-        match self.bag[i].plus() {
-            2.. => self.bag[i] = Item::with(Item::STONE, self.bag[i].plus() - 1),
-            _ => {
-                self.bag.remove(i);
-            }
         }
     }
     /// One of the items from `first` on that a dungeon has.
@@ -821,7 +860,7 @@ impl Pack {
     }
     /// What the hero took in the shop and has not paid (0x80094ce4).
     pub fn owes(&self) -> u32 {
-        self.bag.iter().chain(self.gems.iter().flatten()).filter(|i| i.unpaid()).map(|i| i.price()).sum()
+        self.bag.iter().chain(&self.held).chain(self.gems.iter().flatten()).filter(|i| i.unpaid()).map(|i| i.price()).sum()
     }
     /// Pay it all.
     pub fn pay(&mut self) {
@@ -830,12 +869,13 @@ impl Pack {
             return self.said.both(board::REFUSED, "Not enough Mol");
         }
         self.gold -= sum;
-        self.bag.iter_mut().chain(self.gems.iter_mut().flatten()).for_each(|i| *i = i.owned(false));
+        self.bag.iter_mut().chain(&mut self.held).chain(self.gems.iter_mut().flatten()).for_each(|i| *i = i.owned(false));
         self.said.hear(board::DONE);
     }
     /// What is not paid stays in the shop.
     pub(super) fn give_back(&mut self) {
         self.bag.retain(|i| !i.unpaid());
+        self.held = self.held.filter(|i| !i.unpaid());
         self.gems.iter_mut().for_each(|g| *g = g.filter(|i| !i.unpaid()));
         self.measure();
     }
@@ -864,7 +904,7 @@ impl Pack {
     }
     /// The priest, or a White potion, makes cursed gems usual ones.
     pub fn bless(&mut self) {
-        for gem in self.gems.iter_mut().flatten().chain(&mut self.bag) {
+        for gem in self.gems.iter_mut().flatten().chain(&mut self.bag).chain(&mut self.held) {
             gem.0 &= !Item::CURSED;
         }
         self.status.poison = 0;
@@ -1071,9 +1111,9 @@ impl Pack {
         let amount = i32::from(row.amount);
         let dose = self.dose();
         match row.action {
-            _ if item.id() == Item::STONE => return self.arm(i),
-            Use::Nothing => return self.said.hear(board::REFUSED),
-            Use::Throw | Use::Dynamite => return self.arm(i),
+            Use::Nothing | Use::Throw => return self.said.hear(board::REFUSED),
+            // (0x80091afc)
+            Use::Dynamite => *hp = hp.saturating_sub(200),
             Use::Potion => {
                 self.drink(item.id(), amount, hp);
                 self.learned(item.id());
@@ -1260,10 +1300,12 @@ mod tests {
         p.insert(Item::with(Item::STONE, 3));
         p.insert(Item::with(Item::STONE, 2));
         assert_eq!((p.bag.len(), p.stones()), (1, 5));
-        for _ in 0..5 {
-            p.throw();
+        p.arm(0);
+        for left in (0..5).rev() {
+            p.hurl();
+            assert_eq!(p.stones(), left);
         }
-        assert!(p.bag.is_empty());
+        assert!(p.bag.is_empty() && p.held.is_none());
     }
     #[test]
     fn old_saves_keep_what_they_had() -> anyhow::Result<()> {
@@ -1338,14 +1380,30 @@ mod tests {
         assert_eq!(drunk(&mut p, Item::new(30), 0)[..2], ["Equipped cursed gem", "Cured"]);
         p.gems[0] = None;
         p.calm();
-        // A bone is thrown when it was chosen, and stones otherwise.
+        // What is chosen changes places with what is in the hand.
+        let (bone, stones, meat) = (Item::new(Item::BONE), Item::with(Item::STONE, 2), Item::new(42));
+        p.bag = vec![bone, stones, meat];
+        assert_eq!((p.ready(), p.deed(10)), (None, None));
+        p.arm(0);
+        assert_eq!(p.ready(), Some(("Sm Bone".into(), 1, Thing { item: bone, kind: 42, damage: 30, blast: false })));
+        assert_eq!([8, 9, 10, 12].map(|b| p.deed(b)), [None, None, Some(Deed::Throw), Some(Deed::Drop)]);
+        p.arm(0);
+        assert_eq!((p.held, p.bag.clone()), (Some(stones), vec![bone, meat]));
+        p.did(Deed::Throw, &mut 100);
+        assert_eq!((p.stones(), p.stow(), p.bag.len()), (1, true, 3));
+        p.arm(1);
+        assert_eq!(p.deed(9), Some(Deed::Eat));
+        p.did(Deed::Eat, &mut 100);
+        assert_eq!((p.held, p.bag.len()), (None, 2));
+        // One that is not paid stays there, and dynamite is for others.
+        p.held = Some(meat.owned(true));
+        p.did(Deed::Eat, &mut 100);
+        assert!(p.held.is_some() && p.owes() > 0);
+        p.held = Some(Item::new(58));
         let mut hp = 100;
-        p.bag = vec![Item::new(Item::BONE), Item::with(Item::STONE, 1)];
-        assert_eq!(p.ready(), None);
-        p.use_item(0, &mut hp, None);
-        assert_eq!(p.ready(), Some(("Sm Bone".into(), 1, Thing { item: Item::new(Item::BONE), kind: 42, damage: 30, blast: false })));
-        p.hurl();
-        assert_eq!((p.ready(), p.stones()), (None, 1));
+        assert_eq!(p.deed(9), Some(Deed::Light));
+        p.did(Deed::Light, &mut hp);
+        assert_eq!((hp, p.held), (0, None));
         Ok(())
     }
     #[test]

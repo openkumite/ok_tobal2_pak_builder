@@ -1,5 +1,9 @@
 //! Controller-driven field interaction and inventory screens.
 use super::{shift, Action, Key, Menu, Screen};
+use crate::rules::fight::{
+    missile::{self, Deed, Missiles, Projectile},
+    Fighter,
+};
 use crate::rules::{
     fight::{Pick, HEALTH},
     quest::{
@@ -11,6 +15,7 @@ use crate::rules::{
         Quest,
     },
 };
+use glam::Vec3;
 use ok_pak_common::input::Pad;
 use std::path::{Path, PathBuf};
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -62,8 +67,16 @@ pub struct Adventure {
     pub lines: Vec<String>,
     pub line: usize,
     dialogue: Vec<u8>,
+    /// What the hero has let go and does not lie yet.
+    pub air: Vec<Projectile>,
     /// The door that swings open, where it leads to, and what to say then.
     opening: Option<(usize, Way, &'static str)>,
+}
+impl Adventure {
+    /// What is still in the air stays where the hero leaves.
+    fn gather(&mut self, q: &mut Quest) {
+        q.litter.extend(self.air.drain(..).filter_map(|p| p.lies()));
+    }
 }
 // Preserve explicit line breaks in the converted messages and wrap long
 // lines before pagination. The English prologue uses five rows per page.
@@ -240,6 +253,36 @@ impl Menu {
         }
         self.field_go(|q, field| q.stride(field, by))
     }
+    /// One tick of the hero's hands where nobody fights, and of what they let go.
+    pub fn handle(&mut self, hero: &mut Fighter, missiles: &mut Missiles) {
+        missiles.release(0, hero);
+        let (a, Some(q)) = (&mut self.adventure, &mut self.progress.quest) else { return };
+        let here = Vec3::new(q.pos[0] as f32, 0., q.pos[1] as f32);
+        a.air.extend(missiles.take().into_iter().map(|mut p| {
+            p.pos += here;
+            p
+        }));
+        if let Some(deed) = hero.finish(&mut q.pack, &mut q.hp) {
+            self.dirty = true;
+            if deed == Deed::Take {
+                q.pick_up();
+            }
+        }
+        let Some(field) = &a.field else { return };
+        a.air.retain_mut(|p| {
+            let still = p.drift(|x, z| field.valid([x, z].map(|v| v.round() as i32)));
+            for (item, at) in &mut q.litter {
+                if let Some(mixed) = p.meets(Vec3::new(at[0] as f32, missile::REST, at[1] as f32), *item, &q.pack) {
+                    *item = mixed;
+                    return false;
+                }
+            }
+            if still {
+                q.litter.extend(p.lies());
+            }
+            !still
+        });
+    }
     /// One tick of the camera: `fighter` is the hero in a fight, about its middle.
     pub fn look(&mut self, fighter: Option<([f32; 2], [f32; 2])>) {
         let a = &mut self.adventure;
@@ -291,6 +334,7 @@ impl Menu {
         if walk && q.pack.status.out == 0 {
             go(q, field);
             if q.fell {
+                a.gather(q);
                 q.descend(q.pos);
                 return self.explore();
             }
@@ -302,6 +346,7 @@ impl Menu {
             {
                 q.cell = i as u8;
                 q.pending = Some(slot);
+                a.gather(q);
                 return self.explore();
             }
         }
@@ -309,6 +354,7 @@ impl Menu {
     }
     fn arrive(&mut self, way: Way, said: &str) -> Action {
         let Some(q) = &mut self.progress.quest else { return Action::None };
+        self.adventure.gather(q);
         q.travel(way);
         let next = self.explore();
         if !said.is_empty() {
@@ -428,15 +474,19 @@ impl Menu {
                             a.note("RESTED");
                         }
                         Event::Stairs => {
+                            a.gather(q);
                             q.descend(a.field.as_ref().map_or(q.pos, |f| f.sites[index].at));
                             return self.explore();
                         }
                         Event::Encounter(slot) => {
                             q.cell = index as u8;
                             q.pending = Some(slot);
+                            a.gather(q);
                             return self.explore();
                         }
                     }
+                } else if q.pack.held.is_some() {
+                    q.pack.stow();
                 }
             }
             Talk => {
@@ -470,11 +520,16 @@ impl Menu {
                 }
             }
             Bag if key == Key::Button(2) => {
-                if !q.put_down(row) {
-                    q.pack.arm(row);
+                q.put_down(row);
+            }
+            Bag => {
+                // (0x800a6094: it is closed when there was nothing in the hand)
+                let empty = q.pack.held.is_none();
+                q.pack.arm(row);
+                if empty && q.pack.held.is_some() {
+                    a.panel(Walk);
                 }
             }
-            Bag => q.pack.use_item(row, &mut q.hp, None),
             Mix(first) => {
                 q.pack.mix(first, row);
                 a.panel(Bag);
@@ -493,6 +548,7 @@ impl Menu {
             Ask(way) => {
                 a.panel(Walk);
                 if row == 0 {
+                    a.gather(q);
                     q.travel(way);
                     return self.explore();
                 }
@@ -523,6 +579,65 @@ mod tests {
     use super::*;
     use crate::rules::{fight::catalog, quest::items::Item};
     use anyhow::{Context, Result};
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_hero_throws_drinks_and_puts_down_where_nobody_fights() -> anyhow::Result<()> {
+        use crate::rules::{
+            fight::{catalog, Fight},
+            quest::items::Item,
+        };
+        use anyhow::Context;
+        let root = PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut m = Menu::new(false);
+        m.roster = catalog(&root)?;
+        m.adventure = Adventure::open(&root);
+        for key in [Key::Down, Key::Down, Key::Start, Key::Start, Key::Start, Key::Back] {
+            m.input(0, key);
+        }
+        m.progress.quest.as_mut().context("Quest")?.visit(Place::Town);
+        m.explore();
+        let mut f = Fight::load(&root)?;
+        // Ticks with these buttons, and what lies there then.
+        let go = |m: &mut Menu, f: &mut Fight, buttons: u8, ticks: usize| {
+            for _ in 0..ticks {
+                let mut pad = Pad { buttons, ..Pad::default() };
+                let q = m.progress.quest.as_ref().unwrap();
+                f.players[0].handle(&q.pack, &mut pad, q.roomy());
+                f.players[0].stroll(pad, 0);
+                m.handle(&mut f.players[0], &mut f.missiles);
+            }
+        };
+        let q = m.progress.quest.as_mut().context("Quest")?;
+        q.litter.clear();
+        (q.hp, q.pack.held) = (100, Some(Item::new(59)));
+        let from = q.pos;
+        go(&mut m, &mut f, 10, 40);
+        let quest = |m: &Menu| m.progress.quest.clone().unwrap();
+        assert_eq!((quest(&m).pack.held, quest(&m).litter.len(), m.adventure.air.len()), (None, 0, 1));
+        // (the buttons do nothing else while they are held)
+        go(&mut m, &mut f, 10, 260);
+        assert_eq!((quest(&m).litter.len(), m.adventure.air.len()), (1, 0));
+        let (item, at) = quest(&m).litter[0];
+        assert!(item == Item::new(59) && distance(at, from) > 1000 * 1000, "{at:?} {from:?}");
+        // It is put down at the feet, and taken from there.
+        let q = m.progress.quest.as_mut().context("Quest")?;
+        q.litter.clear();
+        q.pack.held = Some(Item::new(11));
+        go(&mut m, &mut f, 0, 2);
+        go(&mut m, &mut f, 12, 120);
+        assert_eq!((quest(&m).pack.held, quest(&m).litter.len()), (None, 1));
+        assert_eq!(quest(&m).at_feet().map(|f| f.1), Some(Item::new(11)));
+        go(&mut m, &mut f, 0, 2);
+        assert!(f.players[0].begins(Deed::Take));
+        go(&mut m, &mut f, 0, 60);
+        assert_eq!((quest(&m).pack.held, quest(&m).litter.len()), (Some(Item::new(11)), 0));
+        // The potion heals in the middle of the clip.
+        go(&mut m, &mut f, 9, 4);
+        assert_eq!(quest(&m).hp, 100);
+        go(&mut m, &mut f, 9, 40);
+        assert_eq!((quest(&m).hp, quest(&m).pack.held), (200, None));
+        Ok(())
+    }
     #[test]
     fn long_messages_keep_the_end_of_every_line() {
         let input = "one\ntwo\nthree\nfour\nfive\nsix seven eight nine ten\n01234567890123456789012éEND";
@@ -572,7 +687,7 @@ mod tests {
         q.pos = clerk;
         assert!(q.put_down(0));
         let worth = Item::new(42).worth();
-        assert_eq!((q.offer(), q.pack.bag.len()), (worth, 1));
+        assert_eq!((q.offer(), q.pack.bag.len()), (worth, 0));
         let ask = |m: &mut Menu| {
             // (what lies at the feet comes first)
             m.progress.quest.as_mut().unwrap().litter.iter_mut().filter(|l| !l.0.unpaid()).for_each(|l| l.1 = [12000, 7000]);
@@ -602,6 +717,8 @@ mod tests {
                 m.input(0, Key::Button(0));
             }
         }
+        // (what is to be worn has to be in the bag)
+        assert!(m.progress.quest.as_mut().unwrap().pack.stow());
         for key in [Key::Start, Key::Up, Key::Button(0), Key::Button(0), Key::Button(0)] {
             m.input(0, key);
         }

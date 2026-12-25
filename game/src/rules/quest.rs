@@ -114,6 +114,11 @@ impl Progress {
                 q.terrain = true;
                 q.pack = Pack::new(q.seed);
             }
+            // (the stones of old saves had a place of their own)
+            let stones = std::mem::take(&mut q.stones);
+            if stones > 0 {
+                q.pack.keep(items::Item::with(items::Item::STONE, stones.min(99) as i8));
+            }
             q.face = q.face.map(|v| v.clamp(-eye::ROUND, eye::ROUND));
             if q.face == [0, 0] {
                 q.face = [0, -1];
@@ -704,10 +709,8 @@ mod tests {
         assert_eq!([(Place::Town, meat), (warehouse, gem)].map(|(p, i)| has(&mut q, p, i)), [0, 1]);
         q.pos = q.litter[0].1;
         assert!(q.pick_up());
-        assert_eq!((has(&mut q, warehouse, gem), q.pack.bag.len()), (0, 1));
-        // In a dungeon it is thrown.
+        assert_eq!((has(&mut q, warehouse, gem), q.pack.held), (0, Some(gem)));
         q.visit(Place::Dungeon);
-        assert!(!q.put_down(0));
         // A shop has the same things until the hero was in another one or in a dungeon.
         let stock = |q: &mut Quest, place| {
             q.visit(place);

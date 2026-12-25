@@ -18,7 +18,7 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use glam::{Vec2, Vec3};
 use mind::{Brain, Mind};
-use missile::{Cast, Missiles, Projectile, Thing, THROW};
+use missile::{Cast, Deed, Missiles, Projectile, Thing};
 use ok_pak_common::input::Pad;
 use ok_tobal2_converter::{
     attacks::Attacks,
@@ -580,8 +580,8 @@ impl Library {
         for key in [4, 6, 7, 58, 61, 264, 265, pair::STAGGER.0].into_iter().chain(STEPS.ids()).chain(STOP) {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?.into());
         }
-        if shared.ids().contains(&THROW) {
-            clips.insert(THROW, Motion::read(shared, THROW, skeleton, disc)?.harmless().into());
+        for id in Deed::ALL.map(Deed::clip).into_iter().filter(|id| shared.ids().contains(id)) {
+            clips.insert(id, Motion::read(shared, id, skeleton, disc)?.harmless().into());
         }
         Ok(Self { idle, attacks: rows, directional, clips, guests: Vec::new(), falls, rises, grabs, holds, wrestling, charges, special, steps, brain: None, frame: Frame::default() })
     }
@@ -667,8 +667,12 @@ pub struct Fighter {
     bend: i32,
     /// In a Quest it goes where it wants, seen from a camera with this heading, until an opponent is near.
     pub free: Option<i32>,
-    /// What it is about to throw.
+    /// The thing in its hands, what it is about to do with it, and what it has just done.
     holds: Option<Thing>,
+    deed: Option<Deed>,
+    pub done: Option<Deed>,
+    /// The buttons for that are still held.
+    pressed: bool,
     /// The health it paid for the orb between its hands, and whether it is done with that.
     charge: i32,
     charged: bool,
@@ -743,6 +747,9 @@ impl Fighter {
             bend: 0,
             free: None,
             holds: None,
+            deed: None,
+            done: None,
+            pressed: false,
             charge: 0,
             charged: false,
             cast: false,
@@ -785,10 +792,13 @@ impl Fighter {
     fn roam(&mut self, pad: Pad, camera: i32) {
         let own = eye::heading(self.face);
         let way = toward(pad, camera, own);
+        let last = self.frame >= self.library.clips[&self.id].frames.len();
+        if self.busy() && !last {
+            return self.pace(false, false);
+        }
         if !matches!(self.state, State::Idle | State::Walk) {
             self.state = State::Idle;
         }
-        let last = self.frame >= self.library.clips[&self.id].frames.len();
         let paces = self.library.steps.paces();
         let start = self.library.steps.start;
         let now = (self.state == State::Walk).then_some(self.id);
@@ -1629,9 +1639,24 @@ impl Fight {
             Some(_) => "K.O.",
         }
     }
-    /// Throw a stone, or something that hurts.
-    pub fn hurl(&mut self, thing: Thing) -> bool {
-        self.ended == 0 && self.missiles.free(0) && self.players[0].hurl(thing)
+    /// What the hero of a Quest does with the thing in the hand, before a tick and after it.
+    pub fn handle(&mut self, pack: &Pack, pad: &mut Pad) {
+        let free = self.missiles.free(0);
+        self.players[0].handle(self.quest.as_ref().unwrap_or(pack), pad, free);
+    }
+    pub fn finish(&mut self, pack: &mut Pack) -> bool {
+        let hero = &mut self.players[0];
+        let mut hp = hero.hp.max(0) as u16;
+        let deed = hero.finish(self.quest.as_mut().unwrap_or(pack), &mut hp);
+        hero.hp = hp.into();
+        if deed == Some(Deed::Light) {
+            let at = hero.target(0);
+            self.bursts.push(Burst::new(burst::Kind::Blast, at, self.ticks));
+        }
+        if let Some(own) = &self.quest {
+            pack.held = own.held;
+        }
+        deed.is_some()
     }
     pub fn step(&mut self, mut pads: [Pad; 2]) {
         Burst::go_on(&mut self.bursts);

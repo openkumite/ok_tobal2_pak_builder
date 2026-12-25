@@ -287,8 +287,9 @@ impl MatchScene {
             line(out, 256 - 17 * 8 / 2, 300, "CAPTURED", GOLD);
         }
         if let Some(q) = m.progress.quest.as_ref().filter(|_| f.ended == 0) {
-            if let Some((name, n)) = q.pack.ready().map(|r| (r.0, r.1)).or_else(|| Some(("Capture".into(), q.stones())).filter(|s| s.1 > 0)) {
-                line(out, 28, 440, &format!("Guard+Low {name} x{n}"), WHITE);
+            if let Some((name, n, _)) = q.pack.ready() {
+                let many = if n > 1 { format!(" x{n}") } else { String::new() };
+                line(out, 28, 440, &format!("Guard+High {name}{many}"), WHITE);
             }
             effects(out, 26, 94, &q.pack.status, f.ticks);
             let hp = format!("HP {}", f.players[1].hp);
@@ -346,6 +347,13 @@ impl MatchScene {
             let oriented = if q.place == Place::Palace { Vec3::new(local.z, local.y, -local.x) } else { local };
             view.over(oriented + raised(q.pos, (q.height + q.drop) as f32))
         });
+        let held = player.carried().map(|(at, thing)| (at - world(player.pos) + raised(q.pos, (q.height + q.drop) as f32), thing));
+        let thrown = a.air.iter().filter_map(|p| Some((p.pos + Vec3::Y * field.height(p.lies()?.1) as f32, p.thing?)));
+        for (at, thing) in thrown.chain(held) {
+            if let Some(mesh) = room.things.get_mut(usize::from(thing.kind)) {
+                mesh.lay(out, &self.stage.lights, |p| view.over(at + p));
+            }
+        }
         if let Some(v) = field.villager.filter(|v| v.slot == f.players[1].pick.slot) {
             let at = raised(v.at, field.height(v.at) as f32);
             let villager = &f.players[1];
@@ -431,7 +439,6 @@ impl MatchScene {
                     let help = match state {
                         Panel::Choose(_) => "SELECT GEM",
                         Panel::Mix(_) => "MIX WITH",
-                        _ if q.place == Place::Dungeon => "HIGH: MIX  LOW: THROW",
                         _ => "HIGH: MIX  LOW: DROP",
                     };
                     out.rect([304, 394, 208, 60], [0, 0, 6]);

@@ -12,7 +12,6 @@ use super::{
     world::{self, Way},
     Quest,
 };
-use crate::rules::fight::missile::Thing as Missile;
 use anyhow::{ensure, Context, Result};
 use ok_tobal2_converter::{
     quest::{self, records, Floor, Scene, Tile, TILE},
@@ -875,11 +874,7 @@ impl Quest {
         }
     }
     pub fn stones(&self) -> usize {
-        usize::from(self.stones) + self.pack.stones()
-    }
-    /// What the hero can throw now.
-    pub fn missile(&self) -> Option<Missile> {
-        self.pack.ready().map(|r| r.2).or_else(|| (self.stones() > 0).then(super::items::Pack::stone))
+        self.pack.stones()
     }
     /// Something on the floor that the hero can reach (0x80093590).
     pub fn at_feet(&self) -> Option<(usize, Item)> {
@@ -905,8 +900,13 @@ impl Quest {
     }
     fn take(&mut self, i: usize) {
         let item = self.litter[i].0;
-        if !self.pack.insert(item) {
-            return self.pack.said.both(board::REFUSED, "Bag is full");
+        // (it is in the hand then, 0x80093b1c)
+        if item.id() == Item::MONEY || world::RELICS.contains(&item.id()) {
+            self.pack.insert(item);
+        } else if self.pack.stow() {
+            self.pack.held = Some(item);
+        } else {
+            return;
         }
         let (_, at) = self.litter.remove(i);
         self.story.gifted |= self.place == Place::Town && (item.id(), at) == (world::GIFT, world::GIFT_AT);
@@ -916,15 +916,6 @@ impl Quest {
     pub fn got(&mut self, item: Item) {
         let special = item.id() == Item::MONEY || world::RELICS.contains(&item.id());
         self.pack.said.both(if special { board::GOT } else { board::PICK_UP }, format!("Got {}", self.pack.title(item)));
-    }
-    pub fn throw(&mut self) {
-        if self.pack.ready().is_some() {
-            self.pack.hurl();
-        } else if self.stones > 0 {
-            self.stones -= 1;
-        } else {
-            self.pack.throw();
-        }
     }
 }
 
