@@ -132,20 +132,17 @@ impl Round {
         if m.mode == Mode::Quest
             && let Some(field) = &m.adventure.field
         {
+            // (the walls of the room push fighters too, 0x8009e898)
             let origin = glam::Vec2::from_array(m.adventure.anchor.map(|v| v as f32));
+            let ground = field.height(m.adventure.anchor);
             for (actor, old) in f.players.iter_mut().zip(before) {
-                let valid = |v: glam::Vec2| field.valid((origin + v).to_array().map(|x| x.round() as i32));
-                if !valid(actor.pos) {
-                    let x = glam::Vec2::new(actor.pos.x, old.y);
-                    let z = glam::Vec2::new(old.x, actor.pos.y);
-                    actor.pos = if valid(x) {
-                        x
-                    } else if valid(z) {
-                        z
-                    } else {
-                        old
-                    };
-                }
+                let free = |v: glam::Vec2| {
+                    let at = (origin + v).to_array().map(|x| x.round() as i32);
+                    let (to, _) = field.settle(at, ground)?;
+                    Some(if to == at { v } else { glam::Vec2::from_array(to.map(|v| v as f32)) - origin })
+                };
+                let pos = actor.pos;
+                actor.pos = [pos, glam::Vec2::new(pos.x, old.y), glam::Vec2::new(old.x, pos.y)].into_iter().find_map(free).unwrap_or(old);
             }
         }
         if m.training() && f.hits[0] != hits {

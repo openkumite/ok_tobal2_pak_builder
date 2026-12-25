@@ -133,6 +133,9 @@ fn coords(p: [i32; 2]) -> Vec2 {
 fn world(p: Vec2) -> Vec3 {
     Vec3::new(p.x, 0., p.y)
 }
+fn raised(p: [i32; 2], height: f32) -> Vec3 {
+    Vec3::Y * height + world(coords(p))
+}
 impl MatchScene {
     pub(crate) fn field(&mut self, root: &Path, m: &Menu) -> Result<()> {
         if m.mode != Mode::Quest {
@@ -154,9 +157,10 @@ impl MatchScene {
 
         let cam = Camera::new(f);
         let mid = coords(m.adventure.anchor);
-        let offset = world(mid);
+        let ground = m.adventure.field.as_ref().map_or(0, |l| l.height(m.adventure.anchor)) as f32;
+        let offset = raised(m.adventure.anchor, ground);
         let tall = f.players.iter().map(|p| p.target(3).y.max(p.target(0).y)).fold(1800., f32::max);
-        let view = View { center: mid + cam.center, right: cam.right, distance: (cam.distance * 6.5).max(tall * 2.55), pitch: 0.54, lift: tall * 0.47 };
+        let view = View { center: mid + cam.center, right: cam.right, distance: (cam.distance * 6.5).max(tall * 2.55), pitch: 0.54, lift: ground + tall * 0.47 };
         let out = &mut self.frame;
         if let Some(room) = &mut self.room {
             room.draw(out, &view);
@@ -196,11 +200,12 @@ impl MatchScene {
                 _ => 10240.,
             },
             pitch: if q.place == Place::Palace { 0.42 } else { 0.91 },
-            lift: match q.place {
-                Place::Palace => 2530.,
-                Place::Inn => 3470.,
-                _ => 640.,
-            },
+            lift: q.height as f32
+                + match q.place {
+                    Place::Palace => 2530.,
+                    Place::Inn => 3470.,
+                    _ => 640.,
+                },
         };
         room.draw(out, &view);
         let side = out.margin() as f32;
@@ -213,7 +218,7 @@ impl MatchScene {
             if q.place == Place::Palace || a.panel != Panel::Walk || (q.place == Place::Inn && !q.moving && field.near(q).is_none()) {
                 continue;
             }
-            let anchor = world(coords(s.at));
+            let anchor = raised(s.at, field.height(s.at) as f32);
             let p = view.project(anchor);
             if p.z < 1. || p.x < 12. - side || p.x > 500. + side || p.y < 55. || p.y > 475. {
                 continue;
@@ -232,7 +237,7 @@ impl MatchScene {
         bodies[0].draw_pose(out, player, &self.stage.lights, |p| {
             let local = p - world(player.pos);
             let oriented = if q.place == Place::Palace { Vec3::new(local.z, local.y, -local.x) } else { local };
-            view.project(oriented + world(center))
+            view.project(oriented + raised(q.pos, q.height as f32))
         });
         if q.place == Place::Palace {
             dialogue(out, a.lines.get(a.line).map(String::as_str), tick);
@@ -489,14 +494,19 @@ impl MatchScene {
         let span = ((half.x + 620.) * 2.35 + half.y).max(4100. + half.y).max(height * 2.85);
         let cam = Camera { center, right: Vec2::X, distance: span * (768. / 4112.) };
         let offset = heroes.first().filter(|_| !walking).map_or(Vec2::ZERO, |m| coords(m.adventure.anchor));
+        // (all in one room, and nearly on one level)
+        let ground = heroes.first().map_or(0, |m| match &m.adventure.field {
+            Some(l) if !walking => l.height(m.adventure.anchor),
+            _ => m.progress.quest.as_ref().map_or(0, |q| q.height),
+        }) as f32;
         let view = View {
             center: center + offset,
             right: Vec2::X,
             distance: if walking { span.max(7600.).max(half.y * 4.55 + 4700.) } else { span * 1.18 },
             pitch: if walking { 0.87 } else { 0.51 },
-            lift: 800.,
+            lift: ground + 800.,
         };
-        let project = |p| if heroes.is_empty() { cam.actor(p) } else { view.project(p + world(offset)) };
+        let project = |p| if heroes.is_empty() { cam.actor(p) } else { view.project(p + world(offset) + Vec3::Y * ground) };
         if heroes.is_empty() {
             self.stage.sky.draw(out, cam.right.to_angle());
         } else if let Some(room) = &mut self.room {

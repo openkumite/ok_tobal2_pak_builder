@@ -114,9 +114,8 @@ impl Menu {
             self.page(Screen::Quest, 2);
             return Action::None;
         };
-        if q.pos == [0; 2] || !field.valid(q.pos) {
-            q.pos = field.spawn;
-        }
+        let place = (q.pos != [0; 2]).then(|| field.settle(q.pos, q.height)).flatten();
+        (q.pos, q.height) = place.unwrap_or_else(|| (field.spawn, field.height(field.spawn)));
         q.moving = false;
         self.picks[0] = Pick { slot: q.hero, alternate: q.alternate };
         self.starting_hp = [i32::from(q.hp), HEALTH];

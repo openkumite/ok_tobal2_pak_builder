@@ -206,6 +206,11 @@ The native game currently reuses disc layouts with its own floor order,
 movement boundaries, encounters, item placement, travel links and events.
 The walls, the turns of the floor meshes and their three levels of detail are
 those of the disc, and the hero cannot walk through a wall. Doors stay open.
+The shapes that stop and carry the hero are those of the disc too: beds, houses,
+counters and cut corners push a body away, a step of up to 512 units is climbed,
+and grass, paths and platforms have their height. The same walls hold the
+fighters in an encounter. The original changes the floor when the hero falls
+into the shaft of the stairs; here the hero stops at its rim and needs the key.
 Interaction markers stand in for many objects and NPCs. The complete
 village, story branches, animated objects, generated dungeons, equipment
 and potion catalog, prices, stat growth, failure rules and original camera
@@ -312,7 +317,7 @@ What is our own and may differ from the PS1 game:
   hold staggers.
 - Polygon order (a depth buffer is used) and the damage trail.
 - The effects of single moves (four clips have one) and of spells.
-- Quest encounters use the room meshes with provisional camera and bounds.
+- Quest encounters use the room meshes and walls with a provisional camera.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.
 Options still lacks the original memory card, movie, screen and control menus.
