@@ -492,15 +492,6 @@ impl Menu {
                             a.taught = false;
                             a.talk(q);
                         }
-                        Event::Purify => {
-                            q.pack.bless();
-                            a.note("BLESSED");
-                        }
-                        Event::Rest => {
-                            q.hp = q.pack.max_hp;
-                            q.pack.rested();
-                            a.note("RESTED");
-                        }
                         Event::Stairs => {
                             a.gather(q);
                             q.descend(a.field.as_ref().map_or(q.pos, |f| f.sites[index].at));

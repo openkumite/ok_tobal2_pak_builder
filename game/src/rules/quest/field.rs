@@ -124,8 +124,6 @@ pub enum Event {
     Travel(Way),
     Talk,
     Shop,
-    Rest,
-    Purify,
     Stairs,
     Encounter(usize),
 }
@@ -135,8 +133,6 @@ impl Event {
             Self::Travel(way) => way.name(),
             Self::Talk => "TALK",
             Self::Shop => "TALK",
-            Self::Rest => "REST",
-            Self::Purify => "LIFT CURSE",
             Self::Stairs => "DESCEND",
             Self::Encounter(_) => "FIGHT",
         }
@@ -348,13 +344,11 @@ impl Field {
             }
             Place::Inn => {
                 spawn = [8 * TILE - 680, 10 * TILE - 220];
-                add([7 * TILE + 460, 10 * TILE], Event::Rest, 0);
             }
             Place::Lobby => spawn = spot([793, 188]),
             Place::Town => spawn = center([14, 10]),
             Place::Temple => {
                 spawn = spot([650, 700]);
-                add([7 * TILE + 800, 6 * TILE], Event::Purify, 0);
             }
             Place::Store => spawn = spot([210, 100]),
             Place::Elder => spawn = spot([275, 200]),
@@ -379,12 +373,9 @@ impl Field {
                     let (at, number) = place(Some(who)).or_else(|| place(None)).with_context(|| format!("No place for the last opponent in {room}"))?;
                     add(near(&field, at)?, Event::Encounter(who), number);
                 } else if plan.level.is_none() && q.dungeon != 4 {
-                    let last = *order.last().context("Empty room")?;
-                    let at = match shaft {
-                        Some(tile) => center(tile),
-                        None => beside(last)?,
-                    };
-                    add(at, Event::Stairs, 0);
+                    // (the one that leads to the king of the castle is made of another piece)
+                    let pit = shaft.map(center).or_else(|| order.iter().map(|&t| center(t)).find(|&p| field.ground.shaft(p)));
+                    add(pit.with_context(|| format!("No way down in Quest room {room}"))?, Event::Stairs, 0);
                 }
                 for placed in things {
                     let site = match placed.thing {
@@ -1147,7 +1138,7 @@ mod tests {
                     let ways: Vec<_> = field.sites.iter().filter(|s| s.event == Event::Stairs).collect();
                     // (the small mine has passages)
                     assert_eq!(ways.len(), usize::from(!last && index != 4), "dungeon {index} floor {floor}");
-                    if let Some(way) = ways.first().filter(|_| !(index == 6 && floor == 12)) {
+                    if let Some(way) = ways.first() {
                         assert!(field.ground.shaft(way.at), "dungeon {index} floor {floor}");
                         assert_eq!(first.ground.shaft(way.at), way.after == 0);
                     }

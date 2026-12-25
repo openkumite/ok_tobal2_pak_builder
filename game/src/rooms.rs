@@ -229,7 +229,7 @@ use super::super::{
 use crate::rules::quest::{
     board::{Board, TALL},
     eye::{self, Eye},
-    field::{Event, Place, Plot, Side},
+    field::{Place, Plot, Side},
     items::{Pack, Status, ACROSS, BAG, STATS},
     Quest, DUNGEONS,
 };
@@ -323,29 +323,15 @@ impl MatchScene {
         };
         room.draw(out, &view, field);
         hud::lights(out, &self.hud, &field.lights, tick, |at, v| view.project(raised(at, 0.) + v));
-        let side = out.margin() as f32;
         let bodies = &mut self.bodies;
         for (i, s) in field.sites.iter().enumerate() {
             if !field.open(q, i) {
                 continue;
             }
-            if q.place == Place::Palace || a.panel != Panel::Walk || (q.place == Place::Inn && !q.moving && field.near(q).is_none()) {
-                continue;
-            }
-            let height = field.height(s.at) as f32;
             if let Some(walker) = &s.walker {
+                let height = field.height(s.at) as f32;
                 hud::flame(out, &self.hud, walker, tick, i, |at, v| view.over(raised(at, height) + v));
-                continue;
             }
-            if field.villager.is_some_and(|v| v.at == s.at) {
-                continue;
-            }
-            let anchor = raised(s.at, height);
-            let p = view.project(anchor);
-            if p.z < 1. || p.x < 12. - side || p.x > 500. + side || p.y < 55. || p.y > 475. {
-                continue;
-            }
-            marker(out, p, s.event, tick);
         }
         room.litter(out, q, field, &self.stage.lights, &view);
         let player = &f.players[0];
@@ -556,28 +542,6 @@ fn effects(out: &mut Frame, x: usize, y: usize, status: &Status, tick: u32) {
     let color = [[255, 80, 80], [255, 255, 80], [80, 255, 255], WHITE][tick as usize / 8 % 4];
     small(out, x, y, &status.labels(), color);
 }
-fn marker(out: &mut Frame, p: Vec3, e: Event, tick: u32) {
-    let color = match e {
-        Event::Stairs => [25, 247, 150],
-        Event::Encounter(_) => [255, 36, 33],
-        _ => BLUE,
-    };
-    let (x, y) = (p.x as i32, p.y as i32);
-    if e == Event::Stairs {
-        for i in 0..4 {
-            out.block([x - 9 + i * 3, y - 15 + i * 4], [18 - i * 3, 3], color);
-        }
-        return;
-    }
-    let y = y - 23 + (3. + (tick as f32 * 0.1).sin() * 3.) as i32;
-    diamond(out, x, y, color);
-}
-fn diamond(out: &mut Frame, x: i32, y: i32, color: [u8; 3]) {
-    for n in 0..15 {
-        let r = 7 - (n - 7i32).abs();
-        out.block([x - r, y + n], [1 + 2 * r, 1], if n < 4 { WHITE } else { color });
-    }
-}
 fn bar(out: &mut Frame, s: &str) {
     bar_in(out, 444, s);
 }
@@ -755,18 +719,11 @@ impl MatchScene {
         if heroes.is_empty() {
             out.clear_depth();
         }
-        let side = out.margin() as f32;
         if walking && let Some(field) = &heroes[0].adventure.field {
             let quest = heroes[0].progress.quest.as_ref().context("Missing hero")?;
             for (i, s) in field.sites.iter().enumerate() {
-                if villager.is_some() && field.villager.is_some_and(|v| v.at == s.at) {
-                    continue;
-                }
-                let p = project(world(coords(s.at)));
                 if let Some(walker) = s.walker.as_ref().filter(|_| field.open(quest, i)) {
                     hud::flame(out, &self.hud, walker, tick, i, |at, v| project(raised(at, 0.) + v));
-                } else if field.open(quest, i) && p.z > 1. && (15.0 - side..495. + side).contains(&p.x) && (32.0..446.).contains(&p.y) {
-                    marker(out, p, s.event, tick);
                 }
             }
         }
