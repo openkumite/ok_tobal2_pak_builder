@@ -64,7 +64,7 @@ impl Round {
         f.wins = m.wins;
         f.sets = if matches!(m.mode, Mode::Tournament | Mode::Vs) { m.progress.rounds } else { 0 };
         for (p, hp) in f.players.iter_mut().zip(hp) {
-            p.hp = hp;
+            (p.hp, p.trail) = (hp, hp);
         }
     }
     pub fn step(&mut self, f: &mut Fight, m: &mut Menu, mut input: [Pad; 2]) {
