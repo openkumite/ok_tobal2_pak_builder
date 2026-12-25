@@ -348,6 +348,8 @@ What comes from the disc:
 - [Hitboxes](../game/src/rules/body.rs): 23 spheres along the joints for each of
   the 40 builds. A strike hits with the spheres of its kind, swept from where they
   were a tick ago. The same spheres keep two bodies apart, by weight.
+- Knockdowns: many strikes throw one off its feet who is still alive, each with its own fall,
+  force and distance. So does a spell. The rest make one flinch.
 - Knockback: its force, the friction of one who stands or lies, falls by the side
   and the part that was hit, getting up, and less damage for hits in a row.
 - Of two strikes that meet in one tick, the stronger counts, then the earlier one.
