@@ -7,7 +7,7 @@ use super::{
 };
 use crate::rules::{
     fight::{QUEST_START, STARTERS},
-    quest::{CLOCK, DUNGEONS, LEVELS},
+    quest::{CLOCK, LEVELS},
 };
 use anyhow::Result;
 use ok_tobal2_converter::vram::Vram;
@@ -375,7 +375,7 @@ fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
             text(out, 83, 374, "FOR QUEST DATA", SILVER);
         } else if let Some(q) = &p.quest {
             hud::name(out, mem, m.name(q.hero), 96, 338, false, GOLD);
-            text(out, 97, 367, DUNGEONS.get(q.dungeon).copied().unwrap_or("CLEARED"), ACTIVE);
+            text(out, 97, 367, q.whereabouts(), ACTIVE);
         }
     }
 }

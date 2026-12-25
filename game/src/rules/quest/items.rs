@@ -1,4 +1,5 @@
 //! Items, status and levels of a Quest hero, with the tables of the disc.
+use super::world::RELICS;
 use crate::rules::fight::missile::Thing;
 use ok_tobal2_converter::rules::{Enemy, Item as Row, Rules, Use, COLORS, FILE};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -331,7 +332,10 @@ pub struct Pack {
     #[serde(rename = "potions")]
     known: Vec<u8>,
     luck: u32,
+    /// The dungeons that are won, a bit each.
     pub keys: u8,
+    /// The rocks, the seal and the keys, which take no room in the bag.
+    pub relics: u8,
 }
 fn old() -> u8 {
     0
@@ -361,6 +365,7 @@ impl Default for Pack {
             known: Vec::new(),
             luck: 0,
             keys: 0,
+            relics: 0,
         }
     }
 }
@@ -541,6 +546,10 @@ impl Pack {
     pub fn insert(&mut self, item: Item) -> bool {
         if item.id() == Item::MONEY {
             self.gold = (self.gold + u32::from(item.plus() as u8)).min(MONEY);
+            return true;
+        }
+        if RELICS.contains(&item.id()) {
+            self.relics |= 1 << (item.id() - RELICS.start());
             return true;
         }
         if item.id() == Item::STONE

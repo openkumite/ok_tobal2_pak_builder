@@ -328,9 +328,9 @@ mod match_tests {
             m.input(0, k);
         }
         assert_eq!(m.screen, Screen::Explore);
-        for k in [Key::Back, Key::Button(0), Key::Button(0), Key::Button(1), Key::Button(0)] {
-            m.input(0, k);
-        }
+        m.input(0, Key::Back);
+        m.progress.quest.as_mut().unwrap().visit(crate::rules::quest::field::Place::Dungeon);
+        m.explore();
         let locations = m.adventure.field.as_ref().context("field")?.sites.clone();
         let fight = locations.iter().find(|s| matches!(s.event, crate::rules::quest::field::Event::Encounter(_))).context("opponent")?;
         m.progress.quest.as_mut().unwrap().pos = fight.at;

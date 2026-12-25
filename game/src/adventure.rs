@@ -4,7 +4,9 @@ use crate::rules::{
     fight::{Pick, HEALTH},
     quest::{
         field::{Event, Field, Place},
-        items, Quest,
+        items,
+        world::{self, Gate, Way, Words},
+        Quest,
     },
 };
 use ok_pak_common::input::Pad;
@@ -24,7 +26,8 @@ pub enum Panel {
     Buy,
     Sell,
     Rest,
-    Travel,
+    /// Through this door?
+    Ask(Way),
     /// The hero starved, or the poison won.
     Over,
 }
@@ -92,7 +95,10 @@ impl Adventure {
             }
         }
         if self.lines.is_empty() {
-            self.lines.push(q.place.name().to_owned());
+            if !world::remembers(q.place) {
+                return;
+            }
+            self.lines.push("Want to save?".into());
         }
         self.panel(Panel::Talk);
     }
@@ -117,7 +123,7 @@ impl Menu {
         if let Some(old) = &old {
             field.go_on(old);
         }
-        let place = (q.pos != [0; 2]).then(|| field.settle(q.pos, q.height)).flatten();
+        let place = (q.pos != [0; 2]).then(|| field.land(q.pos, q.height)).flatten();
         (q.pos, q.height) = place.unwrap_or_else(|| (field.spawn, field.height(field.spawn)));
         q.moving = false;
         self.picks[0] = Pick { slot: q.hero, alternate: q.alternate };
@@ -208,9 +214,8 @@ impl Menu {
                 q.descend(q.pos);
                 return self.explore();
             }
-            if let Some(to) = field.enters(q) {
-                q.visit(to);
-                return self.explore();
+            if let Some(way) = field.enters(q) {
+                return self.through(way);
             }
             if q.drop == 0
                 && let Some((i, slot)) = field.meets(q)
@@ -218,6 +223,38 @@ impl Menu {
                 q.cell = i as u8;
                 q.pending = Some(slot);
                 return self.explore();
+            }
+        }
+        Action::None
+    }
+    /// Up to a door, which may be shut.
+    fn through(&mut self, way: Way) -> Action {
+        let a = &mut self.adventure;
+        let Some(q) = &mut self.progress.quest else { return Action::None };
+        self.dirty = true;
+        // (one who has to stay does not ask again at once)
+        q.passed = true;
+        a.line = 0;
+        match q.gate(&way) {
+            Gate::Open(said) => {
+                q.travel(way);
+                let next = self.explore();
+                if !said.is_empty() {
+                    self.adventure.note(said);
+                }
+                return next;
+            }
+            Gate::Ask(question) => {
+                a.lines = vec![question];
+                a.panel(Panel::Ask(way));
+            }
+            Gate::Shut(words) => {
+                a.lines = match words {
+                    Words::None => return Action::None,
+                    Words::Text(text) => vec![text],
+                    Words::Message(group, n) => ok_tobal2_converter::quest::message(&a.dialogue, group, n).map_or_else(Vec::new, |m| pages(&m)),
+                };
+                a.panel(Panel::Talk);
             }
         }
         Action::None
@@ -261,7 +298,7 @@ impl Menu {
                 Buy => items::SHELF,
                 Equip => 5,
                 Shop | Status => 3,
-                Travel => 5,
+                Ask(_) => 2,
                 _ => return Action::None,
             };
             a.row = shift(a.row, prev, n);
@@ -274,16 +311,11 @@ impl Menu {
             Walk => {
                 if matches!(key, Key::Start | Key::Button(2)) {
                     a.panel(Status);
-                } else if key == Key::Button(1) && q.place == Place::Town {
-                    a.panel(Travel);
                 } else if let Some(note) = q.pick_up() {
                     a.note(note);
                 } else if let Some((index, event)) = a.field.as_ref().and_then(|f| f.near(q)) {
                     match event {
-                        Event::Travel(to) => {
-                            q.visit(to);
-                            return self.explore();
-                        }
+                        Event::Travel(way) => return self.through(way),
                         Event::Talk => a.talk(q),
                         Event::Shop => a.panel(Shop),
                         Event::Purify => {
@@ -306,14 +338,7 @@ impl Menu {
                         }
                     }
                 } else {
-                    match q.place {
-                        Place::Town => a.panel(Travel),
-                        Place::Inn => {
-                            q.visit(Place::Lobby);
-                            return self.explore();
-                        }
-                        _ => a.note("MOVE CLOSER"),
-                    }
+                    a.note("MOVE CLOSER");
                 }
             }
             Talk => {
@@ -324,7 +349,7 @@ impl Menu {
                         return self.explore();
                     }
                     a.panel(Walk);
-                    if q.place == Place::Temple {
+                    if world::remembers(q.place) {
                         q.save();
                         q.told = true;
                         a.note("SAVED");
@@ -362,9 +387,12 @@ impl Menu {
                 }
                 a.note(result);
             }
-            Travel => {
-                q.visit([Place::Dungeon, Place::Store, Place::Lobby, Place::Temple, Place::Elder][row]);
-                return self.explore();
+            Ask(way) => {
+                a.panel(Walk);
+                if row == 0 {
+                    q.travel(way);
+                    return self.explore();
+                }
             }
             Shop if row == 2 => a.talk(q),
             Shop => a.panel(if row == 0 { Buy } else { Sell }),
@@ -410,10 +438,8 @@ mod tests {
             m.input(0, Key::Button(0));
         }
         assert_eq!(m.progress.quest.as_ref().unwrap().place, Place::Inn);
-        for key in [Key::Button(0), Key::Button(0), Key::Button(1), Key::Down, Key::Button(0)] {
-            m.input(0, key);
-        }
-        assert_eq!(m.progress.quest.as_ref().unwrap().place, Place::Store);
+        m.progress.quest.as_mut().unwrap().visit(Place::Store);
+        m.explore();
         let pack = &mut m.progress.quest.as_mut().unwrap().pack;
         pack.gold = 200;
         pack.shop = vec![Item::new(42), Item::new(33)];

@@ -260,7 +260,7 @@ impl MatchScene {
             distance: match q.place {
                 Place::Palace => 6150.,
                 Place::Inn => 8130.,
-                Place::Town => 13000.,
+                place if place.wide() => 13000.,
                 _ => 10240.,
             },
             pitch: if q.place == Place::Palace { 0.42 } else { 0.91 },
@@ -347,8 +347,6 @@ impl MatchScene {
                     bar(out, &format!("TAKE {}", bag.name(item)));
                 } else if let Some((_, event)) = field.near(q) {
                     bar(out, event.label());
-                } else if q.place == Place::Town {
-                    bar(out, "HIGH  TRAVEL");
                 }
             }
             Panel::Talk => dialogue(out, a.lines.get(a.line).map(String::as_str), tick),
@@ -369,7 +367,10 @@ impl MatchScene {
                 });
             }
             Panel::Shop => list(out, &["BUY", "SELL", "TALK"], a.row, 149),
-            Panel::Travel => list(out, &[DUNGEONS[q.dungeon], "SHOP", "INN", "TEMPLE", "ELDER"], a.row, 152),
+            Panel::Ask(_) => {
+                dialogue(out, a.lines.first().map(String::as_str), 30);
+                list(out, &["Yes", "No"], a.row, 105);
+            }
             state => {
                 let len = match state {
                     Panel::Equip => 5,
