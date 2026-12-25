@@ -2,43 +2,23 @@
 use super::field::Point;
 use anyhow::Result;
 use ok_tobal2_converter::quest::{self, turned, Floor, Scene, Solid, TILE};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How far a body stays from a wall, and how high it can step.
 pub const RADIUS: i32 = 512;
 
-/// The gates that shut a room while an opponent fights in it (0x8008c19c).
-#[derive(Clone, Debug, Default)]
-pub struct Gates {
-    /// The tile and the side of each.
-    pub at: Vec<(Point, u8)>,
-    /// How high they hang.
+/// One gate, on a side of a tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate {
+    pub tile: Point,
+    pub side: u8,
+    /// How high it hangs.
     pub height: i32,
     shut: bool,
-    /// The first and the last tile of the room behind them.
-    room: Option<[Point; 2]>,
 }
-impl Gates {
+impl Gate {
     /// No gate is seen from this height on.
     pub const UP: i32 = 3072;
-    /// They fall from above.
-    pub fn close(at: Vec<(Point, u8)>, room: Option<[Point; 2]>) -> Self {
-        Self { at, height: Self::UP, shut: true, room }
-    }
-    /// Whether a tile is drawn: while they are shut, only those of the room are (0x8008bfb4, 0x8008af40).
-    pub fn shows(&self, tile: Point) -> bool {
-        !self.shut || self.room.is_none_or(|[a, b]| (0..2).all(|i| (a[i]..=b[i]).contains(&tile[i])))
-    }
-    pub fn open(&mut self) {
-        self.shut = false;
-    }
-    /// One tick (0x80090614).
-    pub fn step(&mut self) {
-        self.height = if self.shut { (self.height - 102).max(0) } else { self.height + 20 };
-        if self.height > Self::UP {
-            self.at.clear();
-        }
-    }
     /// A falling gate stops a body at once.
     fn sill(&self) -> i32 {
         if self.shut {
@@ -46,6 +26,48 @@ impl Gates {
         } else {
             self.height
         }
+    }
+}
+/// The gates that are not open: some shut a room while an opponent fights in it (0x8008c19c), and some the way on until
+/// it is beaten.
+#[derive(Clone, Debug, Default)]
+pub struct Gates {
+    pub all: Vec<Gate>,
+    /// The tiles of the room behind them, if one is closed.
+    room: BTreeSet<Point>,
+}
+impl Gates {
+    /// A gate falls from above, or rises.
+    pub fn set(&mut self, (tile, side): (Point, u8), shut: bool) {
+        match self.all.iter_mut().find(|g| (g.tile, g.side) == (tile, side)) {
+            Some(gate) => gate.shut = shut,
+            None if shut => self.all.push(Gate { tile, side, height: Gate::UP, shut }),
+            None => {}
+        }
+    }
+    /// All that fall are down.
+    pub fn settle(&mut self) {
+        self.all.iter_mut().filter(|g| g.shut).for_each(|g| g.height = 0);
+    }
+    /// Only these tiles are drawn.
+    pub fn close(&mut self, room: BTreeSet<Point>) {
+        self.room = room;
+    }
+    /// Whether a tile is drawn: while a room is closed, only those of the room are (0x8008bfb4, 0x8008af40).
+    pub fn shows(&self, tile: Point) -> bool {
+        self.room.is_empty() || self.room.contains(&tile)
+    }
+    pub fn open(&mut self) {
+        self.room.clear();
+        self.all.iter_mut().for_each(|g| g.shut = false);
+    }
+    pub fn has(&self, tile: Point, side: u8) -> bool {
+        self.all.iter().any(|g| (g.tile, g.side) == (tile, side))
+    }
+    /// One tick (0x80090614).
+    pub fn step(&mut self) {
+        self.all.iter_mut().for_each(|g| g.height = if g.shut { (g.height - 102).max(0) } else { g.height + 20 });
+        self.all.retain(|g| g.height <= Gate::UP);
     }
 }
 
@@ -202,9 +224,9 @@ impl Ground {
                     p = [to[0] + base[0], to[2] + base[1]];
                 }
             }
-            for &(_, turns) in self.gates.at.iter().filter(|g| g.0 == *tile) {
+            for gate in self.gates.all.iter().filter(|g| g.tile == *tile) {
                 for solid in &self.gate {
-                    if let Some(to) = push(&turn(solid, turns), [p[0] - base[0], y + RADIUS - self.gates.sill(), p[1] - base[1]]) {
+                    if let Some(to) = push(&turn(solid, gate.side), [p[0] - base[0], y + RADIUS - gate.sill(), p[1] - base[1]]) {
                         p = [to[0] + base[0], to[2] + base[1]];
                     }
                 }
@@ -269,12 +291,12 @@ mod tests {
         let mut g = ground(vec![Solid::Level(0)]);
         g.gate = vec![aside(&wall(2, 0, true))];
         assert_eq!(g.free([300, -1900], 0), [300, -1900]);
-        g.gates = Gates::close(vec![([0, 0], 0)], None);
+        g.gates.set(([0, 0], 0), true);
         for _ in 0..32 {
             assert_eq!(g.free([300, -1900], 0), [300, -1536]);
             g.gates.step();
         }
-        assert_eq!(g.gates.height, 0);
+        assert_eq!(g.gates.all[0].height, 0);
         g.gates.open();
         let ticks = (0..400).take_while(|_| {
             g.gates.step();
@@ -284,7 +306,7 @@ mod tests {
         for _ in 0..154 {
             g.gates.step();
         }
-        assert!(g.gates.at.is_empty());
+        assert!(g.gates.all.is_empty());
     }
     #[test]
     fn a_slanted_wall_keeps_its_distance() {
