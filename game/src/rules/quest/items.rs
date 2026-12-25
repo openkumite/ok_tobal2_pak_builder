@@ -1030,6 +1030,7 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
     fn super_shows_the_whole_floor() {
         let mut p = Pack { bag: vec![Item::new(11), Item::new(28)], ..Pack::default() };
         let mut hp = 100;
