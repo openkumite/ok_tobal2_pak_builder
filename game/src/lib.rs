@@ -12,7 +12,10 @@ pub mod rules;
 mod session;
 mod sound;
 mod view;
-use crate::rules::fight::{self, catalog, Fight};
+use crate::rules::{
+    fight::{self, catalog, Fight},
+    quest::eye,
+};
 use anyhow::{Context, Result};
 use kumite_sdk::{button, Game, Input, Key};
 use menu::{Action, Menu, Mode, Screen};
@@ -261,6 +264,13 @@ impl Play {
         kumite_sdk::share_keyboard(self.party.is_some() || (self.menu.screen == Screen::Battle && (self.menu.versus() || (self.menu.training() && self.menu.dummy == 3))));
         Ok(())
     }
+    /// The camera of a Quest's fight.
+    fn look(&mut self) {
+        if self.menu.mode == Mode::Quest {
+            let hero = &self.fight.players[0];
+            self.menu.look(Some((hero.pos.to_array(), hero.face.to_array())));
+        }
+    }
     fn step(&mut self, pads: [Pad; 4]) -> Result<()> {
         self.tick = self.tick.wrapping_add(1);
         if self.tick == 1 {
@@ -288,7 +298,16 @@ impl Play {
             {
                 self.menu.prowl(&[at]);
             }
-            let action = self.menu.field_tick(pads[0]);
+            let hero = &mut self.fight.players[0];
+            if let Some(q) = &self.menu.progress.quest {
+                hero.grow(q.pack.status.bulk());
+                hero.face = glam::Vec2::from_array(q.face.map(|v| v as f32)).normalize_or(glam::Vec2::NEG_Y);
+            }
+            let pad = if self.menu.strolls() { pads[0] } else { Pad::default() };
+            let by = hero.stroll(pad, self.menu.adventure.eye.yaw);
+            let whole = |v: glam::Vec2| v.round().to_array().map(|v| v as i32);
+            let action = self.menu.field_stride(whole(by), whole(hero.face * eye::ROUND as f32));
+            self.sound.heard(Path::new(ROOT), self.menu.arena, &hero.heard);
             if self.menu.adventure.panel == menu::adventure::Panel::Over && self.menu.adventure.timer == menu::adventure::GAME_OVER {
                 self.sound.play(Path::new(ROOT), sound::OVER);
             }
@@ -299,13 +318,12 @@ impl Play {
             if self.menu.screen == Screen::Explore
                 && let Some(q) = &self.menu.progress.quest
             {
-                self.fight.players[0].grow(q.pack.status.bulk());
-                self.fight.players[0].explore(glam::Vec2::from_array(q.face.map(|v| v as f32)), q.moving, self.tick);
                 match q.place.villager() {
                     Some(v) => self.fight.players[1].explore(glam::Vec2::from_array(v.face.map(|v| v as f32)), false, self.tick),
                     None => self.fight.players[1].preview(self.tick),
                 }
             }
+            self.menu.look(None);
             return self.persist();
         }
         if self.menu.screen != Screen::Battle {
@@ -322,6 +340,7 @@ impl Play {
             return Ok(());
         }
         if self.countdown > 0 {
+            self.look();
             self.countdown -= 1;
             if self.countdown == 0 {
                 self.sound.play(Path::new(ROOT), sound::FIGHT);
@@ -332,6 +351,7 @@ impl Play {
             return Ok(());
         }
         self.round.step(&mut self.fight, &mut self.menu, [pads[0], pads[1]]);
+        self.look();
         self.persist()?;
         if self.fight.ended > 120 && matches!(self.menu.mode, Mode::Demo | Mode::Replay) {
             self.menu.leave();

@@ -2,6 +2,7 @@
 //! Animation clocks, strikes, volumes and movement come from the disc. Round
 //! rules are provisional.
 use super::quest::{
+    eye,
     items::{self, Pack, Rival},
     Progress,
 };
@@ -115,6 +116,8 @@ struct Steps {
     run: [u16; 8],
     /// The other foot of a run forward.
     foot: u16,
+    /// The slower runs of a Quest, on either foot.
+    jogs: [[u16; 2]; 2],
 }
 /// The shared ones. Many creatures have their own.
 const STEPS: Steps = Steps {
@@ -124,6 +127,7 @@ const STEPS: Steps = Steps {
     start: [174, 466, 466, 466, 468, 464, 464, 464],
     run: [175, 643, 467, 617, 469, 618, 465, 644],
     foot: 176,
+    jogs: [[278, 279], [280, 281]],
 };
 impl Steps {
     /// Of a fighter's table. `has` says whether there is such a move.
@@ -137,12 +141,20 @@ impl Steps {
             start: all(|i| [40, 117, 117, 117, 118, 116, 116, 116][i], STEPS.start),
             run: all(|i| if i == 0 { 41 } else { 118 + i }, STEPS.run),
             foot: or(42, STEPS.foot),
+            jogs: [0, 1].map(|slow| [0, 1].map(|foot| or(43 + 2 * slow + foot, STEPS.jogs[slow][foot]))),
         }
     }
     fn ids(&self) -> impl Iterator<Item = u16> {
-        [self.walk, self.stride, self.dash, self.start, self.run].into_iter().flatten().chain([self.foot])
+        [self.walk, self.stride, self.dash, self.start, self.run].into_iter().flatten().chain([self.foot]).chain(self.jogs.into_iter().flatten())
+    }
+    /// Both feet of a run forward, the fastest first.
+    fn paces(&self) -> [[u16; 2]; 3] {
+        [[self.run[0], self.foot], self.jogs[0], self.jogs[1]]
     }
 }
+/// How fast a run of a Quest begins, and from where on it is the fastest and the next one (0x8002f0c0).
+const RUNS: i32 = 250;
+const PACES: [i32; 2] = [360, 240];
 /// How a run forward stops after either foot.
 const STOP: [u16; 2] = [177, 178];
 /// So long a dash lasts before a run.
@@ -158,6 +170,19 @@ fn eighth(way: u8) -> Option<usize> {
     [1, 5, 4, 6, 2, 10, 8, 9].iter().position(|&w| w == way)
 }
 
+/// How much a Quest's hero turns in a tick, of 4096.
+const VEERS: i32 = 16;
+/// Which way a pad is held in from a body with a heading, by eighths to its left, as seen from a camera.
+fn toward(pad: Pad, camera: i32, own: i32) -> Option<usize> {
+    let x = i32::from(pad.left) - i32::from(pad.right);
+    let z = i32::from(pad.up) - i32::from(pad.down);
+    let way = [[2560, 2048, 1536], [3072, -1, 1024], [3584, 0, 512]][(z + 1) as usize][(x + 1) as usize];
+    (way >= 0).then(|| ((camera + way - own + 256) >> 9 & 7) as usize)
+}
+/// The pad of a fighter on the left that is held in one of those ways.
+fn ahead(way: usize) -> Pad {
+    Pad { right: matches!(way, 0 | 1 | 7), up: (1..4).contains(&way), left: (3..6).contains(&way), down: way > 4, ..Pad::default() }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Pose {
     pub points: [Vec3; 6],
@@ -620,7 +645,9 @@ pub struct Fighter {
     source: Pose,
     queued: Option<(u16, usize)>,
     stats: Stats,
-    /// What it let hear in this tick.
+    /// How fast it runs in a Quest, and how sharp its bend is.
+    speed: i32,
+    bend: i32,
     /// What it is about to throw.
     holds: Option<Thing>,
     /// The health it paid for the orb between its hands, and whether it is done with that.
@@ -691,6 +718,8 @@ impl Fighter {
             queued: None,
             stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
             heard: Vec::new(),
+            speed: 0,
+            bend: 0,
             holds: None,
             charge: 0,
             charged: false,
@@ -716,6 +745,78 @@ impl Fighter {
         } else {
             self.preview(tick);
         }
+    }
+    /// One tick of a Quest's hero without an opponent: the pad is seen from a camera with this heading, and the hero
+    /// turns with it (0x8003ad14, 0x80036154). How far the hero goes.
+    pub fn stroll(&mut self, pad: Pad, camera: i32) -> Vec2 {
+        self.heard.clear();
+        self.pos = Vec2::ZERO;
+        let own = eye::heading(self.face);
+        let way = toward(pad, camera, own);
+        self.history.record(way.map_or_else(Pad::default, ahead), false);
+        if !matches!(self.state, State::Idle | State::Walk) {
+            self.state = State::Idle;
+        }
+        let last = self.frame >= self.library.clips[&self.id].frames.len();
+        let paces = self.library.steps.paces();
+        let start = self.library.steps.start;
+        let now = (self.state == State::Walk).then_some(self.id);
+        let foot = paces.iter().find_map(|p| p.iter().position(|&id| Some(id) == now)).or((now == Some(start[0])).then_some(1));
+        let left = way.is_some_and(|w| (1..4).contains(&w));
+        let right = way.is_some_and(|w| w > 4);
+        let mut turn = 0;
+        let next = if let Some(foot) = foot {
+            self.speed = match way {
+                Some(0 | 1 | 7) => (self.speed + 10).min(512),
+                Some(4) => self.speed - 10,
+                Some(_) => self.speed - if self.speed > PACES[1] { 2 } else { 0 },
+                None => self.speed - 4,
+            };
+            self.bend = match (left, right) {
+                (true, _) => (self.bend + 1).clamp(1, 128),
+                (_, true) => (self.bend - 1).clamp(-128, -1),
+                _ => 0,
+            };
+            turn = self.bend;
+            if self.speed <= 0 {
+                way.map(|w| self.library.steps.walk[w]).or(Some(STOP[foot ^ 1]))
+            } else if last {
+                let pace = PACES.iter().position(|&p| self.speed >= p).unwrap_or(2);
+                Some(paces[pace][foot ^ 1])
+            } else {
+                now
+            }
+        } else {
+            let next = self.gait(last);
+            // (a run is always ahead)
+            let next = next.map(|id| start.iter().position(|&s| s == id && s != start[0]).map_or(id, |_| self.library.steps.walk[way.unwrap_or(0)]));
+            (self.speed, self.bend) = (if next == Some(start[0]) { RUNS } else { 0 }, 0);
+            if next.is_some_and(|id| [self.library.steps.walk, self.library.steps.stride].iter().flatten().any(|&s| s == id)) {
+                // To the side it goes around, and ahead or back it turns to where the camera looks.
+                turn = match (left, right) {
+                    (true, _) => VEERS,
+                    (_, true) => -VEERS,
+                    _ => eye::between(own, camera),
+                };
+            }
+            next
+        };
+        let (id, state) = next.map_or((self.library.idle, State::Idle), |id| (id, State::Walk));
+        if id != self.id || state != self.state || last {
+            self.begin(id, state);
+        }
+        self.face = eye::facing(own + turn.clamp(-VEERS, VEERS));
+        self.pace(last, false);
+        std::mem::take(&mut self.pos)
+    }
+    /// What the pad of a Quest's hero says in a fight: the way it is held in as the opponent has it. With the guard up
+    /// the lower key still crouches.
+    pub fn steer(&self, pad: Pad, camera: i32) -> Pad {
+        if pad.buttons & 8 != 0 {
+            return pad;
+        }
+        let way = toward(pad, camera, eye::heading(self.face)).map_or_else(Pad::default, ahead);
+        Pad { buttons: pad.buttons, start: pad.start, ..way }
     }
     fn begin(&mut self, id: u16, state: State) {
         self.source = self.pose;
@@ -928,7 +1029,7 @@ impl Fighter {
     }
     /// The step to go on with, if any (0x8003ad14, 0x8002f0c0).
     fn gait(&self, last: bool) -> Option<u16> {
-        let Steps { walk, stride, dash: dashes, start, run: runs, foot } = self.library.steps;
+        let Steps { walk, stride, dash: dashes, start, run: runs, foot, .. } = self.library.steps;
         let way = eighth(self.history.held());
         let now = (self.state == State::Walk).then_some(self.id);
         let (dash, run) = (dashes.iter().position(|&id| Some(id) == now), start.iter().chain(&runs).chain([&foot]).any(|&id| Some(id) == now));
@@ -1085,6 +1186,10 @@ impl Fighter {
             let steers = self.state == State::Strike && matches!(self.pose.phase, Phase::Startup | Phase::Active);
             self.turn(Some(dir).filter(|v| close && steers && v.length_squared() > 0.5));
         }
+        self.pace(last, again);
+    }
+    /// The next frame of its clip, and where that takes it.
+    fn pace(&mut self, last: bool, again: bool) {
         let next = self.fly();
         let motion = &self.library.clips[&self.id];
         let now = next.min(motion.frames.len() - 1);
@@ -1644,6 +1749,65 @@ impl Fight {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_quest_steers_from_behind_the_hero() -> Result<()> {
+        let up = Pad { up: true, ..Pad::default() };
+        let left = Pad { left: true, ..Pad::default() };
+        // Up is ahead of one who looks where the camera does, and to the side of one who looks to the left.
+        assert_eq!((toward(up, 0, 0), toward(up, 0, 1024), toward(left, 0, 0), toward(left, 1024, 0)), (Some(0), Some(6), Some(2), Some(4)));
+        assert_eq!(toward(Pad::default(), 0, 0), None);
+        for way in 0..8 {
+            assert_eq!(eighth(u8::from(ahead(way).right) | u8::from(ahead(way).left) << 1 | u8::from(ahead(way).up) << 2 | u8::from(ahead(way).down) << 3), Some(way));
+        }
+        let hero = &mut battle()?.players[0];
+        hero.face = eye::facing(0);
+        assert!(hero.steer(up, 0).right && hero.steer(left, 0).up);
+        assert!(hero.steer(Pad { buttons: 8, down: true, ..Pad::default() }, 0).down);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_quest_hero_walks_turns_and_runs() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut f = Fight::load(&root)?;
+        let hero = &mut f.players[0];
+        let go = |hero: &mut Fighter, pad: Pad, ticks: usize, camera: Option<i32>| {
+            (0..ticks).fold(Vec2::ZERO, |sum, _| {
+                let camera = camera.unwrap_or(eye::heading(hero.face));
+                sum + hero.stroll(pad, camera)
+            })
+        };
+        let up = Pad { up: true, ..Pad::default() };
+        let left = Pad { left: true, ..Pad::default() };
+        hero.face = Vec2::NEG_Y;
+        // 20 frames of a stride are 823 units.
+        go(hero, up, 40, None);
+        let way = go(hero, up, 40, None);
+        assert!((-1800.0..-1500.).contains(&way.y) && way.x.abs() < 40., "{way}");
+        // To the side the hero turns by 16 in each tick, and by as many back to where the camera looks.
+        go(hero, left, 64, None);
+        assert_eq!(eye::heading(hero.face), 1024);
+        go(hero, up, 32, Some(0));
+        assert_eq!(eye::heading(hero.face), 512);
+        go(hero, up, 32, Some(0));
+        go(hero, Pad::default(), 30, None);
+        assert_eq!((hero.state, eye::heading(hero.face)), (State::Idle, 0));
+        // Two taps make a dash, which goes on as a run, faster and faster.
+        go(hero, up, 4, None);
+        go(hero, Pad::default(), 4, None);
+        go(hero, up, 60, None);
+        let way = go(hero, up, 32, None);
+        assert!((-4100.0..-3300.).contains(&way.y), "{way}");
+        // In a bend the turn becomes sharper.
+        go(hero, Pad { left: true, up: true, ..Pad::default() }, 8, None);
+        assert_eq!(eye::heading(hero.face), 36);
+        // It runs down without the pad.
+        go(hero, Pad::default(), 20, None);
+        assert_eq!(hero.state, State::Walk);
+        go(hero, Pad::default(), 160, None);
+        assert_eq!(hero.state, State::Idle);
+        Ok(())
+    }
     // No disc files are needed to exercise the round state machine in CI.
     pub(super) fn battle() -> Result<Fight> {
         let fighter = |side| -> Result<Fighter> {

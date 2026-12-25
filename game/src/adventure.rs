@@ -3,6 +3,7 @@ use super::{shift, Action, Key, Menu, Screen};
 use crate::rules::{
     fight::{Pick, HEALTH},
     quest::{
+        eye::{self, Eye},
         field::{Event, Field, Place},
         items,
         world::{self, Gate, Way, Words},
@@ -43,6 +44,7 @@ pub struct Adventure {
     pub note: String,
     pub timer: u16,
     pub anchor: [i32; 2],
+    pub eye: Eye,
     pub lines: Vec<String>,
     pub line: usize,
     dialogue: Vec<u8>,
@@ -187,7 +189,32 @@ impl Menu {
             }
         }
     }
+    /// One tick of a hero whose pad says where to go on the picture, as in a party.
     pub fn field_tick(&mut self, pad: Pad) -> Action {
+        self.field_go(|q, field| q.walk(field, i32::from(pad.right) - i32::from(pad.left), i32::from(pad.down) - i32::from(pad.up)))
+    }
+    /// Whether the hero can go where the pad says now.
+    pub fn strolls(&self) -> bool {
+        self.walking() && self.adventure.opening.is_none() && self.progress.quest.as_ref().is_some_and(|q| q.pack.status.out == 0 && q.drop == 0 && !q.finished())
+    }
+    /// One tick of a hero who goes so far and then looks there.
+    pub fn field_stride(&mut self, by: [i32; 2], face: [i32; 2]) -> Action {
+        if let Some(q) = self.progress.quest.as_mut().filter(|_| self.screen == Screen::Explore) {
+            q.face = face;
+        }
+        self.field_go(|q, field| q.stride(field, by))
+    }
+    /// One tick of the camera: `fighter` is the hero in a fight, about its middle.
+    pub fn look(&mut self, fighter: Option<([f32; 2], [f32; 2])>) {
+        let a = &mut self.adventure;
+        let (Some(q), Some(field)) = (&self.progress.quest, &a.field) else { return };
+        let (at, height, face) = match fighter {
+            Some((at, face)) => ([0, 1].map(|i| a.anchor[i] + at[i] as i32), field.height(a.anchor), face),
+            None => (q.pos, q.height + q.drop, q.face.map(|v| v as f32)),
+        };
+        a.eye.follow(field.room, field.stand, [at[0], height, at[1]], eye::heading(face.into()));
+    }
+    fn field_go(&mut self, go: impl FnOnce(&mut Quest, &Field)) -> Action {
         let a = &mut self.adventure;
         let Some(q) = &mut self.progress.quest else { return Action::None };
         if q.finished() {
@@ -226,7 +253,7 @@ impl Menu {
             q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
         }
         if walk && q.pack.status.out == 0 {
-            q.walk(field, i32::from(pad.right) - i32::from(pad.left), i32::from(pad.down) - i32::from(pad.up));
+            go(q, field);
             if q.fell {
                 q.descend(q.pos);
                 return self.explore();

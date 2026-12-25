@@ -2,6 +2,7 @@
 //! terrain from the pack when entering a room or loading a save.
 use super::items::Item;
 use super::{
+    eye::Stand,
     ground::{self, Gates, Ground},
     items,
     light::Light,
@@ -163,6 +164,8 @@ impl Site {
 pub struct Field {
     /// Which floor of which visit it is.
     of: (Place, usize, u8, u32),
+    /// Where the camera stands.
+    pub stand: Stand,
     /// Its rooms are made anew, and an opponent begins the fight as soon as the hero is in its room.
     made: bool,
     dice: u32,
@@ -286,6 +289,7 @@ impl Field {
         let made = plan.level.is_some();
         let mut field = Self {
             of,
+            stand: Stand::of(&scene),
             made,
             dice: q.seed | 1,
             room,
@@ -732,12 +736,25 @@ impl Quest {
         }
         self.face = [dx.signum(), dz.signum()];
         let amount = if dx != 0 && dz != 0 { 114 } else { 162 };
-        for (i, d) in self.face.into_iter().enumerate() {
+        self.shift(field, self.face.map(|d| d * amount));
+    }
+    /// Go so far, as walls and edges let the hero.
+    pub fn stride(&mut self, field: &Field, by: Point) {
+        (self.moving, self.pushes) = (false, [0; 2]);
+        if self.drop > 0 || by == [0; 2] {
+            self.walk(field, 0, 0);
+        } else {
+            self.shift(field, by);
+        }
+    }
+    fn shift(&mut self, field: &Field, by: Point) {
+        for (i, step) in by.into_iter().enumerate() {
+            let (d, amount) = (step.signum(), step.abs());
             if d == 0 {
                 continue;
             }
             let (mut next, from) = (self.pos, self.pos[i]);
-            next[i] += d * amount;
+            next[i] += step;
             if let Some((to, height)) = field.settle(next, self.height)
                 && to != self.pos
                 && !field.blocks(self.pos, to)
@@ -748,7 +765,8 @@ impl Quest {
             } else if self.place == Place::Dungeon && !self.boss() && field.falls(next, self.height) {
                 self.fell = true;
             }
-            if (self.pos[i] - from) * d < amount / 4 {
+            // (one who goes along a wall does not mean the door in it)
+            if (self.pos[i] - from) * d <= amount / 4 && amount * 2 >= by[1 - i].abs() {
                 self.pushes[i] = d;
             }
         }
