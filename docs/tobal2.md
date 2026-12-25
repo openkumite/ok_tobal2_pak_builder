@@ -382,6 +382,12 @@ shows more of the arena on both sides. The HUD keeps the original layout.
 Tournament uses the disc's 13-stage sequence. VS chooses from 15 arenas
 and tries to avoid the last 11. Training uses 635. A saved VS round keeps
 its original stage. Packs missing the extra scenery fall back to 632.
+The [camera of a fight](../game/src/rules/fight/camera.rs) is that of the PS1 game. A round begins 4096 away and
+1331 above the ring. The camera goes back when a fighter comes near the edge of the picture, turns with the
+fighters once they went 18 degrees around each other, and does not follow smaller changes. The ring is 16/3 as
+large as its mesh and what stands around it 4 times, and scenery nearer than a plane of the arena is left out,
+so that no wall stands before the fighters.
+
 The [panorama reader](../game/src/backdrop.rs) places the sky
 tiles separately from the arena mesh. They turn with the camera by the disc's
 own angles and repeat around the ring.
@@ -397,7 +403,7 @@ pause and result prompts.
 To compare against the PS1 version, select Chuji on the left and Epon on
 the right with their first costumes in this arena. Compare the same point
 in the idle cycle. The opening camera places the floor under the origin
-at row 446, the health strips on rows 54–65 and the top of the central
+at row 447, the health strips on rows 54–65 and the top of the central
 spire near row 19. Check movement, contact and the round result separately.
 The local graphics tests check framing, both gauges, the READY overlay
 and a change at contact. Run them with a local pack or gallery export.
@@ -445,7 +451,9 @@ What is our own and may differ from the PS1 game:
 - Which throw comes out of which pull, and how long one who is struck out of a
   hold staggers.
 - Polygon order (a depth buffer is used).
-- The effects of single moves (four clips have one), and all the lights of spells.
+- The effects of single moves (four clips have one), and where the sparks of a spell go by chance.
+- The camera during the intro of a fight, throws and the pose of the winner, and the place of the one behind the
+  character selection.
 - The camera and the walk of a party in Quest.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.
