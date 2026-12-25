@@ -679,7 +679,8 @@ pub struct Fighter {
     /// Its clip has made its orb.
     cast: bool,
     /// Where the opponent is.
-    mark: Vec2,
+    /// Where the middle of the opponent is, for a clip with a spell.
+    middle: Vec3,
     pub heard: Vec<Heard>,
     library: std::sync::Arc<Library>,
     mind: Mind,
@@ -753,7 +754,7 @@ impl Fighter {
             charge: 0,
             charged: false,
             cast: false,
-            mark: Vec2::ZERO,
+            middle: Vec3::ZERO,
             library,
             mind: Mind::default(),
         }
@@ -944,6 +945,9 @@ impl Fighter {
         let free = matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike) && !self.frame().stares;
         let seen = free.then(|| rig::gaze(self, &self.shape.dimensions, other, &other.shape.dimensions));
         self.bearing.watch(seen);
+        if self.library.clips[&self.id].cast.is_some() {
+            self.middle = rig::skeleton(other, &other.shape.dimensions)[1].translation.into();
+        }
     }
     fn shift(&mut self, by: Vec2) {
         self.pos += by;
@@ -1138,7 +1142,6 @@ impl Fighter {
         if self.state == State::Paired {
             return;
         }
-        self.mark = other;
         let close = std::mem::take(&mut self.close);
         let again = self.conjure(p.buttons & 7 != 0);
         let dir = (other - self.pos).normalize_or_zero();

@@ -61,6 +61,19 @@ const SWELLS: f32 = 51.;
 const BALL: f32 = 512.;
 /// A wave has another spike after so many ticks (0x80083db4).
 const SPIKES: usize = 4;
+/// A bolt is there for so long after its hit, or its caster (0x80081f64).
+const LINGERS: u8 = 32;
+
+/// Something else each time, below what is asked for.
+fn random(seed: u32) -> impl FnMut(u32) -> u32 {
+    let mut state = seed.wrapping_mul(0x9e37_79b9) | 1;
+    move |n| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) % n
+    }
+}
 
 /// What a spell sends out, by the fifth byte of its command (0x80099cf4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,16 +119,17 @@ impl Spell {
             Self::Burst => 16,
             Self::Beam => 64 + WAITS,
             Self::Wave | Self::Breath => 96,
-            Self::Bolt => 27,
+            // (as long as its caster stays in the move, and then 32)
+            Self::Bolt => u8::MAX,
         }
     }
     /// It also hits in the hand, and is there with it.
     fn handy(self) -> bool {
-        matches!(self, Self::Orb | Self::Lob | Self::Breath)
+        matches!(self, Self::Orb | Self::Lob | Self::Breath | Self::Bolt)
     }
     /// It is gone when its caster leaves the move.
     fn bound(self) -> bool {
-        matches!(self, Self::Beam | Self::Bolt | Self::Breath)
+        matches!(self, Self::Beam | Self::Breath)
     }
 }
 /// A spell of a clip (0x800308c0): between two frames it is in one hand, which then lets it go. While a button is held the
@@ -222,8 +236,15 @@ pub struct Projectile {
     age: u8,
     /// How a blade lies in the hand, and spins from then on.
     turn: Mat3,
+    /// Where a bolt goes.
+    aim: Vec3,
     /// How long ago a ball leapt from the ground.
     leapt: Option<u8>,
+}
+/// One of the lines of a bolt, and how white its ends are.
+pub struct Branch {
+    pub ends: [Vec3; 2],
+    pub light: [u8; 2],
 }
 /// One of the spikes of a wave (0x80083534).
 pub struct Spike {
@@ -272,7 +293,23 @@ impl Strike {
 }
 impl Projectile {
     fn thrown(thing: Thing, pos: Vec3, velocity: Vec3) -> Self {
-        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None, wide: 0., spent: false, age: 0, turn: Mat3::IDENTITY, leapt: None }
+        Self {
+            pos,
+            velocity,
+            damage: thing.damage,
+            life: LIFE,
+            thing: Some(thing),
+            magic: None,
+            held: false,
+            look: 0,
+            cloud: None,
+            wide: 0.,
+            spent: false,
+            age: 0,
+            turn: Mat3::IDENTITY,
+            aim: Vec3::ZERO,
+            leapt: None,
+        }
     }
     /// A spell that is still with its caster.
     fn conjure(spell: Spell, by: &Fighter, pos: Vec3) -> Self {
@@ -292,6 +329,7 @@ impl Projectile {
             spent: false,
             age: 0,
             turn: Mat3::IDENTITY,
+            aim: Vec3::ZERO,
             leapt: None,
         }
     }
@@ -303,16 +341,6 @@ impl Projectile {
             Some((spell @ Spell::Burst, ..)) => 358. + 80. * f32::from(spell.life() - self.life),
             _ => THICK,
         }
-    }
-    /// Where the lights of a spell are, and how thick.
-    pub fn lights(&self) -> impl Iterator<Item = (Vec3, f32)> {
-        let (n, from, to, thick) = match self.magic {
-            Some((Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
-            Some((Spell::Bolt, _, from)) if !self.held => ((from.distance(self.pos) / 150.).min(120.) as u8, from, self.pos, 150.),
-            Some((Spell::Breath | Spell::Orb | Spell::Lob | Spell::Burst | Spell::Beam | Spell::Wave | Spell::Ball | Spell::Disc, ..)) => (0, self.pos, self.pos, 0.),
-            _ => (0, self.pos, self.pos, self.thick()),
-        };
-        (0..=n).filter(move |_| thick > 0.).map(move |i| (to.lerp(from, f32::from(i) / f32::from(n.max(1))), thick))
     }
     /// Those that shrink, and how wide they are.
     pub fn puffs(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
@@ -402,13 +430,7 @@ impl Projectile {
         for tree in 0..6 {
             // (12 ticks to grow, and about 8 until there is another one)
             let time = u32::from(self.age) + tree * 7;
-            let mut state = (time / 20 * 6 + tree + 1).wrapping_mul(0x9e37_79b9) | 1;
-            let mut random = |n: u32| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                (state >> 8) % n
-            };
+            let mut random = random(time / 20 * 6 + tree + 1);
             let place = |[along, around]: [f32; 2]| self.pos + Vec3::new(along.sin() * around.sin(), along.sin() * around.cos(), along.cos()) * wide / 2.;
             let mut tips = vec![[random(128) as f32 * PART, random(128) as f32 * PART]];
             let (mut points, mut grown) = (1, Vec::new());
@@ -434,6 +456,35 @@ impl Projectile {
             }
         }
         arcs
+    }
+    /// The lightning of a bolt: a tree of 8 steps to its end, another one in each tick (0x80080958, 0x80081b9c).
+    pub fn bolt(&self) -> Vec<Branch> {
+        let mut branches = Vec::new();
+        let Some((_, _, from)) = self.magic.filter(|m| m.0 == Spell::Bolt && !self.held) else { return branches };
+        let mut random = random(u32::from(self.life) + 1);
+        let mut tips = vec![from];
+        for step in 0..8_u8 {
+            let more = random(256) as usize;
+            if step > 0 && more < 40 && tips.len() < 4 {
+                tips.push(tips[more % tips.len()]);
+            }
+            for (i, tip) in tips.iter_mut().enumerate() {
+                let old = *tip;
+                // (only the first one goes on, the others stay about where they began)
+                if i == 0 {
+                    *tip = from.lerp(self.pos, f32::from(step) / 8.);
+                }
+                if step > 0 {
+                    *tip += Vec3::new(random(512) as f32 - 256., random(256) as f32 - 128., random(512) as f32 - 256.);
+                    branches.push(Branch { ends: [old, *tip], light: [step - 1, step].map(|s| 255 - 20 * s) });
+                }
+            }
+        }
+        branches
+    }
+    /// It stays where it hit something.
+    fn stays(&self) -> bool {
+        self.shines() || matches!(self.magic, Some((Spell::Bolt, ..)))
     }
     /// A beam that has left the hand.
     fn shines(&self) -> bool {
@@ -462,6 +513,12 @@ impl Projectile {
             return Some((at, at));
         }
         self.life = self.life.saturating_sub(u8::from(!self.held));
+        if let Some((Spell::Bolt, _, from)) = self.magic {
+            // (half as far again as what it is for, in 27 ticks)
+            self.age = if self.held { 0 } else { (self.age + 1).min(27) };
+            self.pos = from.lerp(self.aim, f32::from(self.age) / 18.);
+            return Some((self.pos, self.pos));
+        }
         let ball = matches!(spell, Spell::Orb | Spell::Lob);
         if ball || spell == Spell::Burst {
             self.cloud.get_or_insert(Cloud::NONE).step(ball.then_some((old, Vec3::ZERO)));
@@ -697,9 +754,10 @@ impl Missiles {
             Some(item) if item.gem() => rival.is_some_and(|r| r.accepts(item, foe.hp)),
             _ => !stone || foe.hp <= Progress::weak(rival.map(|r| &r.enemy)),
         });
-        if hit.is_some() && p.shines() {
-            // (the light stays as long as its caster)
+        if hit.is_some() && p.stays() {
+            // (the light stays as long as its caster, or 32 ticks)
             p.spent = true;
+            p.life = if p.shines() { p.life } else { p.life.min(LINGERS) };
             return hit.map(|touch| Strike { touch, thing });
         }
         if hit.is_some() {
@@ -825,6 +883,10 @@ impl Fighter {
         }
         false
     }
+    /// Where a bolt leaves this joint (0x800f8e4c).
+    fn sparks(&self, joint: usize) -> Vec3 {
+        rig::skeleton(self, &self.shape.dimensions)[joint].transform_point3(Vec3::new(79., 670., -113.))
+    }
     /// A spell is where the hand is until that lets it go, or gone with its clip.
     pub(super) fn hold(&mut self, orb: &mut Option<Projectile>) {
         let ahead = Vec3::new(self.face.x, 0., self.face.y);
@@ -833,6 +895,13 @@ impl Fighter {
                 Some((Spell::Lob, ..)) => {
                     let way = self.history.held();
                     p.pos += ahead * LOB[3] * (f32::from(way & 1) - f32::from(way >> 1 & 1));
+                }
+                Some((Spell::Bolt, id, _)) => {
+                    let from = self.library.clips[&id].cast.map_or(p.pos, |c| self.sparks(c.joint));
+                    p.magic = Some((Spell::Bolt, id, from));
+                    if self.id != id || self.state != State::Strike {
+                        p.life = p.life.min(LINGERS);
+                    }
                 }
                 Some((spell, id, _)) if spell.bound() && (self.id != id || self.state != State::Strike) => *orb = None,
                 _ => {}
@@ -858,13 +927,14 @@ impl Fighter {
         let pos = match cast.spell {
             Spell::Ball => before.map_or(hand + Vec3::Y * 512., |p| p.pos),
             Spell::Wave => hand.with_y(512.),
+            Spell::Bolt => self.sparks(cast.joint),
             _ => hand,
         };
         let velocity = match cast.spell {
             _ if held => Vec3::ZERO,
             Spell::Lob => ahead * LOB[0] + Vec3::Y * LOB[1],
             Spell::Beam => ahead * GROWS,
-            Spell::Bolt => (Vec3::new(self.mark.x, 900., self.mark.y) - hand) / 18.,
+            Spell::Bolt => Vec3::ZERO,
             Spell::Ball => ahead * 288. - Vec3::Y * 128.,
             _ => ahead * SPEED,
         };
@@ -873,11 +943,12 @@ impl Fighter {
         // (as the arm is when the clip gets it, and flat, 0x8009a640)
         let quarter = std::f32::consts::FRAC_PI_2;
         let turn = before.map_or_else(|| Mat3::from(joint.matrix3) * self.grown.recip() * Mat3::from_rotation_x(quarter) * Mat3::from_rotation_y(-quarter), |p| p.turn);
+        let (aim, spent) = before.map_or((self.middle, false), |p| (p.aim, p.spent));
         let ball = cast.spell == Spell::Ball;
         let (most, more) = if ball { (BALL, SWELLS) } else { (WIDEST, WIDENS / 4.) };
         let wide = if wide < most { wide + more } else { wide };
         let age = before.filter(|_| ball).map_or(0, |p| p.age.wrapping_add(1));
-        *orb = Some(Projectile { velocity, held, wide, age, turn, cloud: before.and_then(|p| p.cloud), ..Projectile::conjure(cast.spell, self, pos) });
+        *orb = Some(Projectile { velocity, held, wide, age, turn, aim, spent, cloud: before.and_then(|p| p.cloud), ..Projectile::conjure(cast.spell, self, pos) });
     }
 }
 impl Motion {
@@ -1099,6 +1170,36 @@ mod tests {
             }
         }
         assert!(flown > 10);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_bolt_reaches_past_its_target_and_stays() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let casts = |f: &Fight| f.players[0].library.clips.iter().find(|(_, c)| c.cast.is_some_and(|c| c.spell == Spell::Bolt)).map(|(id, _)| *id);
+        let mut f = Fight::matchup(&root, [Pick::first(23), Pick::first(3)])?;
+        let id = casts(&f).context("bolt")?;
+        f.players[1].pos = Vec2::new(4000., 0.);
+        f.step([Pad::default(); 2]);
+        f.players[0].begin(id, State::Strike);
+        (f.players[0].charge, f.players[0].charged) = (1, true);
+        let middle = Vec3::from(rig::skeleton(&f.players[1], &f.players[1].shape.dimensions)[1].translation);
+        let (mut far, mut hits, mut ticks) = (0_f32, 0, 0);
+        for _ in 0..400 {
+            let life = f.players[1].hp;
+            f.step([Pad::default(); 2]);
+            hits += u32::from(life - f.players[1].hp > POWER);
+            let Some(p) = f.missiles.flying[0].filter(|p| !p.held) else { continue };
+            ticks += 1;
+            let tree = p.bolt();
+            // From the hand, in 7 steps, and never more than 4 at a time.
+            assert!((7..=22).contains(&tree.len()), "{}", tree.len());
+            assert_eq!(tree[0].ends[0], p.magic.context("bolt")?.2);
+            assert!(p.aim.distance(middle) < 150., "{} {middle}", p.aim);
+            far = far.max(p.pos.distance(p.magic.context("bolt")?.2) / p.aim.distance(p.magic.context("bolt")?.2));
+        }
+        assert_eq!(hits, 1);
+        assert!(far > 1. && ticks > 32, "{far} {ticks}");
         Ok(())
     }
     #[test]

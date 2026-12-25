@@ -284,14 +284,13 @@ pub fn spell(out: &mut Frame, mem: &Vram, unit: f32, p: &Projectile, project: im
             out.band(from.truncate(), to.truncate(), ((beam.half * unit * 512. / near) as i32).max(1), near);
         }
     }
-    for (at, thick) in p.lights() {
-        let at = project(at);
-        if at.z > 1. {
-            // (the light goes on beside what hits)
-            for scale in [2.8, 1.6] {
-                let size = ((scale * thick * unit * 512. / at.z) as i32).clamp(1, 640);
-                out.spark(mem, look, [at.x as i32 - size / 2, at.y as i32 - size / 2], size, [128; 3], at.z);
-            }
+    let bolt = p.bolt();
+    let ends = || bolt.iter().map(|b| b.ends.map(&project));
+    if !bolt.is_empty() && ends().flatten().all(|p| p.z > 1.) {
+        // (all of it as far as its middle, 0x8008204c)
+        let near = ends().map(|e| e[1].z).sum::<f32>() / bolt.len() as f32;
+        for (branch, [from, to]) in bolt.iter().zip(ends()) {
+            out.bolt([from.truncate(), to.truncate()], branch.light, near);
         }
     }
 }

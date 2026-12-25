@@ -151,7 +151,9 @@ light that gets wider and narrower, with a glow that flickers where it begins. I
 its two ends in turn, and stays after that. The wave is a row of
 transparent spikes, one more every 4 ticks, and the last one hits. The leaping ball is a dark one with
 a small light in it and lightning around it, and throws up 8 lights where it leaps. What Oliems
-throws is a red blade that spins (file 1087). The bolt has fewer lights than the PS1's.
+throws is a red blade that spins (file 1087). The bolt is white and blue lightning,
+another tree of it in each tick, and hits at its end once. It stays as long as its caster is in the
+move, and then 32 ticks.
 
 On desktop you can also open a current full gallery export or a match pack
 directly, or a game pak. `--frames N --shot FILE.png` saves the picture after N frames.
