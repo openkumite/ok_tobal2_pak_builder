@@ -770,6 +770,11 @@ impl Fighter {
         self.pose = idle[tick as usize % idle.len()];
         self.pose.center();
     }
+    /// It stands there before the fight, which goes on from here.
+    pub fn wait(&mut self, tick: u32) {
+        self.preview(tick);
+        self.frame = tick as usize % self.library.clips[&self.library.idle].frames.len();
+    }
     /// Use the current actor's stride while the floor supplies translation.
     pub fn explore(&mut self, face: Vec2, walking: bool, tick: u32) {
         self.pos = Vec2::ZERO;

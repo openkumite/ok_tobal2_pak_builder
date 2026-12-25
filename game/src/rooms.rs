@@ -258,9 +258,9 @@ impl MatchScene {
         }
         Ok(())
     }
-    pub(crate) fn battle(&mut self, f: &Fight, m: &Menu, ready: bool) -> &[Pixel] {
+    pub(crate) fn battle(&mut self, f: &Fight, m: &Menu, cue: Cue) -> &[Pixel] {
         if m.mode != Mode::Quest || self.room.is_none() {
-            return self.render(f, ready);
+            return self.render(f, cue);
         }
 
         let ground = m.adventure.field.as_ref().map_or(0, |l| l.height(m.adventure.anchor)) as f32;
@@ -284,7 +284,7 @@ impl MatchScene {
             room.missiles(out, &self.hud, &f.missiles, f.players.iter(), &self.stage.lights, project);
         }
         hud::bursts(out, &self.hud, &f.bursts, 1., project);
-        hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
+        hud::draw(out, &self.hud, &self.fonts, &self.said, f, cue.word);
         if f.capture_hp.is_some() {
             line(out, 256 - 17 * 8 / 2, 300, "CAPTURED", GOLD);
         }
@@ -700,7 +700,7 @@ impl MatchScene {
         let half = (hi - lo) * 0.5;
         let height = g.players.iter().map(|p| p.target(3).y.max(p.target(0).y)).fold(1750., f32::max);
         let span = ((half.x + 620.) * 2.35 + half.y).max(4100. + half.y).max(height * 2.85);
-        let cam = Camera { at: Vec3::new(center.x, HEIGHT, center.y + span), right: Vec2::X };
+        let cam = Camera { at: Vec3::new(center.x, HEIGHT, center.y + span), right: Vec2::X, pitch: 0. };
         let offset = heroes.first().filter(|_| !walking).map_or(Vec2::ZERO, |m| coords(m.adventure.anchor));
         // (all in one room, and nearly on one level)
         let ground = heroes.first().map_or(0, |m| match &m.adventure.field {
@@ -711,7 +711,7 @@ impl MatchScene {
         let view = View { center: center + offset, right: Vec2::X, distance, pitch: if walking { 0.87 } else { 0.51 }, lift: ground + 800., reach: distance * 1.6 + 4000. };
         let project = |p| if heroes.is_empty() { cam.project(p) } else { view.over(p + world(offset) + Vec3::Y * ground) };
         if heroes.is_empty() {
-            self.stage.sky.draw(out, cam.right.to_angle());
+            self.stage.sky.draw(out, cam.right.to_angle(), 0.);
         } else if let (Some(room), Some(field)) = (&mut self.room, heroes.first().and_then(|m| m.adventure.field.as_ref())) {
             room.draw(out, &view, field);
             hud::lights(out, &self.hud, &field.lights, tick, |at, v| view.project(raised(at, 0.) + v));

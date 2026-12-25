@@ -1,5 +1,6 @@
 //! Native match view.
 use super::raster::{self, Frame, Page, Pixel, Vertex};
+use crate::opening::Cue;
 use crate::rules::fight::{
     camera::{Eye, HEIGHT},
     missile::Missiles,
@@ -12,7 +13,9 @@ use ok_tobal2_converter::{
     blocks::parts,
     font::{self, Fonts},
     geometry::{self, Dimensions, Geometry},
-    items, texture,
+    items,
+    shots::Stand,
+    texture,
     vram::Vram,
 };
 use std::path::Path;
@@ -220,20 +223,31 @@ impl Body {
     }
 }
 
-/// It looks straight ahead, over the ground.
 pub struct Camera {
     pub at: Vec3,
     pub right: Vec2,
+    /// How far up it looks.
+    pub pitch: f32,
 }
 impl Camera {
+    /// It looks from one point to another, never up (0x8005b430).
+    fn shot(stand: &Stand) -> Self {
+        let [mut at, target] = [stand.eye, stand.target].map(|p| Vec3::from_array(p.map(f32::from)));
+        at.y = at.y.max(target.y);
+        let way = target - at;
+        let ground = Vec2::new(way.x, way.z);
+        Self { at, right: ground.try_normalize().unwrap_or(Vec2::NEG_Y).perp(), pitch: way.y.atan2(ground.length()) }
+    }
     /// To its right, down, and ahead: the picture is 512 wide so far away. (Its pixels are not square: 480 rows are as
     /// high as 384 columns are wide.)
     fn project(&self, p: Vec3) -> Vec3 {
         let d = p - self.at;
         let ground = Vec2::new(d.x, d.z);
-        let z = -ground.dot(self.right.perp());
+        let ahead = -ground.dot(self.right.perp());
+        let (sin, cos) = self.pitch.sin_cos();
+        let (z, up) = (ahead * cos + d.y * sin, d.y * cos - ahead * sin);
         let k = 512. / z.max(1.);
-        Vec3::new((256. + k * ground.dot(self.right)).floor(), (240. - k * d.y * 1.25).floor(), z)
+        Vec3::new((256. + k * ground.dot(self.right)).floor(), (240. - k * up * 1.25).floor(), z)
     }
 }
 /// What stands around a ring is so much larger than its mesh, and the ring by another third (0x8005c030).
@@ -303,8 +317,8 @@ impl MenuStage {
             // (that of the title is where a fight begins; that of the selection was measured)
             let at = if self.title { Eye::default().at() } else { Vec3::new(0., 1067., 5803.) };
             out.clear_depth();
-            self.stage.sky.draw(out, 0.);
-            self.stage.ground(out, &Camera { at, right: Vec2::X });
+            self.stage.sky.draw(out, 0., 0.);
+            self.stage.ground(out, &Camera { at, right: Vec2::X, pitch: 0. });
             self.kept = (out.width(), out.pixels.clone());
         }
         out.pixels.copy_from_slice(&self.kept.1);
@@ -364,7 +378,7 @@ impl MatchScene {
         }
         art.draw(&mut self.frame, &self.hud, menu, tick);
         if menu.screen == super::menu::Screen::Select {
-            let camera = Camera { at: Vec3::new(0., HEIGHT, 4953.), right: Vec2::X };
+            let camera = Camera { at: Vec3::new(0., HEIGHT, 4953.), right: Vec2::X, pitch: 0. };
             self.frame.clear_depth();
             for (i, body) in self.bodies.iter_mut().enumerate() {
                 if menu.locked[i] {
@@ -391,13 +405,13 @@ impl MatchScene {
         }
         Ok(())
     }
-    pub fn render(&mut self, f: &Fight, ready: bool) -> &[Pixel] {
+    pub fn render(&mut self, f: &Fight, cue: Cue) -> &[Pixel] {
         let out = &mut self.frame;
-        let cam = Camera { at: f.eye.at(), right: f.eye.right() };
-        self.stage.sky.draw(out, cam.right.to_angle());
-        self.actors(f, ready, cam)
+        let cam = cue.stand.as_ref().map_or_else(|| Camera { at: f.eye.at(), right: f.eye.right(), pitch: 0. }, Camera::shot);
+        self.stage.sky.draw(out, cam.right.to_angle(), cam.pitch);
+        self.actors(f, cue, cam)
     }
-    fn actors(&mut self, f: &Fight, ready: bool, cam: Camera) -> &[Pixel] {
+    fn actors(&mut self, f: &Fight, cue: Cue, cam: Camera) -> &[Pixel] {
         let out = &mut self.frame;
         out.clear_depth();
         for (body, p) in self.bodies.iter_mut().zip(&f.players) {
@@ -410,7 +424,7 @@ impl MatchScene {
         }
         super::hud::bursts(out, &self.hud, &f.bursts, 1., |p| cam.project(p));
         if !f.training {
-            super::hud::draw(out, &self.hud, &self.fonts, &self.said, f, ready);
+            super::hud::draw(out, &self.hud, &self.fonts, &self.said, f, cue.word);
         }
         &out.pixels
     }
@@ -420,6 +434,7 @@ impl MatchScene {
 mod tests {
     use super::super::raster::{H, W};
     use super::*;
+    use crate::opening::Word;
 
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
@@ -445,7 +460,7 @@ mod tests {
         let mut frames = std::collections::HashSet::new();
         for id in crate::rules::quest::STAGES {
             scene.environment(root, id)?;
-            let pixels = scene.render(&fight, true);
+            let pixels = scene.render(&fight, Cue::default());
             assert!(frames.insert(pixels[..W * 150].to_vec()), "repeated sky on stage {id}");
         }
         Ok(())
@@ -539,11 +554,11 @@ mod tests {
             let picks = [Pick::first(slot), Pick { slot, alternate: true }];
             let fight = Fight::matchup(root, picks)?;
             scene.select(root, &fight)?;
-            let frame = scene.render(&fight, true).to_vec();
+            let frame = scene.render(&fight, Cue::default()).to_vec();
             let reverse = [picks[1], picks[0]];
             let swapped = Fight::matchup(root, reverse)?;
             scene.select(root, &swapped)?;
-            let other = scene.render(&swapped, true);
+            let other = scene.render(&swapped, Cue::default());
             for x in [32, 288] {
                 assert!((110..440).any(|y| frame[y * W + x..y * W + x + 192] != other[y * W + x..y * W + x + 192]), "slot {slot}");
             }
@@ -553,12 +568,12 @@ mod tests {
 
     #[test]
     fn opening_projection_and_tracking_share_a_frame_of_reference() {
-        let camera = Camera { at: Eye::default().at(), right: Vec2::X };
+        let camera = Camera { at: Eye::default().at(), right: Vec2::X, pitch: 0. };
         assert_eq!(camera.project(Vec3::ZERO), Vec3::new(256., 447., 4096.));
         let left = camera.project(Vec3::NEG_X * 1024.);
         let right = camera.project(Vec3::X * 1024.);
         assert_eq!([left.x, right.x], [128., 384.]);
-        let moved = Camera { at: Vec3::new(342. - 4096., HEIGHT, -701.), right: Vec2::Y };
+        let moved = Camera { at: Vec3::new(342. - 4096., HEIGHT, -701.), right: Vec2::Y, pitch: 0. };
         assert_eq!(moved.project(Vec3::new(342., 0., -701. - 1024.)), left);
     }
 
@@ -569,13 +584,13 @@ mod tests {
         let root = Path::new(&path);
         let mut f = Fight::load(root)?;
         let mut scene = MatchScene::load(root)?;
-        let initial = scene.render(&f, true).to_vec();
+        let initial = scene.render(&f, Cue::default()).to_vec();
         assert_eq!(initial.len(), W * H);
         for x in [26, 215, 296, 485] {
             assert!(initial[59 * W + x][1] > 200);
         }
-        assert_ne!(&scene.render(&f, false)[216 * W..256 * W], &initial[216 * W..256 * W]);
-        assert_eq!(scene.render(&f, true), initial);
+        assert_ne!(&scene.render(&f, Cue { word: Word::Ready, stand: None })[216 * W..256 * W], &initial[216 * W..256 * W]);
+        assert_eq!(scene.render(&f, Cue::default()), initial);
         for _ in 0..240 {
             let pads = [0, 1].map(|i| f.cpu(i, crate::rules::fight::mind::Foe::usual(1)));
             f.step(pads);
@@ -584,7 +599,7 @@ mod tests {
             }
         }
         assert!(!f.bursts.is_empty());
-        assert_ne!(&scene.render(&f, true)[160 * W..400 * W], &initial[160 * W..400 * W]);
+        assert_ne!(&scene.render(&f, Cue::default())[160 * W..400 * W], &initial[160 * W..400 * W]);
         Ok(())
     }
 }

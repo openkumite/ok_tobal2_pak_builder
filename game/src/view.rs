@@ -8,6 +8,7 @@ use super::{
     paint::{Painter, Rect, BLACK},
     raster::{Pixel, H},
 };
+use crate::opening::Cue;
 use crate::rules::fight::Fight;
 use anyhow::Result;
 use kumite_sdk::Draw;
@@ -50,10 +51,10 @@ impl Scene {
     pub fn field(&mut self, root: &Path, menu: &Menu) -> Result<()> {
         self.game.field(root, menu)
     }
-    pub fn paint(&mut self, p: &mut Painter, view: [f32; 2], f: &Fight, menu: &Menu, paused: bool, ready: bool, tick: u32) {
+    pub fn paint(&mut self, p: &mut Painter, view: [f32; 2], f: &Fight, menu: &Menu, paused: bool, cue: Cue, tick: u32) {
         self.game.resize(width(view));
         self.game.say(hud::Captions::of(menu, paused, tick));
-        let pixels = if menu.screen == Screen::Battle { self.game.battle(f, menu, ready) } else { self.game.menu(&mut self.art, menu, f, tick) };
+        let pixels = if menu.screen == Screen::Battle { self.game.battle(f, menu, cue) } else { self.game.menu(&mut self.art, menu, f, tick) };
         let screen = present(p, view, pixels);
         if menu.screen == Screen::Battle && menu.training() && paused {
             hud::controls(p, screen);
