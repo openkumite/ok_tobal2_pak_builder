@@ -1,6 +1,7 @@
 //! Rules which apply around a fight. Replay stores both players' actual
 //! inputs, including neutral and held frames.
 use super::menu::{adventure::Panel, Menu, Mode};
+use crate::rules::fight::SECOND;
 use crate::rules::fight::{mind::Foe, missile};
 use crate::rules::{
     fight::Fight,
@@ -42,10 +43,12 @@ pub struct Round {
 impl Round {
     pub fn start(&mut self, f: &mut Fight, m: &Menu) {
         *self = Self::default();
+        f.sudden = matches!(m.mode, Mode::Tournament | Mode::Vs) && m.sudden;
         let mut hp = m.starting_hp;
         f.limit = match m.mode {
             Mode::Replay => m.progress.replay.as_ref().map_or(0, |r| {
                 hp = r.health;
+                f.sudden = r.sudden;
                 r.limit
             }),
             Mode::Quest => {
@@ -59,8 +62,8 @@ impl Round {
                 0
             }
             Mode::Training => 0,
-            Mode::Demo => 3600,
-            _ => u32::from(CLOCK[m.progress.clock]) * 60,
+            Mode::Demo => 60 * SECOND,
+            _ => u32::from(CLOCK[m.progress.clock]) * SECOND,
         };
         f.training = m.training();
         f.wins = m.wins;
@@ -182,6 +185,9 @@ impl Round {
         }
         let hits = f.hits[0];
         let stunned = f.players[1].stun > 0;
+        if f.ended == 0 {
+            m.tick();
+        }
         advance(f, m, input);
         if let (Mode::Quest, Some(q)) = (m.mode, &mut m.progress.quest) {
             m.dirty |= f.finish(&mut q.pack);
@@ -251,6 +257,7 @@ impl Round {
                     frames: std::mem::take(&mut self.tape),
                     limit: f.limit,
                     health: m.starting_hp,
+                    sudden: f.sudden,
                 });
             }
             Mode::Demo => p.finish_demo(),

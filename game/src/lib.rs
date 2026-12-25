@@ -114,7 +114,8 @@ impl Play {
         // (a fight of a Quest begins at once)
         self.opening.end();
         if !self.menu.training() && !quest {
-            self.opening.begin(self.menu.set, self.menu.versus());
+            let word = if self.fight.sudden { opening::Word::Sudden } else { opening::Word::Set(self.menu.set) };
+            self.opening.begin(word, self.menu.versus());
         }
         self.loaded = true;
         Ok(())
@@ -330,6 +331,10 @@ impl Play {
         kumite_sdk::share_keyboard(self.party.is_some() || (self.menu.screen == Screen::Battle && (self.menu.versus() || (self.menu.training() && self.menu.dummy == 3))));
         Ok(())
     }
+    /// Whether the match has another set.
+    fn undecided(&self) -> bool {
+        matches!(self.menu.mode, Mode::Tournament | Mode::Vs) && self.menu.decided(self.fight.winner).is_none()
+    }
     /// Whether the hero of a Quest has won the fight.
     fn won(&self) -> bool {
         self.menu.mode == Mode::Quest && self.menu.screen == Screen::Battle && self.fight.ended > 0 && self.fight.winner == Some(0)
@@ -470,8 +475,8 @@ impl Play {
         self.persist()?;
         if self.fight.ended > 120 && matches!(self.menu.mode, Mode::Demo | Mode::Replay) {
             self.menu.leave();
-        } else if self.won() && self.fight.ended > hud::VERDICT {
-            // (the hero of a Quest just goes on)
+        } else if self.fight.ended > hud::VERDICT && (self.won() || self.undecided()) {
+            // (the hero of a Quest just goes on, and so do sets)
             self.press(0, Key::Start)?;
         } else if self.fight.ended > hud::VERDICT + 200 {
             // (the original does not wait for a button for ever)

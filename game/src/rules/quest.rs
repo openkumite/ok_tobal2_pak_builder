@@ -1,7 +1,7 @@
 //! Native Tobal 2 progression. Catalog slots 0..9 are starters, 10..14
 //! bosses and 15..199 correspond to Quest numbers 1..185. Acquiring data,
 //! seeing an opponent and earning control are separate operations.
-use super::fight::{HEALTH, PLAYABLE, QUEST_START, STARTERS};
+use super::fight::{HEALTH, PLAYABLE, QUEST_START, SECOND, STARTERS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -78,6 +78,8 @@ pub struct Replay {
     pub frames: Vec<u16>,
     pub limit: u32,
     pub health: [i32; 2],
+    #[serde(default)]
+    pub sudden: bool,
 }
 fn first_arena() -> usize {
     632
@@ -146,7 +148,7 @@ impl Progress {
         if self
             .replay
             .as_ref()
-            .is_some_and(|r| r.health.iter().any(|hp| !(1..=HEALTH).contains(hp)) || r.limit > 99 * 60 || r.frames.is_empty() || r.frames.len() > 36000 || r.slots.iter().any(|&id| id >= PLAYABLE))
+            .is_some_and(|r| r.health.iter().any(|hp| !(1..=HEALTH).contains(hp)) || r.limit > 99 * SECOND || r.frames.is_empty() || r.frames.len() > 36000 || r.slots.iter().any(|&id| id >= PLAYABLE))
         {
             self.replay = None;
         }
@@ -758,7 +760,7 @@ mod tests {
 #[test]
 fn replay_unlocks_use_separate_post_increment_counters() {
     let mut p = Progress::default();
-    let replay = Replay { arena: 632, slots: [0, 1], costumes: [false; 2], frames: vec![1], limit: 3600, health: [100; 2] };
+    let replay = Replay { arena: 632, slots: [0, 1], costumes: [false; 2], frames: vec![1], limit: 3840, health: [100; 2], sudden: false };
     p.play_replay();
     assert_eq!(p.watched, 0);
     for _ in 0..100 {
