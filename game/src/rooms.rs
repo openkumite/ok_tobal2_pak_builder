@@ -204,7 +204,7 @@ impl View {
         let y = p.y - self.lift;
         let depth = self.distance - c * dz - s * y;
         let k = 512. / depth.max(1.);
-        Vec3::new((256. + d.dot(self.right) * k).floor(), (240. + (s * dz - c * y) * 1.25 * k).floor(), depth)
+        Vec3::new(256. + d.dot(self.right) * k, 240. + (s * dz - c * y) * 1.25 * k, depth)
     }
 }
 
