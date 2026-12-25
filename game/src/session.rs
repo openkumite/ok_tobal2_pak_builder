@@ -1,7 +1,7 @@
 //! Rules which apply around a fight. Replay stores both players' actual
 //! inputs, including neutral and held frames.
 use super::menu::{Menu, Mode};
-use crate::rules::fight::mind::Foe;
+use crate::rules::fight::{mind::Foe, missile};
 use crate::rules::{
     fight::Fight,
     quest::{items, Replay, CLOCK},
@@ -139,6 +139,14 @@ impl Round {
         let hits = f.hits[0];
         let stunned = f.players[1].stun > 0;
         advance(f, m, input);
+        // What the hero throws can meet what lay in the room before the fight.
+        if let (Mode::Quest, Some(q), Some(pack)) = (m.mode, &mut m.progress.quest, &f.quest) {
+            let origin = m.adventure.anchor;
+            for (item, at) in &mut q.litter {
+                let at = glam::Vec3::new((at[0] - origin[0]) as f32, missile::REST, (at[1] - origin[1]) as f32);
+                m.dirty |= f.missiles.mix(0, at, item, pack);
+            }
+        }
         if m.training() && f.hits[0] != hits {
             let follow = stunned || self.last_hit.is_some_and(|at| f.ticks - at <= 14);
             self.damage = f.damage[0];
