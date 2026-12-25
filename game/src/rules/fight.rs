@@ -265,6 +265,12 @@ struct Motion {
     /// It is the one's who is held.
     held: bool,
 }
+impl Motion {
+    /// Of one who crouches. A grab then catches those who crouch.
+    fn low(&self) -> bool {
+        self.flags & 8 != 0
+    }
+}
 /// The tables all moves are read with.
 #[derive(Clone, Copy)]
 struct Disc<'a> {
@@ -347,8 +353,8 @@ struct Library {
     idle: u16,
     falls: [[u16; 3]; 3],
     rises: [u16; 2],
-    grab: u16,
-    holds: [u16; 4],
+    grabs: [u16; 4],
+    holds: [u16; 5],
     /// The clips of [`pair::entries`].
     wrestling: BTreeMap<usize, u16>,
     charges: [u16; 3],
@@ -368,6 +374,16 @@ impl Library {
         for pose in self.clips.values_mut().flat_map(|c| &mut c.frames).filter(|p| !p.extra.head) {
             slots.iter().for_each(|&i| pose.angles[i] = rest[i]);
         }
+    }
+    /// Some clips of a bank for the body of another fighter.
+    fn some(root: &Path, id: u16, tables: &[u8], shared: &Moves<'_>, skeleton: &Dimensions, disc: Disc, ids: &std::collections::BTreeSet<u16>) -> Result<Vec<(u16, Motion)>> {
+        let part = |i, j| kumite_fs::read(&root.join(format!("parts/{i:04}_{j:03}.bin")));
+        let (dir, tracks) = (part(id, 1)?, part(id, 2)?);
+        let bank = Moves::read(&dir, &tracks, tables)?;
+        let extra = if id >= 677 { Some((part(908, 1)?, part(908, 2)?)) } else { None };
+        let monsters = extra.as_ref().map(|(d, t)| Moves::read(d, t, tables)).transpose()?;
+        let source = |key| [Some(&bank), monsters.as_ref()].into_iter().flatten().find(|b| b.ids().contains(key)).unwrap_or(shared);
+        ids.iter().map(|key| Ok((*key, Motion::read(source(key), *key, skeleton, disc)?))).collect()
     }
     fn load(root: &Path, id: u16, tables: &[u8], shared: &Moves<'_>, skeleton: &Dimensions, disc: Disc) -> Result<Self> {
         let part = |i, j| kumite_fs::read(&root.join(format!("parts/{i:04}_{j:03}.bin")));
@@ -398,10 +414,11 @@ impl Library {
         let entry = |i: usize| commands.get(i * 2..i * 2 + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         let (falls, rises) = (FALLS.map(|row| row.map(entry)), RISES.map(entry));
         pending.extend(falls.iter().flatten().chain(&rises).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
-        let known = |id: &u16| bank.ids().contains(id) || shared.ids().contains(id);
-        let (grab, holds, wrestling): (_, _, BTreeMap<_, _>) =
-            if id >= 677 { Default::default() } else { (entry(pair::GRAB), pair::HOLDS.map(entry), pair::entries().map(|i| (i, entry(i))).filter(|(_, id)| known(id)).collect()) };
-        pending.extend([grab].iter().chain(&holds).chain(wrestling.values()).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
+        let known = |id: &u16| bank.ids().contains(id) || shared.ids().contains(id) || monsters.as_ref().is_some_and(|m| m.ids().contains(id));
+        // (a creature that has no hold is none to hold either)
+        let (grabs, holds) = (pair::GRABS.map(entry), pair::HOLDS.map(entry));
+        let wrestling: BTreeMap<_, _> = pair::entries().map(|i| (i, entry(i))).filter(|(_, id)| known(id)).collect();
+        pending.extend(grabs.iter().chain(&holds).chain(wrestling.values()).filter(|id| known(id)));
         let steps = Steps::read(entry, |id| bank.ids().contains(&id) || shared.ids().contains(&id) || monsters.as_ref().is_some_and(|m| m.ids().contains(&id)));
         pending.extend(steps.ids());
         let charges = if id >= 677 { [0; 3] } else { std::array::from_fn(|i| entry(CHARGE + i)) };
@@ -423,7 +440,7 @@ impl Library {
             if (holds.contains(&key) || wrestling.values().any(|&id| id == key) || held.contains(&key))
                 && let Some(p) = clip.pair
             {
-                let more = p.others().filter(|id| bank.ids().contains(id) || shared.ids().contains(id));
+                let more = p.others().filter(known);
                 let more: Vec<_> = more.collect();
                 held.extend(&more);
                 pending.extend(more);
@@ -433,7 +450,7 @@ impl Library {
         for key in [4, 6, 7, 58, 61, 264, 265, pair::STAGGER.0].into_iter().chain(STEPS.ids()).chain(STOP) {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?);
         }
-        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, wrestling, charges, steps, brain: None, frame: Frame::default() })
+        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grabs, holds, wrestling, charges, steps, brain: None, frame: Frame::default() })
     }
 }
 
@@ -636,6 +653,10 @@ impl Fighter {
         };
         self.slide = self.slide.normalize_or_zero() * (self.slide.length() - taken).max(0.);
     }
+    /// Its clip is one of a croucher.
+    pub fn ducks(&self) -> bool {
+        self.library.clips.get(&self.id).is_some_and(Motion::low)
+    }
     pub fn scale(&self) -> f32 {
         self.stats.scale
     }
@@ -765,8 +786,10 @@ impl Fighter {
             let (id, state) = if let Some((button, row)) = attack {
                 let guarded = p.buttons & 8 != 0;
                 let ordinary = self.library.attacks[usize::from(self.low)][row + usize::from(guarded && row != 2)];
-                let action = if guarded && button == 1 && !self.low && self.grabs {
-                    self.library.grab
+                let grab = (guarded && button == 1 && self.grabs).then(|| usize::from(self.low) + 2 * usize::from(self.runs_ahead()));
+                let grab = grab.map(|i| self.library.grabs[i]).filter(|id| self.library.clips.contains_key(id));
+                let action = if let Some(id) = grab {
+                    id
                 } else if guarded {
                     ordinary
                 } else if let Some(&id) = self.library.charges.get(usize::from(button)).filter(|id| self.runs_ahead() && self.library.clips.contains_key(id)) {
@@ -965,6 +988,12 @@ impl Fight {
         Self::matchup(root, DEFAULT_MATCH)
     }
     pub fn matchup(root: &Path, picks: [Pick; 2]) -> Result<Self> {
+        let (players, reactions) = Self::fighters(root, &picks)?;
+        let players = <[Fighter; 2]>::try_from(players).ok().context("Two fighters")?;
+        Ok(Self { reactions, ..Self::new(players) })
+    }
+    /// All who fight each other, each with the clips the others call.
+    fn fighters(root: &Path, picks: &[Pick]) -> Result<(Vec<Fighter>, Option<Reactions>)> {
         let entries = catalog(root)?;
         let tables = kumite_fs::read(&root.join("parts/actions.bin"))?;
         let shared_dir = kumite_fs::read(&root.join("parts/0004_001.bin"))?;
@@ -981,53 +1010,47 @@ impl Fight {
             let pick = picks[i];
             let entry = entries.get(pick.slot).context("Invalid fighter slot")?;
             let model = entry.models[usize::from(pick.alternate)];
-            let stats = Stats::read(&kumite_fs::read(&root.join(roster::stats_file(model)))?)?;
+            let stats = Stats::read(&kumite_fs::read(&root.join(roster::stats_file(model)))?, &kumite_fs::read(&root.join(format!("parts/{model:04}_000.bin")))?)?;
             let shape = Shape::read(root, model, &bodies, stats.body, pick.slot >= QUEST_START)?;
             let mut library = Library::load(root, entry.bank, &tables, &shared, &shape.dimensions, disc).with_context(|| entry.name.clone())?;
             library.brain = Some(Brain::read(&wits, pick.slot)?);
             library.frame = bodies.frame(roster::disc_id(pick.slot));
-            let mut f = Fighter::new(library, shape, i, pick);
+            let mut f = Fighter::new(library, shape, i % 2, pick);
             f.name = entry.name.clone();
             f.model = model;
             f.stats = stats;
             Ok(f)
         };
-        let mut f = Self::new([fighter(0)?, fighter(1)?]);
-        // Whoever is held plays a clip of the one who holds.
-        for i in 0..2 {
-            let mates = f.players[i].library.clips.values().filter_map(|m| m.pair).map(|p| p.mate).filter(|&id| id != 0);
-            let mates = mates.filter_map(|id| Some((id, f.players[i].library.clips.get(&id)?.clone()))).collect::<Vec<_>>();
-            let other = std::sync::Arc::get_mut(&mut f.players[1 - i].library).context("clips already shared")?;
-            for (id, clip) in mates {
-                other.clips.entry(id).or_insert(clip);
-            }
+        let mut players = (0..picks.len()).map(fighter).collect::<Result<Vec<_>>>()?;
+        let pairs = (0..picks.len()).flat_map(|i| (0..picks.len()).filter(move |&j| j != i).map(move |j| (i, j)));
+        // Whoever is held plays a clip of the one who holds, with a body of its own.
+        for (i, j) in pairs.clone() {
+            let clips = &players[i].library.clips;
+            let mates = clips.values().filter_map(|m| m.pair).map(|p| p.mate).filter(|id| clips.contains_key(id) && !players[j].library.clips.contains_key(id));
+            let mates = mates.collect::<std::collections::BTreeSet<_>>();
+            let shape = players[j].shape.clone();
+            let bank = entries[picks[i].slot].bank;
+            let mates = Library::some(root, bank, &tables, &shared, &shape.dimensions, disc, &mates)?;
+            std::sync::Arc::get_mut(&mut players[j].library).context("clips already shared")?.clips.extend(mates);
         }
         let path = root.join(reaction::FILE);
-        if tables.len() == ok_tobal2_converter::action::TABLE_SIZE && kumite_fs::exists(&path) {
-            let table = Reactions::read(&kumite_fs::read(&path)?)?;
-            // Only decode the responses the other fighter can actually call.
-            for side in 0..2 {
-                let rows = f.players[1 - side].library.clips.values().filter(|m| m.damage > 0).flat_map(|m| m.impact.rows).collect::<std::collections::BTreeSet<_>>();
-                let defender = &mut f.players[side];
-                let shape = defender.shape.clone();
-                for row in rows {
-                    for low in [false, true] {
-                        for quadrant in 0..4 {
-                            if let Some(id) = table.action(row, low, quadrant)
-                                && let std::collections::btree_map::Entry::Vacant(entry) = std::sync::Arc::get_mut(&mut defender.library).context("reaction table already shared")?.clips.entry(id)
-                            {
-                                entry.insert(Motion::read(&shared, id, &shape.dimensions, disc)?);
-                            }
-                        }
-                    }
+        let table = (tables.len() == ok_tobal2_converter::action::TABLE_SIZE && kumite_fs::exists(&path)).then(|| Reactions::read(&kumite_fs::read(&path)?)).transpose()?;
+        // Only decode the responses the other fighters can actually call.
+        for (i, j) in pairs {
+            let Some(table) = &table else { break };
+            let rows = players[i].library.clips.values().filter(|m| m.damage > 0).flat_map(|m| m.impact.rows).collect::<std::collections::BTreeSet<_>>();
+            let shape = players[j].shape.clone();
+            let clips = &mut std::sync::Arc::get_mut(&mut players[j].library).context("reaction table already shared")?.clips;
+            for id in rows.into_iter().flat_map(|row| [false, true].into_iter().flat_map(move |low| (0..4).filter_map(move |quadrant| table.action(row, low, quadrant)))) {
+                if let std::collections::btree_map::Entry::Vacant(entry) = clips.entry(id) {
+                    entry.insert(Motion::read(&shared, id, &shape.dimensions, disc)?);
                 }
             }
-            f.reactions = Some(table);
         }
-        for p in &mut f.players {
+        for p in &mut players {
             std::sync::Arc::get_mut(&mut p.library).context("clips already shared")?.settle();
         }
-        Ok(f)
+        Ok((players, table))
     }
     fn new(players: [Fighter; 2]) -> Self {
         Self {
@@ -1134,9 +1157,9 @@ impl Fight {
         // land on the very tick that would otherwise start active frames.
         let startup = self.players.each_ref().map(|p| p.state == State::Strike && p.pose.phase == Phase::Startup);
         let pos = self.players.each_ref().map(|p| p.pos);
-        let grabs = self.wrestlers();
+        let grabs = [0, 1].map(|i| self.players[i].wrestles(&self.players[1 - i]));
         for i in 0..2 {
-            self.players[i].grabs = grabs;
+            self.players[i].grabs = grabs[i];
             self.players[i].advance(pads[i], pos[1 - i]);
         }
         self.wrestle(pads);
@@ -1285,8 +1308,8 @@ mod tests {
                     attacks: [[100; 5]; 2],
                     falls: [[4; 3]; 3],
                     rises: [0; 2],
-                    grab: 0,
-                    holds: [0; 4],
+                    grabs: [0; 4],
+                    holds: [0; 5],
                     wrestling: BTreeMap::new(),
                     charges: [0; 3],
                     steps: STEPS,
@@ -1546,6 +1569,27 @@ mod roster_tests {
     use super::*;
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn the_first_fighters_stand_and_crouch_on_the_floor() -> Result<()> {
+        let path = std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?;
+        let low = Pad { down: true, buttons: 8, ..Pad::default() };
+        for slot in 0..STARTERS.len() {
+            let mut f = Fight::matchup(Path::new(&path), [Pick::first(slot); 2])?;
+            for _ in 0..20 {
+                f.step([Pad::default(), low]);
+            }
+            assert!(f.players[1].low);
+            for p in &f.players {
+                let joints = rig::skeleton(p, &p.shape.dimensions);
+                for toe in [5, 9] {
+                    let height = joints[toe].translation.y;
+                    assert!((-50. ..110.).contains(&height), "{} {:?} {height}", p.name, p.state);
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
     fn every_installed_fighter_can_land_hits_from_either_side() -> Result<()> {
         let path = std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?;
         let root = Path::new(&path);
@@ -1553,25 +1597,32 @@ mod roster_tests {
         let mut missed = vec![];
         for (slot, entry) in entries.iter().enumerate() {
             let mut hits = [false; 2];
-            for side in 0..2 {
+            // (the biggest creatures can shove one who only stands there out of the ring before they hit: then it plays)
+            for (side, level) in (0..2).flat_map(|side| (1..=4).map(move |level| (side, level))) {
+                if hits[side] {
+                    continue;
+                }
                 let mut picks = [Pick::default(); 2];
                 picks[side] = Pick::first(slot);
                 let mut f = Fight::matchup(root, picks)?;
                 assert_eq!(f.players[side].name, entry.name);
                 for _ in 0..3600 {
                     let mut input = [Pad::default(); 2];
-                    input[side] = f.cpu(side, mind::Foe::usual(1));
+                    input[side] = f.cpu(side, mind::Foe::usual(level));
+                    if level > 1 {
+                        input[1 - side] = f.cpu(1 - side, mind::Foe::usual(1));
+                    }
                     f.step(input);
                     if f.ended != 0 {
                         break;
                     }
                 }
                 assert!(f.ticks <= 3600);
-                if slot < STARTERS.len() {
+                if level == 1 && slot < STARTERS.len() {
                     // (a long strike at the edge can carry it out itself)
                     assert!(f.winner == Some(side) || f.ring_out, "{} side {side}", entry.name);
                 }
-                assert!(f.ended != 0, "{} side {side}", entry.name);
+                assert!(level > 1 || f.ended != 0, "{} side {side}", entry.name);
                 hits[side] = f.hits[side] > 0;
             }
             if hits != [true; 2] {

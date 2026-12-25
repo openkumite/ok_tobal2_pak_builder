@@ -29,6 +29,8 @@ pub struct Group {
     pub capture: Option<(usize, i32)>,
     pub hits: [u16; 5],
     throwing: [bool; 4],
+    /// Who hold each other.
+    pairs: Vec<([usize; 2], pair::Grip)>,
     reactions: Option<Reactions>,
 }
 impl Group {
@@ -41,13 +43,7 @@ impl Group {
             },
             "wrong party size"
         );
-        let mut players = Vec::new();
-        let mut reactions = None;
-        for pair in picks.chunks(2) {
-            let f = Fight::matchup(root, [pair[0], pair.get(1).copied().unwrap_or_default()])?;
-            reactions = f.reactions;
-            players.extend(f.players.into_iter().take(pair.len()));
-        }
+        let (players, reactions) = Fight::fighters(root, picks)?;
         Ok(Self { reactions, ..Self::new(players, rule) })
     }
     fn new(mut players: Vec<Fighter>, rule: Rule) -> Self {
@@ -85,7 +81,7 @@ impl Group {
             };
             a.pos = Vec2::new(-a.side * offset, z);
         }
-        Self { rule, players, missiles: vec![None; n], ticks: 0, ended: 0, winning_team: None, flash: None, capture: None, hits: [0; 5], throwing: [false; 4], reactions: None }
+        Self { rule, players, missiles: vec![None; n], ticks: 0, ended: 0, winning_team: None, flash: None, capture: None, hits: [0; 5], throwing: [false; 4], pairs: vec![], reactions: None }
     }
     fn team(&self, i: usize) -> usize {
         self.rule.team(i, self.players.len())
@@ -125,6 +121,10 @@ impl Group {
                 targets[i] = self.target(i);
             }
         }
+        for &([a, b], _) in &self.pairs {
+            (targets[a], targets[b]) = (Some(b), Some(a));
+        }
+        let mut pads = [Pad::default(); 5];
         for (i, j) in targets.iter().copied().enumerate().take(n) {
             let Some(j) = j else { continue };
             let mut pad = if self.rule == Rule::Quest && i + 1 == n { self.cpu(i, Foe { level: 2, rung: None }) } else { input[i] };
@@ -132,7 +132,8 @@ impl Group {
             a.side = if pos[j].x >= pos[i].x { 1. } else { -1. };
             if let Some(q) = heroes.get_mut(i) {
                 q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
-                let held = pad.buttons & 12 == 12;
+                // (in a hold the same buttons strike)
+                let held = pad.buttons & 12 == 12 && a.state != State::Paired;
                 if held {
                     pad.buttons = 0;
                     if !self.throwing[i] && q.stones() > 0 && a.state == State::Idle && self.missiles[i].is_none() {
@@ -145,8 +146,11 @@ impl Group {
                 }
                 self.throwing[i] = held;
             }
+            self.players[i].grabs = self.players[i].wrestles(&self.players[j]);
             self.players[i].advance(pad, pos[j]);
+            pads[i] = pad;
         }
+        self.wrestle(&pads, heroes);
         for (i, target) in targets.iter().enumerate().take(n) {
             let Some(j) = target.filter(|&j| j != i) else { continue };
             let (left, right) = self.players.split_at_mut(i.max(j));
@@ -158,7 +162,7 @@ impl Group {
             for j in i + 1..n {
                 let (left, right) = self.players.split_at_mut(j);
                 let (a, b) = (&mut left[i], &mut right[0]);
-                if a.hp == 0 || b.hp == 0 {
+                if a.hp == 0 || b.hp == 0 || self.pairs.iter().any(|(p, _)| *p == [i, j] || *p == [j, i]) {
                     continue;
                 }
                 Fighter::part(a, b);
@@ -208,21 +212,44 @@ impl Group {
                 self.players[*i].connect(blow.guarded);
             }
         }
+        let mut quiet = [true; 5];
         for (i, j, point, _, blow) in hits {
+            (quiet[i], quiet[j]) = (false, false);
             self.flash = Some((point, blow.guarded, 10));
             self.players[j].take(&blow);
             self.hits[i] = self.hits[i].saturating_add(u16::from(!blow.guarded));
         }
+        for k in 0..n {
+            // (the first one changes by turns)
+            let i = (k + self.ticks as usize) % n;
+            let Some(j) = targets[i] else { continue };
+            let free = |i: usize| quiet[i] && !self.pairs.iter().any(|(p, _)| p.contains(&i));
+            if !free(i) || !free(j) {
+                continue;
+            }
+            let Ok(players) = self.players.get_disjoint_mut([i, j]) else { continue };
+            let mut couple = pair::Couple { players, grip: None, done: None };
+            couple.catch(0);
+            if let Some(grip) = couple.grip {
+                self.pairs.push(([i, j], grip));
+                (self.missiles[i], self.missiles[j]) = (None, None);
+            }
+        }
         self.ticks += 1;
         let mut total = [0; 4];
         for (i, a) in self.players.iter_mut().enumerate() {
-            if a.pos.abs().max_element() > OUT && a.hp > 0 {
+            if a.state == State::Paired {
+                // (a throw is played to its end)
+            } else if a.pos.abs().max_element() > OUT && a.hp > 0 {
                 a.hp = 0;
                 a.begin(if a.pos.dot(a.face) > 0. { 265 } else { 264 }, State::Falling);
             } else if a.hp == 0 && !matches!(a.state, State::Down | State::Falling) {
                 a.begin(4, State::Down);
             }
             total[self.rule.team(i, n)] += a.hp;
+        }
+        if !self.pairs.is_empty() {
+            return;
         }
         if total.iter().filter(|&&hp| hp > 0).count() < 2 || (self.rule != Rule::Quest && self.ticks >= 5400) {
             self.ended = 1;
@@ -233,9 +260,35 @@ impl Group {
         }
     }
 }
+impl Group {
+    /// One tick of all holds and throws.
+    fn wrestle(&mut self, pads: &[Pad; 5], heroes: &mut [&mut Quest]) {
+        for (ids, grip) in std::mem::take(&mut self.pairs) {
+            let Ok(players) = self.players.get_disjoint_mut(ids) else { continue };
+            let mut couple = pair::Couple { players, grip: Some(grip), done: None };
+            let capture = self.capture.is_some();
+            couple.wrestle(ids.map(|i| pads[i]), &mut |players, by, mut damage| {
+                let point = players[1 - by].target(0);
+                for (k, offensive) in [(by, true), (1 - by, false)] {
+                    if let Some(q) = heroes.get_mut(ids[k]).filter(|q| q.dungeon != 4) {
+                        damage = Fight::quest_damage(&mut q.pack, players[k], offensive, false, offensive && capture, point, damage);
+                    }
+                }
+                damage
+            });
+            if let Some((by, _)) = couple.done {
+                self.hits[ids[by]] = self.hits[ids[by]].saturating_add(1);
+            }
+            if let Some(grip) = couple.grip {
+                self.pairs.push((ids, grip));
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     fn game(rule: Rule) -> Result<Group> {
         let a = super::super::tests::battle()?.players;
         Ok(Group::new(a.iter().cloned().cycle().take(4).collect(), rule))
@@ -252,6 +305,28 @@ mod tests {
         g.players[3].pos.x = OUT + 200.;
         g.step(Default::default(), &mut []);
         assert_eq!(g.winning_team, Some(0));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn one_of_four_is_thrown_while_the_others_go_on() -> Result<()> {
+        let root = PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?);
+        let mut g = Group::load(&root, &[0, 1, 2, 3].map(Pick::first), Rule::Free)?;
+        for (i, (x, z)) in [(-350., 0.), (350., 0.), (-5000., 4000.), (5000., 4000.)].into_iter().enumerate() {
+            g.players[i].pos = Vec2::new(x, z);
+        }
+        let hold = |buttons| Pad { buttons, ..Pad::default() };
+        let walk = Pad { left: true, ..Pad::default() };
+        let mut thrown = false;
+        for tick in 0..260 {
+            let buttons = if tick == 1 || tick == 60 { 9 } else { 8 };
+            g.step([hold(buttons), Pad::default(), walk, Pad::default()], &mut []);
+            thrown |= !g.pairs.is_empty();
+            assert!(g.players.iter().all(|p| p.pos.is_finite()));
+        }
+        assert!(thrown && g.pairs.is_empty(), "{thrown} {}", g.pairs.len());
+        assert!(g.players[1].hp < HEALTH && g.players[0].hp == HEALTH, "{}", g.players[1].hp);
+        assert!(g.players[2].pos.distance(Vec2::new(-5000., 4000.)) > 500.);
         Ok(())
     }
     #[test]

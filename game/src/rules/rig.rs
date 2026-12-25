@@ -181,7 +181,15 @@ impl Body<'_> {
             self.reaches(root);
         }
         self.tail();
+        self.lift();
         self.draw();
+    }
+    /// Whoever crouches and is not one of the first ten keeps the lower toe above the floor (0x8004757c).
+    fn lift(&mut self) {
+        let low = self.out[5].translation.y.min(self.out[9].translation.y);
+        if low < 0. && self.fighter.pick.slot >= 10 && self.fighter.ducks() {
+            self.out[..41].iter_mut().for_each(|m| m.translation.y -= low);
+        }
     }
     /// The common case: with targets.
     fn reaches(&mut self, root: Affine3A) {
@@ -196,7 +204,7 @@ impl Body<'_> {
         }
         self.out[1] = turned(self.out[0], self.angle(1));
         for side in 0..2 {
-            self.leg(side, root);
+            self.leg(side, turned(root, self.angle(1)));
         }
     }
     fn head(&mut self, neck: Affine3A) {
@@ -232,9 +240,9 @@ impl Body<'_> {
         let end = along(self.out[14 + 3 * side], self.own, 26 + side);
         self.out[26 + side] = Affine3A { matrix3: self.angle(17 + side).into(), ..end };
     }
-    fn leg(&mut self, side: usize, root: Affine3A) {
+    fn leg(&mut self, side: usize, pelvis: Affine3A) {
         let (slot, joint) = (2 + 2 * side, 2 + 4 * side);
-        let mut hip = moved(root, HIP * Vec3::new(1., 1., [-1., 1.][side]));
+        let mut hip = moved(pelvis, HIP * Vec3::new(1., 1., [-1., 1.][side]));
         if self.frame.turned {
             hip = turned(hip, Mat3::from_rotation_y(PI));
         }

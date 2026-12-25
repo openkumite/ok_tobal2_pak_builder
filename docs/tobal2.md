@@ -113,7 +113,8 @@ During a fight, Start skips READY, pauses or resumes. Escape or Back leaves the 
 The game uses OpenKumite's controller assignments. The four attack buttons
 map to mid, high, low and guard in that order. Hold down while guarding to
 block low. Guard plus high or low selects another opener. Guard plus mid
-grabs one who stands, even behind a guard. Keep Guard down to hold on: the hold lasts
+grabs one who stands, even behind a guard; with down, one who crouches. It also works
+out of a run, with creatures, and in a fight of more than two. Keep Guard down to hold on: the hold lasts
 until you let go of it. In a hold, mid throws, and forward or back with it picks
 another throw. High and low strike. A direction pulls the other one along, for a
 third kind of throw, and two taps back push the other one away.
@@ -189,8 +190,8 @@ Saves made before this update count earlier walking and resting time only.
   Select an equipped gem to remove it. The priest can lift a curse.
 - Win fights to earn gold. The shop lets you buy and sell. Attacks,
   damage and guarding affect the body-part experience shown on the status
-  panel. Every 100 points increases a level. Creatures cannot be grabbed, and
-  grabs do not earn experience yet.
+  panel. Every 100 points increases a level. Grabs do not earn
+  experience yet.
 
 The route covers Practice, Pyramid, Desert Ship, Mine 1, Mini Mine,
 Mine 2, Castle and Final Cave. Clearing Practice, Pyramid, Desert Ship
