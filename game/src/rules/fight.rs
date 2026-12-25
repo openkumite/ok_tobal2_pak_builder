@@ -18,7 +18,7 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use glam::{Vec2, Vec3};
 use mind::{Brain, Mind};
-use missile::{Missiles, Projectile, Thing, THROW};
+use missile::{Cast, Missiles, Projectile, Thing, THROW};
 use ok_pak_common::input::Pad;
 use ok_tobal2_converter::rules::Enemy;
 use ok_tobal2_converter::{
@@ -139,6 +139,10 @@ impl Steps {
 const STOP: [u16; 2] = [177, 178];
 /// So long a dash lasts before a run.
 const DASHES: usize = 16;
+/// The move of its own that a fighter has.
+const SPECIAL: usize = 0x11a;
+/// How late the second of its two buttons may come.
+const CHORD: usize = 4;
 /// The first of three strikes out of a run.
 const CHARGE: usize = 254;
 /// The eighth that keys go in.
@@ -257,7 +261,7 @@ struct Blow {
 #[derive(Clone)]
 struct Motion {
     impact: Impact,
-    cast: Option<(usize, i32)>,
+    cast: Option<Cast>,
     frames: Vec<Pose>,
     links: Links,
     /// Frames before it strikes.
@@ -336,15 +340,9 @@ impl Motion {
             };
             (at.min(frames.len()), play.action().flags >> 31 != 0)
         });
-        // 0x1c is a cast. There is no active melee phase. Use the command
-        // time and damage independently of ordinary 0x04 hit windows.
-        let cast = match play.action().script {
-            [0x1c, damage, release, ..] if *damage != 0 => Some((usize::from(*release).clamp(1, frames.len()), i32::from(*damage))),
-            _ => None,
-        };
         Ok(Self {
             impact: Impact::read(play.action().script),
-            cast,
+            cast: Cast::read(play.action().script),
             startup: frames.iter().position(|p| p.phase == Phase::Active).unwrap_or(0),
             frames,
             links: play.links()?,
@@ -376,6 +374,8 @@ struct Library {
     /// The clips of [`pair::entries`].
     wrestling: BTreeMap<usize, u16>,
     charges: [u16; 3],
+    /// The move of its own that a fighter has beside these (0x8003a240).
+    special: Option<u16>,
     steps: Steps,
     brain: Option<Brain>,
     frame: Frame,
@@ -452,6 +452,8 @@ impl Library {
         pending.extend(steps.ids());
         let charges = if id >= 677 { [0; 3] } else { std::array::from_fn(|i| entry(CHARGE + i)) };
         pending.extend(charges.iter().filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
+        let special = Some(entry(SPECIAL)).filter(|id| *id != 0 && known(id));
+        pending.extend(special);
         while let Some(key) = pending.pop() {
             if clips.contains_key(&key) {
                 continue;
@@ -482,7 +484,7 @@ impl Library {
         if shared.ids().contains(&THROW) {
             clips.insert(THROW, Motion::read(shared, THROW, skeleton, disc)?.harmless());
         }
-        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grabs, holds, wrestling, charges, steps, brain: None, frame: Frame::default() })
+        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grabs, holds, wrestling, charges, special, steps, brain: None, frame: Frame::default() })
     }
 }
 
@@ -556,6 +558,13 @@ pub struct Fighter {
     /// What it let hear in this tick.
     /// What it is about to throw.
     holds: Option<Thing>,
+    /// The health it paid for the orb between its hands, and whether it is done with that.
+    charge: i32,
+    charged: bool,
+    /// Its clip has made its orb.
+    cast: bool,
+    /// Where the opponent is.
+    mark: Vec2,
     pub heard: Vec<Heard>,
     library: std::sync::Arc<Library>,
     mind: Mind,
@@ -614,6 +623,10 @@ impl Fighter {
             stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
             heard: Vec::new(),
             holds: None,
+            charge: 0,
+            charged: false,
+            cast: false,
+            mark: Vec2::ZERO,
             library: lib.into(),
             mind: Mind::default(),
         }
@@ -654,6 +667,7 @@ impl Fighter {
         self.frame = 0;
         self.connected = false;
         self.queued = None;
+        (self.charge, self.charged, self.cast) = (0, false, false);
     }
     /// Where it goes and what counts as ahead of it.
     pub fn front(&self) -> Vec2 {
@@ -821,6 +835,8 @@ impl Fighter {
         if self.state == State::Paired {
             return;
         }
+        self.mark = other;
+        let again = self.conjure(p.buttons & 7 != 0);
         let dir = (other - self.pos).normalize_or_zero();
         let attack = if press & 2 != 0 {
             Some((0, 0))
@@ -831,6 +847,11 @@ impl Fighter {
         } else {
             None
         };
+        // (Mid and High together. The PS1 has it on Mid with the analog stick pressed in.)
+        let special = self.library.special.filter(|_| press & 3 != 0 && p.buttons & 15 == 3 && !self.low);
+        if special.is_some() && self.state == State::Strike && self.frame <= CHORD && self.library.attacks[0].iter().flatten().any(|id| *id == self.id) {
+            self.state = State::Idle;
+        }
         let motion = &self.library.clips[&self.id];
         let last = self.frame >= motion.frames.len();
         if self.state == State::Strike {
@@ -896,7 +917,7 @@ impl Fighter {
                 let grab = grab.filter(|[id, _]| self.library.clips.contains_key(id));
                 let front = grab.map_or(row[0], |[_, front]| front);
                 let grab = grab.map(|[id, _]| id);
-                let action = if let Some(id) = grab {
+                let action = if let Some(id) = grab.or(special) {
                     id
                 } else if guarded {
                     ordinary
@@ -959,7 +980,7 @@ impl Fighter {
         if self.frame != now + 1 {
             self.frame = now + 1;
             let (library, now) = (self.library.clone(), self.frame);
-            for &(_, noise) in library.clips[&self.id].noises.iter().filter(|(at, _)| usize::from(*at) == now) {
+            for &(_, noise) in library.clips[&self.id].noises.iter().filter(|(at, _)| usize::from(*at) == now && !again) {
                 self.say(noise);
             }
         }
@@ -1451,6 +1472,7 @@ mod tests {
                     holds: [0; 5],
                     wrestling: BTreeMap::new(),
                     charges: [0; 3],
+                    special: None,
                     steps: STEPS,
                     brain: None,
                     frame: Frame::default(),

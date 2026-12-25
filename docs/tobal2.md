@@ -121,9 +121,30 @@ third kind of throw, and two taps back push the other one away.
 One who is held gets away with two taps back, turns the throw around with Guard
 and mid, or strikes with high or low. Guard just before such a strike lands stops
 it (crouch for a low one), and pushing against a pull stops the pull. Quest uses
-Guard plus low for a stone. Tap a direction once or twice and press an
-attack for a directional move. The single tap window lasts ten ticks
+Guard plus low for a stone. Mid and high together, `1+2` on
+the touch pad, are the fighter's spell. Every one of the ten has one. Tap a
+direction once or twice and press an attack for a directional move. The single tap window lasts ten ticks
 including the initial press. Some attacks accept a follow-up during the move.
+
+A spell is made of the caster's own health: 20 points, and one more each tick
+while an attack button is held. It never takes the last point, and one who has
+only that casts nothing. Each point does three of damage before the usual
+modifiers. The light in the hand hits too, and is lost when its caster is
+struck. The PS1 has the spell on mid with the analog stick pressed in, so only
+analog controllers can do it there; the chord is ours.
+
+| Fighter | Spell |
+| --- | --- |
+| Chuji, Epon, Doctor V, Chaco, Gren | Straight ahead |
+| Oliems | Straight ahead and further, seen only when it flies |
+| Hom | A beam that grows out of the hand while Hom stays in the move |
+| Fei | A ball that comes down and leaps from the ground |
+| Mary | In an arc, moved with forward and back, and bursts on the ground |
+| Ill | A wave along the ground |
+
+Creatures have the same, a bolt (Silver Wizard) and a breath (Wyvern). How
+often the computer casts is not taken from the disc, the lights are fewer than the
+PS1's, and how far the breath reaches is an estimate.
 
 On desktop you can also open a current full gallery export or a match pack
 directly, or a game pak. `--frames N --shot FILE.png` saves the picture after N frames.
@@ -350,7 +371,7 @@ What is our own and may differ from the PS1 game:
 - Which throw comes out of which pull, and how long one who is struck out of a
   hold staggers.
 - Polygon order (a depth buffer is used).
-- The effects of single moves (four clips have one) and of spells.
+- The effects of single moves (four clips have one), and all the lights of spells.
 - Quest encounters use the room meshes and walls with a provisional camera.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.

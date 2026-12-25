@@ -13,6 +13,99 @@ const RUB: f32 = 0.75;
 /// A thing lies this high.
 pub const REST: f32 = 100.;
 const LIFE: u8 = 92;
+/// What each point of health in a spell does (0x8004e2dc), and the health that every one costs. It never takes the last point.
+const POWER: i32 = 3;
+const COST: i32 = 20;
+/// How thick most of them are, and how fast.
+const THICK: f32 = 307.;
+const SPEED: f32 = 160.;
+/// The lob of a spell: ahead, up, how it falls, and how far its caster moves it each tick.
+const LOB: [f32; 4] = [113., 224., 20., 96.];
+/// The ticks before a beam leaves the hand, and what it grows by.
+const WAITS: u8 = 5;
+const GROWS: f32 = 240.;
+
+/// What a spell sends out, by the fifth byte of its command (0x80099cf4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spell {
+    /// Straight ahead (0x80085a38).
+    Orb,
+    /// The same, but not there before it flies (0x8009a580).
+    Disc,
+    /// In an arc that its caster can move, until it bursts on the ground (0x80085458, 0x80085250).
+    Lob,
+    Burst,
+    /// Out of the hand and longer and longer, as long as its caster stays in the move (0x80082a08).
+    Beam,
+    /// Grows where it is made, comes down, and leaps from the ground (0x800812c0).
+    Ball,
+    /// Along the ground (0x800836f0).
+    Wave,
+    /// From the hand to where the opponent is and half as far again (0x80081b9c).
+    Bolt,
+    /// A cloud before a mouth (0x80084f08). It costs nothing.
+    Breath,
+}
+impl Spell {
+    fn read(kind: u8) -> Option<Self> {
+        match kind {
+            1 | 9 => Some(Self::Orb),
+            3 => Some(Self::Disc),
+            4 => Some(Self::Lob),
+            5 => Some(Self::Beam),
+            7 => Some(Self::Ball),
+            8 => Some(Self::Bolt),
+            11 => Some(Self::Wave),
+            14 => Some(Self::Breath),
+            _ => None,
+        }
+    }
+    /// How many ticks it flies.
+    fn life(self) -> u8 {
+        match self {
+            Self::Orb => 42,
+            Self::Disc | Self::Ball => 64,
+            Self::Lob => 180,
+            Self::Burst => 16,
+            Self::Beam => 64 + WAITS,
+            Self::Wave | Self::Breath => 96,
+            Self::Bolt => 27,
+        }
+    }
+    /// It also hits in the hand, and is there with it.
+    fn handy(self) -> bool {
+        matches!(self, Self::Orb | Self::Lob | Self::Beam | Self::Breath)
+    }
+    /// It is gone when its caster leaves the move.
+    fn bound(self) -> bool {
+        matches!(self, Self::Beam | Self::Bolt | Self::Breath)
+    }
+}
+/// A spell of a clip (0x800308c0): between two frames it is in one hand, which then lets it go. While a button is held the
+/// clip goes round between two others; those of the creatures do not.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Cast {
+    spell: Spell,
+    shows: usize,
+    flies: usize,
+    joint: usize,
+    round: [usize; 2],
+    /// Which way a breath goes from its joint, and how far.
+    blows: Vec3,
+}
+impl Cast {
+    pub fn read(script: &[u8]) -> Option<Self> {
+        match *script {
+            [0x1c, shows, flies, joint, kind, from, to, _, way, ..] if from <= to && joint < 30 => {
+                // (0x80098130: its lights live 32 ticks and slow down)
+                let far = f32::from(way >> 3) * 8. * 22.;
+                let blows = [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z, Vec3::X + Vec3::Y, Vec3::X + Vec3::Z][usize::from(way & 7)] * far;
+                Some(Self { spell: Spell::read(kind)?, shows: shows.into(), flies: flies.into(), joint: joint.into(), round: [from.into(), to.into()], blows })
+            }
+            _ => None,
+        }
+    }
+}
 
 /// Something a hero can throw. A stone does no damage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +135,12 @@ pub struct Projectile {
     pub(super) life: u8,
     /// Thrown by a hero of Quest: levels do not count.
     pub thing: Option<Thing>,
+    /// What a caster sent out, by which clip and from where.
+    magic: Option<(Spell, u16, Vec3)>,
+    /// Still with the one who casts it.
+    held: bool,
+    /// Which sprite of file 1089 a spell shows.
+    pub look: usize,
 }
 /// What a missile did.
 #[derive(Clone, Copy)]
@@ -55,16 +154,77 @@ impl Strike {
     }
 }
 impl Projectile {
-    pub(super) fn cast(caster: &Fighter, damage: i32) -> Self {
-        let dir = Vec3::new(caster.face.x, 0., caster.face.y);
-        let pos = caster.target(0) + dir * 300.;
-        Self { pos, velocity: dir * 128., damage, life: LIFE, thing: None }
+    fn thrown(thing: Thing, pos: Vec3, velocity: Vec3) -> Self {
+        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0 }
+    }
+    /// A spell that is still with its caster.
+    fn conjure(spell: Spell, by: &Fighter, pos: Vec3) -> Self {
+        // (0x80085310)
+        let look = [55, 54, 57, 58, 58, 58, 53].get(roster::disc_id(by.pick.slot)).copied().unwrap_or(58);
+        Self { pos, velocity: Vec3::ZERO, damage: by.charge * POWER, life: spell.life(), thing: None, magic: Some((spell, by.id, pos)), held: true, look }
+    }
+    /// How thick a spell is now.
+    fn thick(&self) -> f32 {
+        match self.magic {
+            Some((Spell::Ball | Spell::Bolt, ..)) => 204.,
+            Some((Spell::Breath, ..)) => 614.,
+            Some((spell @ Spell::Burst, ..)) => 358. + 80. * f32::from(spell.life() - self.life),
+            _ => THICK,
+        }
+    }
+    /// Where the lights of a spell are, and how thick.
+    pub fn lights(&self) -> impl Iterator<Item = (Vec3, f32)> {
+        let (n, from, to, thick) = match self.magic {
+            Some((Spell::Disc | Spell::Wave | Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
+            Some((Spell::Beam | Spell::Bolt, _, from)) if !self.held => ((from.distance(self.pos) / 150.).min(120.) as u8, from, self.pos, 150.),
+            Some((Spell::Breath, ..)) => (5, self.pos + self.velocity, self.pos, 400.),
+            Some((Spell::Wave, ..)) => (4, self.pos.with_y(1000.), self.pos.with_y(100.), 200.),
+            _ => (0, self.pos, self.pos, self.thick()),
+        };
+        (0..=n).filter(move |_| thick > 0.).map(move |i| (to.lerp(from, f32::from(i) / f32::from(n.max(1))), thick))
+    }
+    /// One tick of a spell.
+    fn conjured(&mut self, spell: Spell, opponent: &Fighter) -> Option<Touch> {
+        let old = self.pos;
+        if spell == Spell::Breath {
+            return self.touch(old, old + self.velocity, opponent);
+        }
+        self.life = self.life.saturating_sub(u8::from(!self.held));
+        if spell != Spell::Beam || self.life < Spell::Beam.life() - WAITS {
+            self.pos += self.velocity;
+        }
+        match spell {
+            Spell::Lob if !self.held => {
+                self.velocity.y -= LOB[2];
+                if self.pos.y < 0. {
+                    self.pos.y = 0.;
+                    self.velocity = Vec3::ZERO;
+                    self.life = Spell::Burst.life();
+                    self.magic = self.magic.map(|(_, id, from)| (Spell::Burst, id, from));
+                }
+            }
+            Spell::Ball if self.pos.y < 256. && self.velocity.y < 0. => {
+                self.pos.y = 256.;
+                self.velocity.y = -self.velocity.y;
+            }
+            _ => {}
+        }
+        if (self.held && !spell.handy()) || (old == self.pos && spell == Spell::Beam && !self.held) {
+            return None;
+        }
+        self.touch(old, self.pos, opponent)
+    }
+    fn touch(&self, from: Vec3, to: Vec3, opponent: &Fighter) -> Option<Touch> {
+        let (_, point) = body::meet(from, to, self.thick(), &opponent.volumes).filter(|_| !opponent.safe())?;
+        let damage = if roster::disc_id(opponent.pick.slot) == 12 { self.damage / POWER } else { self.damage };
+        Some(Touch { damage, point, guarded: opponent.state == State::Guard, part: 0 })
     }
     pub(super) fn step(&mut self, opponent: &Fighter) -> Option<Touch> {
-        self.pos += self.velocity;
-        if self.thing.is_some() {
-            self.velocity.y -= FALL;
+        if let Some((spell, ..)) = self.magic {
+            return self.conjured(spell, opponent);
         }
+        self.pos += self.velocity;
+        self.velocity.y -= FALL;
         self.life = self.life.saturating_sub(1);
         let center = opponent.target(0);
         let gap = self.pos - center;
@@ -134,14 +294,7 @@ impl Missiles {
             Some((thing, false)) => self.fallen.push(thing),
             None => {}
         }
-        if actor.state == State::Strike
-            && !actor.connected
-            && self.free(i)
-            && let Some((at, damage)) = actor.library.clips[&actor.id].cast
-            && actor.frame == at
-        {
-            self.flying[i] = Some(Projectile::cast(actor, damage));
-        }
+        actor.hold(&mut self.flying[i]);
     }
     /// One tick of the missile of a fighter. A stone catches one who is weak. It does nothing to others, and no guard helps
     /// against it.
@@ -195,7 +348,81 @@ impl Fighter {
         }
         self.holds = None;
         let velocity = if throws { Vec3::new(self.face.x * AHEAD, UP, self.face.y * AHEAD) } else { Vec3::ZERO };
-        Some((Projectile { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing) }, throws))
+        Some((Projectile::thrown(thing, pos, velocity), throws))
+    }
+    /// Health goes into the orb. The bar shows it at once.
+    fn pay(&mut self, n: i32) {
+        self.hp -= n;
+        self.trail = self.hp;
+        self.charge += n;
+    }
+    /// One tick of a spell. True when its clip goes round once more.
+    pub(super) fn conjure(&mut self, held: bool) -> bool {
+        let Some(cast) = self.library.clips[&self.id].cast.filter(|_| self.state == State::Strike && !self.charged) else { return false };
+        let [from, to] = cast.round;
+        if self.hp < 2 {
+            self.charged = true;
+        } else if self.charge == 0 {
+            let cost = (self.hp - 1).min(COST);
+            if cast.spell == Spell::Breath {
+                self.charge = cost;
+            } else {
+                self.pay(cost);
+            }
+            self.charged = from == 0;
+        } else if self.frame >= from {
+            self.pay(1);
+            if !held {
+                (self.frame, self.charged) = (to, true);
+            } else if self.frame >= to {
+                self.frame = from - 1;
+                return true;
+            }
+        }
+        false
+    }
+    /// A spell is where the hand is until that lets it go, or gone with its clip.
+    pub(super) fn hold(&mut self, orb: &mut Option<Projectile>) {
+        let ahead = Vec3::new(self.face.x, 0., self.face.y);
+        if let Some(p) = orb.as_mut().filter(|p| !p.held) {
+            match p.magic {
+                Some((Spell::Lob, ..)) => {
+                    let way = self.history.held();
+                    p.pos += ahead * LOB[3] * (f32::from(way & 1) - f32::from(way >> 1 & 1));
+                }
+                Some((spell, id, _)) if spell.bound() && (self.id != id || self.state != State::Strike) => *orb = None,
+                _ => {}
+            }
+            return;
+        }
+        let there = self.state == State::Strike && self.charge > 0 && (orb.is_some() || !self.cast);
+        let cast = self.library.clips[&self.id].cast.filter(|c| there && self.frame >= c.shows);
+        let before = orb.take();
+        let Some(cast) = cast else { return };
+        self.cast = true;
+        let joint = rig::skeleton(self, &self.shape.dimensions)[cast.joint];
+        let hand = Vec3::from(joint.translation);
+        if cast.spell == Spell::Breath {
+            // (it stays before the mouth)
+            let p = Projectile { velocity: joint.transform_vector3(cast.blows), look: 58, ..Projectile::conjure(cast.spell, self, hand) };
+            *orb = (self.frame < cast.shows + usize::from(cast.spell.life())).then_some(p);
+            return;
+        }
+        let held = self.frame < cast.flies;
+        let pos = match cast.spell {
+            Spell::Ball => before.map_or(hand + Vec3::Y * 512., |p| p.pos),
+            Spell::Wave => hand.with_y(512.),
+            _ => hand,
+        };
+        let velocity = match cast.spell {
+            _ if held => Vec3::ZERO,
+            Spell::Lob => ahead * LOB[0] + Vec3::Y * LOB[1],
+            Spell::Beam => ahead * GROWS,
+            Spell::Bolt => (Vec3::new(self.mark.x, 900., self.mark.y) - hand) / 18.,
+            Spell::Ball => ahead * 288. - Vec3::Y * 128.,
+            _ => ahead * SPEED,
+        };
+        *orb = Some(Projectile { velocity, held, ..Projectile::conjure(cast.spell, self, pos) });
     }
 }
 impl Motion {
@@ -212,7 +439,7 @@ mod tests {
     use super::*;
     fn thrown(damage: i32) -> Projectile {
         let thing = Thing { id: 59, kind: 42, damage, blast: false };
-        Projectile { pos: Vec3::Y * 1400., velocity: Vec3::new(0., UP, AHEAD), damage, life: LIFE, thing: Some(thing) }
+        Projectile::thrown(thing, Vec3::Y * 1400., Vec3::new(0., UP, AHEAD))
     }
     #[test]
     fn a_thing_that_misses_flies_in_an_arc_and_comes_to_rest() {
@@ -229,6 +456,68 @@ mod tests {
         assert_eq!(last.pos.y, REST);
         assert!((7000.0..11000.).contains(&last.pos.z), "{}", last.pos.z);
         assert!(all.fallen[0].pos.distance(last.pos) < 1.);
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn health_goes_into_the_orb_as_long_as_a_button_is_held() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        for (slot, id, hold) in [(0, 1144, 1), (0, 1144, 150), (1, 2096, 1), (1, 2096, 150)] {
+            let mut f = Fight::matchup(&root, [Pick::first(slot), Pick::first(3)])?;
+            f.players[1].pos = Vec2::new(3000., 0.);
+            let (mut near, mut far, mut ticks) = (0, 0, 0);
+            while f.players[1].hp == HEALTH && ticks < 400 {
+                // (High comes a little late)
+                let buttons = [1, 1, 3][ticks.min(2)] * u8::from(ticks <= hold + 2);
+                f.step([Pad { buttons, ..Pad::default() }, Pad::default()]);
+                ticks += 1;
+                if ticks == 4 {
+                    assert_eq!(f.players[0].id, id);
+                }
+                match f.missiles.flying[0] {
+                    Some(p) if p.held => near += 1,
+                    Some(_) => far += 1,
+                    None => {}
+                }
+            }
+            let paid = HEALTH - f.players[0].hp;
+            println!("{slot} {id} hold {hold}: {ticks} ticks, held {near}, flew {far}, paid {paid}, did {}", HEALTH - f.players[1].hp);
+            assert!(near > 0 && far > 0, "{id}");
+            assert!(if hold == 1 { paid == COST + 1 } else { paid > COST + 40 }, "{id} {paid}");
+            assert_eq!(HEALTH - f.players[1].hp, (POWER * paid).min(HEALTH));
+        }
+        // Each has a spell of its own, and each one reaches: how far off the other one stands, and after how many ticks.
+        for (slot, spell) in [Spell::Orb, Spell::Orb, Spell::Disc, Spell::Beam, Spell::Ball, Spell::Lob, Spell::Wave, Spell::Orb, Spell::Orb, Spell::Orb].into_iter().enumerate() {
+            let mut f = Fight::matchup(&root, [Pick::first(slot), Pick::first(3)])?;
+            f.players[1].pos = Vec2::new(3000., 0.);
+            f.step([Pad::default(); 2]);
+            f.step([Pad { buttons: 3, ..Pad::default() }, Pad::default()]);
+            let id = f.players[0].id;
+            assert_eq!(f.players[0].library.special, Some(id), "{slot}");
+            assert_eq!(f.players[0].library.clips[&id].cast.map(|c| c.spell), Some(spell), "{slot}");
+            let hit = (0..400).find(|_| {
+                f.step([Pad::default(); 2]);
+                f.players[1].hp < HEALTH
+            });
+            println!("{slot} {spell:?} {id} hits after {hit:?}: {}", HEALTH - f.players[1].hp);
+            assert!(hit.is_some(), "{slot} {spell:?}");
+            assert_eq!(HEALTH - f.players[1].hp, POWER * (COST + 1), "{slot} {spell:?}");
+        }
+        // Those of the creatures: what it costs, and does.
+        for (slot, id, cost) in [(17, 11308, 0), (23, 11526, COST), (23, 11530, COST), (92, 15361, COST), (115, 18561, COST)] {
+            let mut f = Fight::matchup(&root, [Pick::first(slot), Pick::first(3)])?;
+            f.players[1].pos = Vec2::new(1800., 0.);
+            f.step([Pad::default(); 2]);
+            f.players[0].begin(id, State::Strike);
+            let hit = (0..200).find(|_| {
+                f.step([Pad::default(); 2]);
+                f.players[1].hp < HEALTH
+            });
+            println!("{:?}", f.players[0].library.clips[&id].cast);
+            println!("{slot} {id} hits after {hit:?}: {}", HEALTH - f.players[1].hp);
+            assert!(hit.is_some(), "{slot} {id}");
+            assert_eq!((f.players[0].charge, HEALTH - f.players[0].hp), (COST, cost), "{slot} {id}");
+        }
+        Ok(())
     }
     #[test]
     fn a_wall_sends_it_back() {

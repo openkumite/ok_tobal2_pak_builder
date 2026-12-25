@@ -759,7 +759,8 @@ impl Mind {
             if has(128) && has(4) {
                 (pad.up, pad.down) = (false, true);
             }
-            pad.buttons = u8::from(has(32)) | u8::from(has(16)) << 1 | u8::from(has(64)) << 2 | u8::from(has(128)) << 3;
+            // (the two together are no spell there)
+            pad.buttons = u8::from(has(32) && !has(16)) | u8::from(has(16)) << 1 | u8::from(has(64)) << 2 | u8::from(has(128)) << 3;
         }
         if v.me.is(HOLDS) {
             pad.buttons |= 8;
