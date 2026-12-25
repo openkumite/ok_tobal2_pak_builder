@@ -262,6 +262,8 @@ struct Motion {
     /// All flags of the disc.
     flags: u32,
     pair: Option<Pair>,
+    /// It is the one's who is held.
+    held: bool,
 }
 /// The tables all moves are read with.
 #[derive(Clone, Copy)]
@@ -332,6 +334,7 @@ impl Motion {
             noises,
             grab: play.action().flags & 0x40000 != 0,
             flags: play.action().flags,
+            held: play.action().pair.contains(&5),
             pair: disc.sounds.and_then(|t| Pair::read(t.lines(script))),
         })
     }
@@ -346,7 +349,8 @@ struct Library {
     rises: [u16; 2],
     grab: u16,
     holds: [u16; 4],
-    throws: [[u16; 4]; 4],
+    /// The clips of [`pair::entries`].
+    wrestling: BTreeMap<usize, u16>,
     charges: [u16; 3],
     steps: Steps,
     brain: Option<Brain>,
@@ -381,7 +385,7 @@ impl Library {
             }
         }
         // What a hold goes on with, for both.
-        let mut held = std::collections::BTreeSet::new();
+        let mut held = std::collections::BTreeSet::<u16>::new();
         let mut clips = BTreeMap::new();
         let extra = if id >= 677 { Some((part(908, 1)?, part(908, 2)?)) } else { None };
         let monsters = extra.as_ref().map(|(d, t)| Moves::read(d, t, tables)).transpose()?;
@@ -394,8 +398,10 @@ impl Library {
         let entry = |i: usize| commands.get(i * 2..i * 2 + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         let (falls, rises) = (FALLS.map(|row| row.map(entry)), RISES.map(entry));
         pending.extend(falls.iter().flatten().chain(&rises).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
-        let (grab, holds, throws) = if id >= 677 { Default::default() } else { (entry(pair::GRAB), pair::HOLDS.map(entry), pair::THROWS.map(|row| row.map(entry))) };
-        pending.extend([grab].iter().chain(&holds).chain(throws.iter().flatten()).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
+        let known = |id: &u16| bank.ids().contains(id) || shared.ids().contains(id);
+        let (grab, holds, wrestling): (_, _, BTreeMap<_, _>) =
+            if id >= 677 { Default::default() } else { (entry(pair::GRAB), pair::HOLDS.map(entry), pair::entries().map(|i| (i, entry(i))).filter(|(_, id)| known(id)).collect()) };
+        pending.extend([grab].iter().chain(&holds).chain(wrestling.values()).filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
         let steps = Steps::read(entry, |id| bank.ids().contains(&id) || shared.ids().contains(&id) || monsters.as_ref().is_some_and(|m| m.ids().contains(&id)));
         pending.extend(steps.ids());
         let charges = if id >= 677 { [0; 3] } else { std::array::from_fn(|i| entry(CHARGE + i)) };
@@ -414,19 +420,20 @@ impl Library {
                     }
                 }
             }
-            if (holds.contains(&key) || throws.iter().flatten().any(|&id| id == key) || held.contains(&key))
+            if (holds.contains(&key) || wrestling.values().any(|&id| id == key) || held.contains(&key))
                 && let Some(p) = clip.pair
             {
-                let more = [p.mate, p.next.unwrap_or(0)].into_iter().filter(|id| bank.ids().contains(id) || shared.ids().contains(id));
-                held.extend(more.clone());
+                let more = p.others().filter(|id| bank.ids().contains(id) || shared.ids().contains(id));
+                let more: Vec<_> = more.collect();
+                held.extend(&more);
                 pending.extend(more);
             }
             clips.insert(key, clip);
         }
-        for key in [4, 6, 7, 58, 61, 264, 265].into_iter().chain(STEPS.ids()).chain(STOP) {
+        for key in [4, 6, 7, 58, 61, 264, 265, pair::STAGGER.0].into_iter().chain(STEPS.ids()).chain(STOP) {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?);
         }
-        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, throws, charges, steps, brain: None, frame: Frame::default() })
+        Ok(Self { idle, attacks: rows, directional, clips, falls, rises, grab, holds, wrestling, charges, steps, brain: None, frame: Frame::default() })
     }
 }
 
@@ -1264,6 +1271,7 @@ mod tests {
                         lands: None,
                         noises: vec![(2, Noise::Voice(0))],
                         grab: false,
+                        held: false,
                         flags: 0,
                         pair: None,
                     },
@@ -1279,7 +1287,7 @@ mod tests {
                     rises: [0; 2],
                     grab: 0,
                     holds: [0; 4],
-                    throws: [[0; 4]; 4],
+                    wrestling: BTreeMap::new(),
                     charges: [0; 3],
                     steps: STEPS,
                     brain: None,
