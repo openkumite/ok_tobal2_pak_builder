@@ -7,7 +7,7 @@ use crate::rules::fight::{
 use crate::rules::{
     fight::{Pick, HEALTH},
     quest::{
-        board::{Board, Said},
+        board::{self, Board, Said},
         eye::{self, Eye},
         field::{distance, Event, Field, Place},
         items,
@@ -430,7 +430,8 @@ impl Menu {
         }
         if !confirm {
             let n = match a.panel {
-                Bag | Choose(_) | Mix(_) => items::BAG,
+                Bag => 2 * items::BAG,
+                Choose(_) | Mix(_) => items::BAG,
                 Equip => 5,
                 Status => 3,
                 Ask(_) | Deal(_) => 2,
@@ -442,8 +443,8 @@ impl Menu {
                 Bag | Choose(_) | Mix(_) => match (wide, prev) {
                     (true, true) => a.row - usize::from(col > 0),
                     (true, false) => a.row + usize::from(col + 1 < items::ACROSS),
-                    (false, true) => col,
-                    (false, false) => col + n - items::ACROSS,
+                    (false, true) => a.row.checked_sub(items::ACROSS).unwrap_or(a.row),
+                    (false, false) => a.row + if a.row + items::ACROSS < n { items::ACROSS } else { 0 },
                 },
                 Equip if !wide => a.row,
                 _ => shift(a.row, prev, n),
@@ -513,6 +514,8 @@ impl Menu {
                 1 => a.note("CANNOT REST"),
                 _ => a.panel(Equip),
             },
+            // (one can only look at the key items)
+            Bag if row >= items::BAG => q.pack.said.hear(board::REFUSED),
             Bag if key == Key::Button(1) => {
                 if q.pack.bag.get(row).is_some() {
                     a.panel(Mix(row));
@@ -536,11 +539,13 @@ impl Menu {
             }
             Rest => a.panel(Walk),
             Over => {}
-            Equip if q.pack.gems[row].is_some() => q.pack.remove(row),
-            Equip => a.panel(Choose(row)),
+            Equip => {
+                if q.pack.frees(row) {
+                    a.panel(Choose(row));
+                }
+            }
             Choose(i) => {
-                q.pack.use_item(row, &mut q.hp, Some(i));
-                if q.pack.gems[i].is_some() {
+                if q.pack.change(i, row, &mut q.hp) {
                     a.panel(Equip);
                     a.row = i;
                 }
@@ -729,8 +734,10 @@ mod tests {
             m.input(0, key);
             m.adventure.row
         };
-        assert_eq!([Key::Left, Key::Up, Key::Right, Key::Down, Key::Down].map(&mut go), [0, 0, 1, 5, 5]);
+        assert_eq!([Key::Left, Key::Up, Key::Right, Key::Down].map(&mut go), [0, 0, 1, 5]);
         assert_eq!([Key::Right, Key::Right, Key::Right, Key::Up].map(&mut go), [6, 7, 7, 3]);
+        // Below them is a page with two more.
+        assert_eq!([Key::Down, Key::Down, Key::Down, Key::Down, Key::Up].map(&mut go), [7, 11, 15, 15, 11]);
         m.adventure.panel(Panel::Equip);
         for _ in 0..3 {
             m.input(0, Key::Back);

@@ -233,7 +233,9 @@ Saves made before this update count earlier walking and resting time only.
 - **Rest** spends stamina to regenerate HP, one point every four ticks. Otherwise a point of HP comes back, and a bit
   of stamina goes, every 120 ticks, or every 240 with full HP, in fights too. Without stamina the hero loses HP every
   30 ticks. Poison stops the healing. After Caffeine the hero cannot rest.
-- **Equip** has five slots. Choose an empty slot and a gem in the bag. Its plus shows once it is worn. Gems raise life
+- Below the two rows of the bag is a second page with the rocks, the seal and the keys. One can only look at them.
+- **Equip** has five slots. Choose a slot and a gem in the bag: the two change places, and an empty place of the bag
+  takes the gem off. Its plus shows once it is worn. Gems raise life
   and stamina by percents, or the levels of hands, feet, throws, all attacks or the defence. A cursed one stays
   until the priest or a White potion lifts the curse. An empty Life gem takes the life of a healthy hero and gives it
   back in need.

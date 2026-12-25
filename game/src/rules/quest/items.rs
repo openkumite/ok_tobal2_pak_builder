@@ -879,17 +879,51 @@ impl Pack {
         self.gems.iter_mut().for_each(|g| *g = g.filter(|i| !i.unpaid()));
         self.measure();
     }
-    pub fn remove(&mut self, slot: usize) {
-        let Some(Some(item)) = self.gems.get(slot).copied() else { return self.said.hear(board::REFUSED) };
-        if item.cursed() {
-            return self.said.both(board::REFUSED, "Can't remove");
+    /// Whether another gem can go into a slot (0x800a6100).
+    pub fn frees(&mut self, slot: usize) -> bool {
+        let stuck = self.gems[slot].is_some_and(Item::cursed);
+        if stuck {
+            self.said.both(board::REFUSED, "Can't remove");
         }
-        if !self.insert(item) {
-            return self.said.both(board::REFUSED, "Bag is full");
+        !stuck
+    }
+    /// The gem of a slot and what is in this place of the bag change places (0x800a61d4). False if they do not.
+    pub fn change(&mut self, slot: usize, i: usize, hp: &mut u16) -> bool {
+        let old = self.gems[slot];
+        match (self.bag.get(i), old) {
+            (Some(new), _) if new.gem() => {
+                let n = self.bag.len();
+                self.gems[slot] = None;
+                self.use_item(i, hp, Some(slot));
+                let worn = self.bag.len() < n;
+                if !worn {
+                    self.gems[slot] = old;
+                } else if let Some(old) = old {
+                    self.bag.insert(i, old);
+                }
+                worn
+            }
+            (None, Some(old)) => {
+                self.bag.push(old);
+                self.gems[slot] = None;
+                self.measure();
+                *hp = (*hp).min(self.max_hp);
+                self.said.hear(board::WORN);
+                true
+            }
+            _ => {
+                self.said.hear(board::REFUSED);
+                false
+            }
         }
-        self.gems[slot] = None;
-        self.measure();
-        self.said.hear(board::WORN);
+    }
+    /// The page of the bag with what opens doors.
+    pub fn key_items(&self) -> impl Iterator<Item = Item> + '_ {
+        RELICS.enumerate().filter(|(i, _)| self.relics & 1 << i != 0).map(|(_, id)| Item::new(id))
+    }
+    /// What is in a place of the bag. The second half is that page.
+    pub fn at(&self, i: usize) -> Option<Item> {
+        i.checked_sub(BAG).map_or_else(|| self.bag.get(i).copied(), |i| self.key_items().nth(i))
     }
     /// A White potion, before it does something else (0x80092c44).
     fn cure(&mut self) {
@@ -1258,10 +1292,9 @@ mod tests {
         assert_eq!(p.max_hp, 281);
         p.use_item(0, &mut hp, None);
         assert_eq!(p.bonus(DEFENCE), -1);
-        p.remove(0);
-        assert!(p.gems[0].is_some());
+        assert!(!p.frees(0));
         p.bless();
-        p.remove(0);
+        assert!(p.frees(0) && p.change(0, 1, &mut hp));
         assert!(p.gems[0].is_none());
         // A full life goes into the gem, and comes back in need.
         p.use_item(0, &mut hp, None);
@@ -1275,6 +1308,16 @@ mod tests {
         }
         assert_eq!(hp, p.max_hp);
         assert!(p.gems[0].is_none());
+        // One gem takes the place of another one, and nothing else does.
+        let (life, hand, meat) = (Item::with(Item::LIFE, 4), Item::with(33, 1), Item::new(42));
+        (p.bag, p.gems[4]) = (vec![meat, hand], Some(life));
+        assert!(!p.change(4, 0, &mut hp) && !p.change(3, 5, &mut hp));
+        assert!(p.change(4, 1, &mut hp));
+        assert_eq!((p.gems[4], p.bag.clone(), p.max_hp, hp), (Some(hand), vec![meat, life], 256, 256));
+        // What opens doors is on the second page.
+        p.insert(Item::new(112));
+        p.insert(Item::new(110));
+        assert_eq!([1, 2, 8, 9, 10].map(|i| p.at(i).map(Item::id)), [Some(31), None, Some(110), Some(112), None]);
     }
     #[test]
     fn stamina_rest_and_poison() {
@@ -1375,7 +1418,7 @@ mod tests {
         p.gems[0] = Some(Item::with(Item::HAND, 1));
         assert_eq!(drunk(&mut p, Item::new(24), 0), ["Hand level up"]);
         assert_eq!(drunk(&mut p, Item::new(10), 0), ["Object was cursed."]);
-        assert_eq!(said(&mut p, |p| p.remove(0)), ["Can't remove"]);
+        assert_eq!(said(&mut p, |p| assert!(!p.frees(0))), ["Can't remove"]);
         assert_eq!(drunk(&mut p, Item::new(26), 0), ["Poisoned"]);
         assert_eq!(drunk(&mut p, Item::new(30), 0)[..2], ["Equipped cursed gem", "Cured"]);
         p.gems[0] = None;
