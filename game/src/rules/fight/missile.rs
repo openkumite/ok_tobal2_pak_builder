@@ -573,7 +573,7 @@ impl Projectile {
     fn touch(&self, from: Vec3, to: Vec3, opponent: &Fighter) -> Option<Touch> {
         let (_, point) = body::meet(from, to, self.thick(), &opponent.volumes).filter(|_| !opponent.safe())?;
         let damage = if roster::disc_id(opponent.pick.slot) == 12 { self.damage / POWER } else { self.damage };
-        Some(Touch { damage, point, guarded: opponent.state == State::Guard, part: 0, thrown: false })
+        Some(Touch { damage, point, guarded: opponent.state == State::Guard, part: 0, thrown: false, spheres: 0 })
     }
     pub(super) fn step(&mut self, opponent: &Fighter) -> Option<Touch> {
         if let Some((spell, ..)) = self.magic {
@@ -585,7 +585,7 @@ impl Projectile {
         let center = opponent.target(0);
         let gap = self.pos - center;
         if !opponent.safe() && gap.y.abs() < 720. && gap.x * gap.x + gap.z * gap.z < 390. * 390. {
-            return Some(Touch { damage: self.damage, point: self.pos, guarded: opponent.state == State::Guard, part: 0, thrown: true });
+            return Some(Touch { damage: self.damage, point: self.pos, guarded: opponent.state == State::Guard, part: 0, thrown: true, spheres: 0 });
         }
         None
     }

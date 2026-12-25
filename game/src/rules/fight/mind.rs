@@ -113,8 +113,8 @@ struct Look {
     /// Of its strike: 0 high, 1 middle, 2 low, and the ticks until it hits.
     height: u8,
     lands: i32,
-    /// Thrown up by a blow.
-    flies: bool,
+    /// It sways on its feet.
+    dazed: bool,
     /// In a hold: it is pulled along, and it strikes.
     pulled: bool,
     hold_strike: bool,
@@ -144,7 +144,7 @@ impl Look {
         }
         let (pulled, hold_strike) = p.plight();
         let lands = clip.frames.iter().position(|f| f.phase == Phase::Active).unwrap_or(0) as i32 - p.frame as i32;
-        Self { flags, hp: p.hp, frame: p.frame, height: clip.height, lands, flies, pulled, hold_strike }
+        Self { flags, hp: p.hp, frame: p.frame, height: clip.height, lands, dazed: p.dazed(), pulled, hold_strike }
     }
     fn is(&self, flags: u32) -> bool {
         self.flags & flags != 0
@@ -294,10 +294,10 @@ impl Mind {
         if !v.faces && !me.is(0x41d_f010) {
             self.stop();
             self.plan = 3;
-        } else if him.flies {
+        } else if him.dazed {
             self.stop();
             self.plan = 0x19;
-        } else if me.flies {
+        } else if me.dazed {
             self.stop();
             self.plan = 0x1a;
         } else if edge && !me.is(0x41c_f000) {
@@ -364,7 +364,7 @@ impl Mind {
             0x17
         } else if self.chance(v, 5) && !busy && v.faces && him.is(AIR) {
             0x1f
-        } else if (him.flies || self.chance(v, 5)) && v.far < reach + 3584 && !him.is(AIR) && !busy {
+        } else if (him.dazed || self.chance(v, 5)) && v.far < reach + 3584 && !him.is(AIR) && !busy {
             1
         } else if self.chance(v, 6) && v.far < reach + 1536 {
             13
@@ -512,11 +512,18 @@ impl Mind {
                 _ => self.duck_or_guard(v),
             },
             0x18 if done || me.is(HIT | AIR) || edge => self.reset(),
-            0x19 if !v.faces || !him.flies => self.reset(),
+            0x19 if !v.faces || !him.dazed => self.reset(),
             0x19 if busy => {}
             0x19 if v.far < 1331 => self.go(v, if him.is(DOWN) { 8 } else { 0x11 }),
             0x19 => self.play(v, 2),
-            0x1a if !me.flies => self.reset(),
+            0x1a if !me.dazed => self.reset(),
+            // (it hammers whatever keys there are)
+            0x1a if self.script.is_empty() => {
+                let keys = self.roll() as u8 & 0x7f;
+                if self.chance(v, 8) && self.chance(v, 8) {
+                    self.script.push_back(Press { keys, plain: true, ticks: 1 });
+                }
+            }
             0x1c if !edge || me.is(0x41c_f000) => self.reset(),
             0x1c if !busy && done => {
                 // (the way that leads farthest from the edge. Its own: the original takes the first)
@@ -655,7 +662,7 @@ impl Mind {
         let (me, him) = (v.me, v.him);
         let busy = me.is(BUSY);
         let strikes = him.is(STRIKES);
-        if me.is(HIT | AIR | LIES) || him.flies || (!busy && self.step != 4 && (!v.faces || v.far >= 2663 || self.roll() < 3 || (v.far < 1228 && !strikes))) {
+        if me.is(HIT | AIR | LIES) || him.dazed || (!busy && self.step != 4 && (!v.faces || v.far >= 2663 || self.roll() < 3 || (v.far < 1228 && !strikes))) {
             return self.reset();
         }
         if self.timer > 0 {
@@ -705,7 +712,7 @@ impl Mind {
         let (me, him) = (v.me, v.him);
         let busy = me.is(BUSY);
         let strikes = him.is(STRIKES);
-        if him.flies || me.is(HELD | 0x2000) || v.edges.contains(&true) || (!busy && (!v.faces || (self.step != 4 && v.far >= 3585) || (v.far < 2048 && strikes))) {
+        if him.dazed || me.is(HELD | 0x2000) || v.edges.contains(&true) || (!busy && (!v.faces || (self.step != 4 && v.far >= 3585) || (v.far < 2048 && strikes))) {
             return self.reset();
         }
         let done = self.script.is_empty() && !busy;

@@ -106,6 +106,9 @@ impl Captions {
             if let Some(n) = self.wins[i] {
                 text(Size::Small, at, &format!("{n} WIN"), PLAIN);
             }
+            if f.players[i].warned() {
+                text(Size::Small, (at.0, at.1, 96), "BACK", PLAIN);
+            }
             // (counted at the one who took them)
             let hits = f.players[1 - i].taken;
             if hits >= 2 {

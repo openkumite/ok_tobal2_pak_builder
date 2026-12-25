@@ -89,6 +89,16 @@ pub fn meet(from: Vec3, to: Vec3, radius: f32, body: &Volumes) -> Option<(usize,
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, i, p)| (i, p))
 }
+/// All spheres of `body` it touches on its way, a bit for each.
+pub fn touched(from: Vec3, to: Vec3, radius: f32, body: &Volumes) -> u32 {
+    let way = to - from;
+    of(body, u32::MAX)
+        .filter(|(_, p, r)| {
+            let t = ((*p - from).dot(way) / way.length_squared().max(1.)).clamp(0., 1.);
+            (from + way * t).distance(*p) < radius + r
+        })
+        .fold(0, |all, (i, ..)| all | 1 << i)
+}
 /// How deep two bodies are in each other, or how far apart below zero.
 pub fn depth(a: (&Volumes, u32), b: (&Volumes, u32)) -> Option<f32> {
     of(a.0, a.1).flat_map(|(_, p, r)| of(b.0, b.1).map(move |(_, q, s)| r + s - p.distance(q))).max_by(f32::total_cmp)
