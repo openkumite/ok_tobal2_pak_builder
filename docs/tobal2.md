@@ -205,8 +205,10 @@ entrance and individual encounter and pickup positions reset once.
 
 ### Inventory and progression
 
-Press Start or Low (V) to open the status panel. In a fight Escape, Back or SELECT opens it: the hero stands
-still then, and the opponent goes on, as in the original. Use the directional pad
+Press Escape, Back or SELECT to open the status panel, in a fight too: the hero stands still then, and the opponent
+goes on, as in the original. Start pauses, and Escape, Back or SELECT leaves the Quest then. On the walk the hero
+strikes, guards and casts spells as in a fight, but where there is something to take or one to talk to, Mid and High
+do that. A party opens the panel with Start or Low (V). Use the directional pad
 to select an entry, F to confirm and Guard (B) or Back to return.
 The panel shows the selected fighter, limb levels and experience, the five
 gem slots, food, gold and elapsed play time. During conversations, inventory

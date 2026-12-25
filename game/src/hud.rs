@@ -81,6 +81,15 @@ impl Captions {
             lit: tick & 0x20 != 0,
         }
     }
+    /// The word over a Quest that waits, and how to leave it.
+    pub(crate) fn rest(&self, out: &mut Frame, mem: &Vram, fonts: &Fonts) {
+        if self.paused {
+            if self.lit {
+                write(out, mem, fonts, Size::Small, (At::Center, 256, 200), "PAUSE", PLAIN);
+            }
+            write(out, mem, fonts, Size::Small, (At::Center, 256, 232), "SELECT  EXIT", PLAIN);
+        }
+    }
     fn draw(&self, out: &mut Frame, mem: &Vram, fonts: &Fonts, f: &Fight, ready: bool) {
         let mut text = |size, at, text: &str, tint| write(out, mem, fonts, size, at, text, tint);
         for (i, at) in [(At::Right, 212, 34), (At::Left, 300, 34)].into_iter().enumerate() {

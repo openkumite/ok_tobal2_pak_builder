@@ -218,6 +218,11 @@ impl Menu {
     pub fn walking(&self) -> bool {
         self.screen == Screen::Explore && self.adventure.panel == Panel::Walk
     }
+    /// Whether the hero has something before him to take, or one to talk to.
+    pub fn reaches(&self) -> bool {
+        let (Some(q), Some(field)) = (&self.progress.quest, &self.adventure.field) else { return false };
+        q.at_feet().is_some() || field.near(q).is_some_and(|(_, e)| !matches!(e, Event::Encounter(_)))
+    }
     /// One tick of the opponents of the floor.
     pub fn prowl(&mut self, heroes: &[[i32; 2]]) {
         if let (Some(field), Some(q)) = (&mut self.adventure.field, &self.progress.quest) {

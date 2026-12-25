@@ -55,6 +55,8 @@ struct Play {
     /// The size and the shapes of the last picture, as long as no tick changed anything: a screen may be faster.
     /// The first player has the guard up.
     guards: bool,
+    /// Buttons that did something else than strike, for as long as they are held.
+    spent: u8,
     last: Option<([f32; 2], Vec<kumite_sdk::Draw>)>,
 }
 impl Play {
@@ -83,6 +85,7 @@ impl Play {
             loaded: false,
             fade: None,
             guards: false,
+            spent: 0,
             last: None,
         })
     }
@@ -202,15 +205,35 @@ impl Play {
         }
         if side == 0
             && self.menu.walking()
-            && let Some(q) = &self.menu.progress.quest
+            && let Some(q) = self.menu.progress.quest.as_ref().filter(|q| !q.finished())
         {
-            // (with something in the hand the guard is one, and the buttons are for that then)
-            let holds = q.pack.held.is_some() && matches!(key, Key::Button(_)) && (self.guards || key == Key::Button(3));
-            if holds || (matches!(key, Key::Button(0 | 1)) && q.at_feet().is_some()) {
-                if !holds && self.menu.strolls() {
-                    self.fight.players[0].begins(Deed::Take);
+            let takes = q.at_feet().is_some();
+            match key {
+                Key::Start => {
+                    self.paused = !self.paused;
+                    return Ok(false);
                 }
-                return Ok(false);
+                // (it leaves the Quest)
+                Key::Back if self.paused => {}
+                _ if self.paused => return Ok(false),
+                Key::Back => {
+                    self.menu.field_key(Key::Start);
+                    return Ok(true);
+                }
+                // The hero strikes, but where there is something to take or one to talk to.
+                Key::Button(n) => {
+                    if n > 1 || self.guards || !self.menu.reaches() {
+                        return Ok(false);
+                    }
+                    self.spent |= 1 << n;
+                    if takes {
+                        if self.menu.strolls() {
+                            self.fight.players[0].begins(Deed::Take);
+                        }
+                        return Ok(false);
+                    }
+                }
+                _ => {}
             }
         }
         if side == 0 && self.menu.screen == Screen::Title && self.menu.title == 5 && matches!(key, Key::Start | Key::Button(0..=2)) {
@@ -287,7 +310,7 @@ impl Play {
     }
     fn play(&mut self, input: &Input) -> Result<()> {
         if input.blurred {
-            self.paused = self.menu.screen == Screen::Battle && self.countdown == 0 && self.fight.ended == 0;
+            self.paused = self.menu.walking() || (self.menu.screen == Screen::Battle && self.countdown == 0 && self.fight.ended == 0);
         }
         if let Some(party) = self.party.as_mut().filter(|p| p.editing) {
             input.text.chars().for_each(|c| party.text(c));
@@ -345,22 +368,43 @@ impl Play {
             }
         }
         if self.menu.screen == Screen::Explore {
+            if self.paused {
+                return Ok(());
+            }
             if self.menu.walking()
                 && let Some(at) = self.menu.progress.quest.as_ref().map(|q| q.pos)
             {
                 self.menu.prowl(&[at]);
             }
             let hero = &mut self.fight.players[0];
-            let mut pad = if self.menu.strolls() { pads[0] } else { Pad::default() };
+            let mut pad = if self.menu.strolls() {
+                pads[0]
+            } else {
+                self.spent = !0;
+                Pad::default()
+            };
+            self.spent &= pads[0].buttons;
+            pad.buttons &= !self.spent;
+            let mut from = [0; 2];
             if let Some(q) = &self.menu.progress.quest {
+                from = q.pos;
+                hero.hp = q.hp.into();
                 hero.handle(&q.pack, &mut pad, q.roomy());
                 hero.grow(q.pack.status.bulk());
                 hero.face = glam::Vec2::from_array(q.face.map(|v| v as f32)).normalize_or(glam::Vec2::NEG_Y);
             }
             let by = hero.stroll(pad, self.menu.adventure.eye.yaw);
+            if let Some(q) = &mut self.menu.progress.quest {
+                // (a spell costs health here too)
+                q.hp = hero.hp as u16;
+            }
             self.menu.handle(hero, &mut self.fight.missiles);
             let whole = |v: glam::Vec2| v.round().to_array().map(|v| v as i32);
             let action = self.menu.field_stride(whole(by), whole(hero.face * eye::ROUND as f32));
+            if let (Some(q), Some(field)) = (&self.menu.progress.quest, &self.menu.adventure.field) {
+                let by = glam::Vec3::new((q.pos[0] - from[0]) as f32, 0., (q.pos[1] - from[1]) as f32);
+                self.fight.missiles.roam(by, |x, z| field.valid([q.pos[0] + x as i32, q.pos[1] + z as i32]));
+            }
             self.sound.heard(Path::new(ROOT), self.menu.arena, &hero.heard);
             if self.menu.adventure.panel == Panel::Over && self.menu.adventure.timer == menu::adventure::GAME_OVER {
                 self.sound.play(Path::new(ROOT), sound::OVER);
