@@ -111,12 +111,15 @@ impl Menu {
             a.field = None;
             return Action::None;
         }
-        let Ok(field) = Field::load(&a.root, q) else {
-            a.field = None;
+        let old = a.field.take();
+        let Ok(mut field) = Field::load(&a.root, q) else {
             a.available = false;
             self.page(Screen::Quest, 2);
             return Action::None;
         };
+        if let Some(old) = &old {
+            field.go_on(old);
+        }
         let place = (q.pos != [0; 2]).then(|| field.settle(q.pos, q.height)).flatten();
         (q.pos, q.height) = place.unwrap_or_else(|| (field.spawn, field.height(field.spawn)));
         q.moving = false;
@@ -127,7 +130,7 @@ impl Menu {
             Event::Encounter(slot) if field.open(q, i) => Some(slot),
             _ => None,
         });
-        a.anchor = if enemy.is_some() { field.sites.get(usize::from(q.cell)).map_or(q.pos, |s| s.at) } else { q.pos };
+        a.anchor = if enemy.is_some() { field.sites.get(usize::from(q.cell)).and_then(|s| field.settle(s.at, 0)).map_or(q.pos, |s| s.0) } else { q.pos };
         a.field = Some(field);
         if let Some(item) = q.found.take() {
             a.note(format!("Got {}", q.pack.name(item)));
@@ -144,6 +147,12 @@ impl Menu {
     }
     pub fn walking(&self) -> bool {
         self.screen == Screen::Explore && self.adventure.panel == Panel::Walk
+    }
+    /// One tick of the opponents of the floor.
+    pub fn prowl(&mut self, heroes: &[[i32; 2]]) {
+        if let (Some(field), Some(q)) = (&mut self.adventure.field, &self.progress.quest) {
+            field.prowl(q, heroes);
+        }
     }
     pub fn field_tick(&mut self, pad: Pad) -> Action {
         let a = &mut self.adventure;
@@ -178,8 +187,7 @@ impl Menu {
                 return self.explore();
             }
             if q.drop == 0
-                && let Some((i, Event::Encounter(slot))) = field.near(q)
-                && distance_to(q, field, i) < 1450 * 1450
+                && let Some((i, slot)) = field.meets(q)
             {
                 q.cell = i as u8;
                 q.pending = Some(slot);
@@ -324,9 +332,6 @@ impl Menu {
         }
         Action::None
     }
-}
-fn distance_to(q: &Quest, f: &Field, i: usize) -> i64 {
-    crate::rules::quest::field::distance(q.pos, f.sites[i].at)
 }
 
 #[cfg(test)]

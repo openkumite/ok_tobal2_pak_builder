@@ -232,20 +232,17 @@ impl MatchScene {
             if q.place == Place::Palace || a.panel != Panel::Walk || (q.place == Place::Inn && !q.moving && field.near(q).is_none()) {
                 continue;
             }
-            let anchor = raised(s.at, field.height(s.at) as f32);
+            let height = field.height(s.at) as f32;
+            if let Some(walker) = &s.walker {
+                hud::flame(out, &self.hud, walker, tick, i, |at, v| view.project(raised(at, height) + v));
+                continue;
+            }
+            let anchor = raised(s.at, height);
             let p = view.project(anchor);
             if p.z < 1. || p.x < 12. - side || p.x > 500. + side || p.y < 55. || p.y > 475. {
                 continue;
             }
-            if let Event::Encounter(id) = s.event
-                && id == f.players[1].pick.slot
-            {
-                let target = &f.players[1];
-                let origin = world(target.pos);
-                bodies[1].draw_pose(out, target, &self.stage.lights, |v| view.project(v - origin + anchor));
-            } else {
-                marker(out, p, s.event, tick);
-            }
+            marker(out, p, s.event, tick);
         }
         let player = &f.players[0];
         bodies[0].hidden = q.pack.status.hidden > 0;
@@ -558,7 +555,9 @@ impl MatchScene {
             let quest = heroes[0].progress.quest.as_ref().context("Missing hero")?;
             for (i, s) in field.sites.iter().enumerate() {
                 let p = project(world(coords(s.at)));
-                if field.open(quest, i) && p.z > 1. && (15.0 - side..495. + side).contains(&p.x) && (32.0..446.).contains(&p.y) {
+                if let Some(walker) = s.walker.as_ref().filter(|_| field.open(quest, i)) {
+                    hud::flame(out, &self.hud, walker, tick, i, |at, v| project(raised(at, 0.) + v));
+                } else if field.open(quest, i) && p.z > 1. && (15.0 - side..495. + side).contains(&p.x) && (32.0..446.).contains(&p.y) {
                     marker(out, p, s.event, tick);
                 }
             }

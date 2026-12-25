@@ -218,7 +218,10 @@ Each dungeon has its map of the disc: an entrance, then floors that are made ane
 floors. A new floor has four by four rooms. The original's rules choose them from the 25 rooms of the map, turn them
 and join them, with ways that lead to every room and seven more. The script of the floor on the disc says who is there. Everybody
 has a room of their own, the hole has one too, and the hero lands under the hole above. On many floors more opponents come,
-once all are beaten or after every few; in the Desert Ship the hole itself comes only then. The random numbers are not those of the original,
+once all are beaten or after every few; in the Desert Ship the hole itself comes only then. An opponent is a flame on
+the map. The yellow ones stay, and their fight begins when the hero enters the room. The blue ones, which come later,
+wander, chase the hero or flee by the original's rules, and fight whom they meet on the same tile. They wait while a
+menu is open. The random numbers are not those of the original,
 and it puts late opponents only where the hero has not been, which ours does not check.
 The walls, the turns of the floor meshes and their three levels of detail are
 those of the disc, and the hero cannot walk through a wall. Doors stay open.

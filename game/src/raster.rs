@@ -29,6 +29,8 @@ pub struct Frame {
 /// Nothing is drawn there yet. (Four times the same byte is the fastest to fill in.)
 /// The palette and place of a spark, and those of the glow of a guard and of dust.
 pub const SPARK: [usize; 3] = [302, 0, 16];
+/// The one of an opponent who walks about a dungeon (sprite 54 of file 1089).
+pub const EMBER: [usize; 3] = [301, 16, 0];
 pub const GLOW: [usize; 3] = [294, 80, 0];
 const FAR: i32 = 0x7f7f_7f7f;
 const ONE: i32 = 1 << 16;
