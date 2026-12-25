@@ -104,7 +104,8 @@ During a fight, Start skips READY, pauses or resumes. Escape or Back leaves the 
 
 | Action | Player 1 | Player 2 |
 | --- | --- | --- |
-| Approach, retreat and sidestep | W A S D | Arrow keys |
+| Approach, retreat and sidestep, also diagonally | W A S D | Arrow keys |
+| Dash; hold the second tap to run | Tap twice | Tap twice |
 | Mid, high and low attack | F, G, V | Numpad 4, 5, 1 |
 | Guard | B | Numpad 2 |
 | Start | Enter or Space | Right Shift or Numpad Enter |
@@ -295,8 +296,7 @@ with their animated mesh and travelling spells.
 
 What is our own and may differ from the PS1 game:
 
-- The computer walks where the original dashes, does not struggle in a hold, and
-  is as strong as the sixth opponent of a tournament in training.
+- The computer does not struggle in a hold, and is as strong as the sixth opponent of a tournament in training.
 - Which direction picks which throw, and how long a hold lasts. Escapes from a
   throw and attacks inside a hold are missing.
 - Secondary joints: the [rig](../game/src/rules/rig.rs) estimates bend planes.
