@@ -88,14 +88,14 @@ impl Room {
     }
     /// Draws what flies and lies in a fight, and what the fighters are about to throw.
     fn missiles<'a>(&mut self, out: &mut Frame, hud: &Vram, all: &Missiles, players: impl Iterator<Item = &'a Fighter>, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
-        let held = players.filter_map(Fighter::carried).map(|(at, t)| (at, Some(t)));
-        for (at, thing) in all.all().map(|p| (p.pos, p.thing)).chain(held) {
-            let Some(mesh) = thing.and_then(|t| self.things.get_mut(usize::from(t.kind))) else {
-                let pt = project(at);
-                out.spark(hud, raster::SPARK, [pt.x as i32 - 20, pt.y as i32 - 20], 40, [95, 160, 255], pt.z);
-                continue;
-            };
-            mesh.lay(out, stage, |p| project(at + p));
+        for p in all.all().filter(|p| p.thing.is_none()) {
+            hud::spell(out, hud, 1., p, &project);
+        }
+        let thrown = all.all().filter_map(|p| Some((p.pos, p.thing?)));
+        for (at, thing) in thrown.chain(players.filter_map(Fighter::carried)) {
+            if let Some(mesh) = self.things.get_mut(usize::from(thing.kind)) {
+                mesh.lay(out, stage, |p| project(at + p));
+            }
         }
     }
     pub(super) fn draw(&mut self, out: &mut Frame, cam: &View, gates: &quest_ground::Gates) {
@@ -688,8 +688,7 @@ impl MatchScene {
             Some(room) if !heroes.is_empty() => room.missiles(out, &self.hud, &g.missiles, g.players.iter(), &self.stage.lights, project),
             _ => {
                 for p in g.missiles.all() {
-                    let pt = project(p.pos);
-                    out.spark(&self.hud, raster::SPARK, [pt.x as i32 - 20, pt.y as i32 - 20], 40, [95, 160, 255], pt.z);
+                    hud::spell(out, &self.hud, if heroes.is_empty() { ACTOR } else { 1. }, p, project);
                 }
             }
         }

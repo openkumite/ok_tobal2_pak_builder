@@ -22,7 +22,8 @@ fn demo_pad(word: u16) -> Pad {
         right: word & RIGHT != 0,
         up: word & UP != 0,
         down: word & DOWN != 0,
-        buttons: has(SQUARE) | has(TRIANGLE) << 1 | has(CROSS) << 2 | has(R1) << 3 | has(L1) << 4,
+        // (the two together are no spell there)
+        buttons: (has(SQUARE) & !has(TRIANGLE)) | has(TRIANGLE) << 1 | has(CROSS) << 2 | has(R1) << 3 | has(L1) << 4,
         start: false,
     }
 }

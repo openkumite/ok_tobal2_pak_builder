@@ -379,8 +379,7 @@ impl MatchScene {
         }
         self.stage.ground(out, &cam);
         for spell in f.missiles.all() {
-            let pos = cam.actor(spell.pos);
-            out.spark(&self.hud, raster::SPARK, [pos.x as i32 - 22, pos.y as i32 - 22], 44, [95, 160, 255], pos.z);
+            super::hud::spell(out, &self.hud, ACTOR, spell, |p| cam.actor(p));
         }
         super::hud::bursts(out, &self.hud, &f.bursts, ACTOR, |p| cam.actor(p));
         if !f.training {

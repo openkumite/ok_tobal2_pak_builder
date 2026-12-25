@@ -84,7 +84,11 @@ impl Guest {
         a.side = if flat(other.position).dot(flat(axis)) >= (a.pos * UNIT).dot(flat(axis)) { 1. } else { -1. };
         // Shared guard, punch, kick, fourth -> native guard, middle, low, high.
         pad.buttons = (pad.buttons & 1) << 3 | (pad.buttons & 2) >> 1 | pad.buttons & 4 | (pad.buttons & 8) >> 2;
+        let life = self.health * HEALTH / 10000;
+        a.hp = life;
         a.advance(pad, flat(other.position) / UNIT);
+        // (a spell costs health)
+        self.health -= (life - a.hp).max(0) * 10000 / HEALTH;
         a.measure();
         if let Some(p) = &mut self.shot {
             p.pos += p.velocity;
@@ -93,14 +97,7 @@ impl Guest {
                 self.shot = None;
             }
         }
-        if a.state == State::Strike
-            && !a.connected
-            && self.shot.is_none()
-            && let Some((at, damage)) = a.library.clips[&a.id].cast
-            && a.frame == at
-        {
-            self.shot = Some(Projectile::cast(a, damage));
-        }
+        a.hold(&mut self.shot);
     }
     pub fn body(&self) -> Vec<Sweep> {
         let p = self.position() + Vec3::Y * 0.78;

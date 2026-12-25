@@ -4,6 +4,7 @@ use super::{
     raster::{self, Frame, Page},
     session::Round,
 };
+use crate::rules::fight::missile::Projectile;
 use crate::rules::{
     burst::{Burst, Kind, Spark, Width},
     fight::{Fight, HEALTH},
@@ -200,6 +201,21 @@ fn flash(out: &mut Frame, mem: &Vram, look: [usize; 3], spark: &Spark, unit: f32
         Width::World(width) => (width * unit * 512. / at.z) as i32,
     };
     out.spark(mem, look, [at.x as i32 - size / 2, at.y as i32 - size / 2], size, [spark.light; 3], at.z);
+}
+/// What a spell looks like (sprites 53 to 58 of file 1089).
+pub fn spell(out: &mut Frame, mem: &Vram, unit: f32, p: &Projectile, project: impl Fn(Vec3) -> Vec3) {
+    let look = [[295, 64, 0], raster::EMBER, [297, 48, 0], raster::GLOW, [300, 96, 0], [302, 0, 16]];
+    let look = look[p.look.saturating_sub(53).min(5)];
+    for (at, thick) in p.lights() {
+        let at = project(at);
+        if at.z > 1. {
+            // (the light goes on beside what hits)
+            for scale in [2.8, 1.6] {
+                let size = ((scale * thick * unit * 512. / at.z) as i32).clamp(1, 640);
+                out.spark(mem, look, [at.x as i32 - size / 2, at.y as i32 - size / 2], size, [128; 3], at.z);
+            }
+        }
+    }
 }
 /// An opponent on the map of a dungeon.
 pub fn flame(out: &mut Frame, mem: &Vram, walker: &Walker, tick: u32, seed: usize, project: impl Fn([i32; 2], Vec3) -> Vec3) {
