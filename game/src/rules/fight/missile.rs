@@ -117,15 +117,15 @@ pub(super) struct Cast {
     flies: usize,
     joint: usize,
     round: [usize; 2],
-    /// Which way a breath goes from its joint, and how far.
+    /// Which way a breath goes from its joint, and how fast.
     blows: Vec3,
 }
 impl Cast {
     pub fn read(script: &[u8]) -> Option<Self> {
         match *script {
             [0x1c, shows, flies, joint, kind, from, to, _, way, ..] if from <= to && joint < 30 => {
-                // (0x80098130: its lights live 32 ticks and slow down)
-                let far = f32::from(way >> 3) * 8. * 22.;
+                // (0x80098130)
+                let far = f32::from(way >> 3) * 8.;
                 let blows = [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z, Vec3::X + Vec3::Y, Vec3::X + Vec3::Z][usize::from(way & 7)] * far;
                 Some(Self { spell: Spell::read(kind)?, shows: shows.into(), flies: flies.into(), joint: joint.into(), round: [from.into(), to.into()], blows })
             }
@@ -156,6 +156,35 @@ impl Thing {
         self.item.id() == Item::STONE
     }
 }
+/// The lights of a breath (0x80084f08, 0x8007d4c4): one more comes out of the mouth in each tick, and all slow down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cloud {
+    /// Where each is and how it goes, the youngest first.
+    lights: [(Vec3, Vec3); PUFFS],
+    /// How many there have been, and for how many ticks there have been no more.
+    born: usize,
+    late: usize,
+}
+/// How many ticks each of them lasts.
+const PUFFS: usize = 32;
+impl Cloud {
+    const NONE: Self = Self { lights: [(Vec3::ZERO, Vec3::ZERO); PUFFS], born: 0, late: 0 };
+    fn step(&mut self, new: Option<(Vec3, Vec3)>) {
+        self.lights.rotate_right(1);
+        match new {
+            Some(light) => (self.lights[0], self.born) = (light, self.born + 1),
+            None => self.late += 1,
+        }
+        for (at, by) in &mut self.lights {
+            *by *= 250. / 256.;
+            *at = (*at + *by).with_y((at.y + by.y).max(0.));
+        }
+    }
+    /// Those that are there, with their age.
+    fn there(&self) -> impl DoubleEndedIterator<Item = (usize, Vec3)> + '_ {
+        (self.late..PUFFS.min(self.late + self.born)).map(|age| (age, self.lights[age].0))
+    }
+}
 #[derive(Clone, Copy)]
 pub struct Projectile {
     pub pos: Vec3,
@@ -170,6 +199,7 @@ pub struct Projectile {
     held: bool,
     /// Which sprite of file 1089 a spell shows.
     pub look: usize,
+    cloud: Option<Cloud>,
 }
 /// What a missile did.
 #[derive(Clone, Copy)]
@@ -192,13 +222,13 @@ impl Strike {
 }
 impl Projectile {
     fn thrown(thing: Thing, pos: Vec3, velocity: Vec3) -> Self {
-        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0 }
+        Self { pos, velocity, damage: thing.damage, life: LIFE, thing: Some(thing), magic: None, held: false, look: 0, cloud: None }
     }
     /// A spell that is still with its caster.
     fn conjure(spell: Spell, by: &Fighter, pos: Vec3) -> Self {
         // (0x80085310)
         let look = [55, 54, 57, 58, 58, 58, 53].get(roster::disc_id(by.pick.slot)).copied().unwrap_or(58);
-        Self { pos, velocity: Vec3::ZERO, damage: by.charge * POWER, life: spell.life(), thing: None, magic: Some((spell, by.id, pos)), held: true, look }
+        Self { pos, velocity: Vec3::ZERO, damage: by.charge * POWER, life: spell.life(), thing: None, magic: Some((spell, by.id, pos)), held: true, look, cloud: None }
     }
     /// How thick a spell is now.
     fn thick(&self) -> f32 {
@@ -214,11 +244,15 @@ impl Projectile {
         let (n, from, to, thick) = match self.magic {
             Some((Spell::Disc | Spell::Wave | Spell::Bolt, ..)) if self.held => (0, self.pos, self.pos, 0.),
             Some((Spell::Beam | Spell::Bolt, _, from)) if !self.held => ((from.distance(self.pos) / 150.).min(120.) as u8, from, self.pos, 150.),
-            Some((Spell::Breath, ..)) => (5, self.pos + self.velocity, self.pos, 400.),
+            Some((Spell::Breath, ..)) => (0, self.pos, self.pos, 0.),
             Some((Spell::Wave, ..)) => (4, self.pos.with_y(1000.), self.pos.with_y(100.), 200.),
             _ => (0, self.pos, self.pos, self.thick()),
         };
         (0..=n).filter(move |_| thick > 0.).map(move |i| (to.lerp(from, f32::from(i) / f32::from(n.max(1))), thick))
+    }
+    /// Those of a breath, and how wide.
+    pub fn puffs(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
+        self.cloud.iter().flat_map(Cloud::there).map(|(age, at)| (at, 1228. * (PUFFS - age) as f32 / PUFFS as f32))
     }
     /// One tick of a spell.
     fn conjured(&mut self, spell: Spell, opponent: &Fighter) -> Option<Touch> {
@@ -229,7 +263,9 @@ impl Projectile {
     fn glide(&mut self, spell: Spell) -> Option<(Vec3, Vec3)> {
         let old = self.pos;
         if spell == Spell::Breath {
-            return Some((old, old + self.velocity));
+            // (only the oldest light hits, 0x8007e374)
+            let (_, at) = self.cloud.as_ref()?.there().next_back()?;
+            return Some((at, at));
         }
         self.life = self.life.saturating_sub(u8::from(!self.held));
         if spell != Spell::Beam || self.life < Spell::Beam.life() - WAITS {
@@ -559,9 +595,11 @@ impl Fighter {
         let joint = rig::skeleton(self, &self.shape.dimensions)[cast.joint];
         let hand = Vec3::from(joint.translation);
         if cast.spell == Spell::Breath {
-            // (it stays before the mouth)
-            let p = Projectile { velocity: joint.transform_vector3(cast.blows), look: 58, ..Projectile::conjure(cast.spell, self, hand) };
-            *orb = (self.frame < cast.shows + usize::from(cast.spell.life())).then_some(p);
+            let mut cloud = before.and_then(|p| p.cloud).unwrap_or(Cloud::NONE);
+            let blows = self.frame < cast.shows + usize::from(cast.spell.life());
+            cloud.step(blows.then(|| (hand, joint.transform_vector3(cast.blows))));
+            let p = Projectile { cloud: Some(cloud), look: 58, ..Projectile::conjure(cast.spell, self, hand) };
+            *orb = cloud.there().next().map(|_| p);
             return;
         }
         let held = self.frame < cast.flies;
@@ -683,6 +721,26 @@ mod tests {
             assert_eq!((f.players[0].charge, HEALTH - f.players[0].hp), (COST, cost), "{slot} {id}");
         }
         Ok(())
+    }
+    #[test]
+    fn a_breath_goes_on_until_it_is_slow() {
+        let mut cloud = Cloud::NONE;
+        let oldest = |cloud: &Cloud| cloud.there().next_back().map(|(age, at)| (age, at.x.round()));
+        assert_eq!(oldest(&cloud), None);
+        let mut way = Vec::new();
+        for _ in 0..40 {
+            cloud.step(Some((Vec3::new(100., 50., 0.), Vec3::new(128., -40., 0.))));
+            way.extend(oldest(&cloud));
+        }
+        // The one that hits goes from the mouth to the end in 32 ticks, and then there is always another one.
+        assert_eq!((way[0], way[1], way[31], way[39]), ((0, 225.), (1, 347.), (31, 2936.), (31, 2936.)));
+        assert!(cloud.there().all(|(_, at)| at.y >= 0.));
+        for n in 1..32 {
+            cloud.step(None);
+            assert_eq!((cloud.there().count(), oldest(&cloud).map(|o| o.0)), (32 - n, Some(31)));
+        }
+        cloud.step(None);
+        assert_eq!(oldest(&cloud), None);
     }
     #[test]
     fn a_wall_sends_it_back() {

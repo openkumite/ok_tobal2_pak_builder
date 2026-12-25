@@ -237,6 +237,9 @@ pub fn lights(out: &mut Frame, mem: &Vram, lights: &[Light], tick: u32, project:
 /// What a spell looks like.
 pub fn spell(out: &mut Frame, mem: &Vram, unit: f32, p: &Projectile, project: impl Fn(Vec3) -> Vec3) {
     let look = look(p.look);
+    for (at, width) in p.puffs() {
+        flash(out, mem, look, &Spark { at, width: Width::World(width), light: 128 }, unit, project(at));
+    }
     for (at, thick) in p.lights() {
         let at = project(at);
         if at.z > 1. {
