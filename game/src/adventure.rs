@@ -25,7 +25,11 @@ pub enum Panel {
     Sell,
     Rest,
     Travel,
+    /// The hero starved, or the poison won.
+    Over,
 }
+/// Ticks the end of a quest is shown.
+pub const GAME_OVER: u16 = 320;
 #[derive(Default)]
 pub struct Adventure {
     root: PathBuf,
@@ -34,7 +38,7 @@ pub struct Adventure {
     pub panel: Panel,
     pub row: usize,
     pub note: String,
-    pub timer: u8,
+    pub timer: u16,
     pub anchor: [i32; 2],
     pub lines: Vec<String>,
     pub line: usize,
@@ -75,7 +79,7 @@ impl Adventure {
     fn talk(&mut self, q: &Quest) {
         let (group, start, n) = match q.place {
             Place::Inn => (16, 0, 3),
-            Place::Temple => (19, 0, 3),
+            Place::Temple => (19, 7, 1),
             Place::Store => (14, 0, 2),
             Place::Town => (15, 0, 4),
             Place::Palace => (53, 0, 0),
@@ -162,14 +166,21 @@ impl Menu {
         }
         let Some(field) = &a.field else { return Action::None };
         a.timer = a.timer.saturating_sub(1);
+        if a.panel == Panel::Over && a.timer == 0 {
+            q.fail();
+            self.dirty = true;
+            self.home();
+            return Action::None;
+        }
         let rest = a.panel == Panel::Rest;
         let walk = a.panel == Panel::Walk;
         q.moving = false;
         if walk || rest {
             q.pack.clock(&mut q.hp, rest, q.place == Place::Dungeon);
             if q.hp == 0 {
-                q.retry();
-                return self.explore();
+                a.panel(Panel::Over);
+                a.timer = GAME_OVER;
+                return Action::None;
             }
             if rest && !q.pack.tired(q.hp) {
                 a.panel(Panel::Walk);
@@ -202,6 +213,12 @@ impl Menu {
         let Some(q) = &mut self.progress.quest else { return Action::None };
         if q.finished() {
             self.home();
+            return Action::None;
+        }
+        if a.panel == Panel::Over {
+            if key == Key::Start {
+                a.timer = 1;
+            }
             return Action::None;
         }
         let back = matches!(key, Key::Back | Key::Button(3));
@@ -291,6 +308,11 @@ impl Menu {
                         return self.explore();
                     }
                     a.panel(Walk);
+                    if q.place == Place::Temple {
+                        q.save();
+                        q.told = true;
+                        a.note("SAVED");
+                    }
                 }
             }
             Status => match row {
@@ -312,6 +334,7 @@ impl Menu {
                 a.note(result);
             }
             Rest => a.panel(Walk),
+            Over => {}
             Equip if q.pack.gems[row].is_some() => a.note(q.pack.remove(row)),
             Equip => a.panel(Choose(row)),
             Choose(i) => {
@@ -394,6 +417,41 @@ mod tests {
         assert_eq!((q.pack.gold, q.pack.shop.len()), (40, 1));
         assert!(q.alternate);
         assert_eq!(q.hero, 1);
+        // The hero starves, and has only what the priest remembers.
+        m.progress.quest.as_mut().unwrap().visit(Place::Temple);
+        m.explore();
+        let priest = m.adventure.field.as_ref().unwrap().sites.iter().find(|s| s.event == Event::Talk).context("priest")?.at;
+        m.progress.quest.as_mut().unwrap().pos = priest;
+        for _ in 0..20 {
+            if m.adventure.panel == Panel::Walk && m.progress.quest.as_ref().unwrap().told {
+                break;
+            }
+            m.input(0, Key::Button(0));
+        }
+        let q = m.progress.quest.as_mut().unwrap();
+        assert!(q.told);
+        q.pack.gold = 7;
+        q.visit(Place::Dungeon);
+        m.explore();
+        let q = m.progress.quest.as_mut().unwrap();
+        (q.hp, q.pack.stamina) = (1, 0);
+        for _ in 0..400 {
+            m.field_tick(Default::default());
+            if m.adventure.panel == Panel::Over {
+                break;
+            }
+        }
+        assert_eq!(m.adventure.panel, Panel::Over);
+        for _ in 0..400 {
+            m.field_tick(Default::default());
+            if m.screen == Screen::Title {
+                break;
+            }
+        }
+        assert_eq!(m.screen, Screen::Title);
+        let q = m.progress.quest.as_ref().unwrap();
+        assert_eq!((q.place, q.pack.gold), (Place::Temple, 40));
+        assert!(q.hp > 1);
         Ok(())
     }
 }

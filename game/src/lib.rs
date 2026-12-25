@@ -283,6 +283,9 @@ impl Play {
                 self.menu.prowl(&[at]);
             }
             let action = self.menu.field_tick(pads[0]);
+            if self.menu.adventure.panel == menu::adventure::Panel::Over && self.menu.adventure.timer == menu::adventure::GAME_OVER {
+                self.sound.play(Path::new(ROOT), sound::OVER);
+            }
             if matches!(action, Action::Load | Action::Preview) {
                 self.load_match()?;
                 kumite_sdk::release_keys();
@@ -336,6 +339,9 @@ impl Play {
                 && let Some(id) = self.call()
             {
                 self.sound.play(Path::new(ROOT), id);
+            }
+            if self.fight.ended == hud::VERDICT + 1 && self.menu.mode == Mode::Quest && self.fight.winner != Some(0) {
+                self.sound.play(Path::new(ROOT), sound::OVER);
             }
         }
         Ok(())

@@ -13,6 +13,8 @@ pub const CONFIRM: u16 = 157;
 pub const CANCEL: u16 = 154;
 pub const REFUSED: u16 = 159;
 pub const TITLE: u16 = 162;
+/// The quest is lost.
+pub const OVER: u16 = 162;
 pub const SELECT: u16 = 160;
 pub const READY: u16 = 164;
 pub const FIGHT: u16 = 165;

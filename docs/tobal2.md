@@ -171,7 +171,9 @@ entrance and individual encounter and pickup positions reset once.
    its life or less, even through its guard, and does nothing to others.
    Every throw costs a stone. In the Options
    monster list, F marks a fought opponent and C marks one you can play.
-   Defeat sends you to the inn and resets the current dungeon and bag.
+6. The priest in the temple saves the quest once you have heard what he says. A hero who loses a fight, starves or
+   dies of poison sees GAME OVER and the title screen, and **Continue** goes on from the last save, or from
+   the beginning. Unlocked opponents stay. Leaving the game costs nothing: Continue goes on where you were.
 
 ### Inventory and progression
 
@@ -230,7 +232,7 @@ counters and cut corners push a body away, a step of up to 512 units is climbed,
 and grass, paths and platforms have their height. The same walls hold the
 fighters in an encounter, and there is no ring to fall from.
 Interaction markers stand in for many objects and NPCs. The complete
-village, the crossroads between the mines, story branches, animated objects, failure rules and original camera
+village, the crossroads between the mines, story branches, animated objects and original camera
 still require further work. The Food gem has no effect that we found. Super (which shows a map)
 does nothing yet. A throw does not fit a hero of another size well. Things that are thrown fly straight at the
 opponent, look alike, and dynamite has no blast. The button that mixes is ours. What opponents carry beside what they leave is not used. The route tests exercise the native progression

@@ -180,7 +180,7 @@ impl Round {
                         p.victory(enemy, hp);
                     }
                 } else if let Some(q) = p.quest.as_mut() {
-                    q.retry();
+                    q.fail();
                 }
             }
             Mode::Vs if self.tape.len() <= 36000 => {
