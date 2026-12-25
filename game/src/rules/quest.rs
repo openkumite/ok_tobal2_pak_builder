@@ -5,6 +5,7 @@ use super::fight::{HEALTH, PLAYABLE, QUEST_START, STARTERS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub mod board;
 pub mod eye;
 pub mod field;
 pub mod ground;
@@ -683,11 +684,11 @@ mod tests {
         let warehouse = Place::Land(27);
         q.pack.bag = vec![meat, bone, gem];
         q.visit(Place::Temple);
-        assert!(q.put_down(1).is_some());
+        assert!(q.put_down(1));
         q.visit(Place::Town);
-        assert!(q.put_down(0).is_some());
+        assert!(q.put_down(0));
         q.visit(warehouse);
-        assert!(q.put_down(0).is_some() && q.pack.bag.is_empty());
+        assert!(q.put_down(0) && q.pack.bag.is_empty());
         q.visit(Place::Temple);
         // (the priest threw it away)
         assert!(q.litter.is_empty());
@@ -702,11 +703,11 @@ mod tests {
         q.fail();
         assert_eq!([(Place::Town, meat), (warehouse, gem)].map(|(p, i)| has(&mut q, p, i)), [0, 1]);
         q.pos = q.litter[0].1;
-        assert!(q.pick_up().is_some());
+        assert!(q.pick_up());
         assert_eq!((has(&mut q, warehouse, gem), q.pack.bag.len()), (0, 1));
         // In a dungeon it is thrown.
         q.visit(Place::Dungeon);
-        assert!(q.put_down(0).is_none());
+        assert!(!q.put_down(0));
         // A shop has the same things until the hero was in another one or in a dungeon.
         let stock = |q: &mut Quest, place| {
             q.visit(place);

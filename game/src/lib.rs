@@ -18,7 +18,7 @@ use crate::rules::{
 };
 use anyhow::{Context, Result};
 use kumite_sdk::{button, Game, Input, Key};
-use menu::{Action, Menu, Mode, Screen};
+use menu::{adventure::Panel, Action, Menu, Mode, Screen};
 use ok_pak_common::input::Pad;
 use sound::Sound;
 use std::path::Path;
@@ -149,14 +149,13 @@ impl Play {
     fn press(&mut self, side: usize, key: Key) -> Result<bool> {
         let state = |m: &Menu| (m.screen, m.mode, [m.title, m.cursor, m.dummy], m.picks.map(|p| (p.slot, p.alternate)), m.locked);
         let before = state(&self.menu);
-        let lying = |m: &Menu| m.progress.quest.as_ref().map_or(0, |q| q.litter.len());
-        let litter = lying(&self.menu);
+        let panel = (self.menu.adventure.panel, self.menu.adventure.row);
         let (silent, party) = (matches!(before.0, Screen::Battle | Screen::Explore), self.party.is_some());
         let taken = self.command(side, key)?;
         let after = state(&self.menu);
         let changed = before != after || party != self.party.is_some();
         let noise = match key {
-            _ if !party && before.0 == Screen::Explore && lying(&self.menu) + 1 == litter => Some(sound::PICK_UP),
+            _ if !party && before.0 == Screen::Explore => self.in_quest(key, panel),
             _ if party || silent => None,
             Key::Up | Key::Down | Key::Left | Key::Right => changed.then_some(sound::CURSOR),
             Key::Back | Key::Button(3) => changed.then_some(sound::CANCEL),
@@ -168,6 +167,19 @@ impl Play {
             self.sound.play(Path::new(ROOT), id);
         }
         Ok(taken)
+    }
+    /// What a key in the menus of a Quest sounds like. What it did to an item has a sound of its own.
+    fn in_quest(&self, key: Key, (panel, row): (Panel, usize)) -> Option<u16> {
+        let a = &self.menu.adventure;
+        if self.menu.progress.quest.as_ref().is_some_and(|q| !q.pack.said.noises.is_empty()) {
+            return None;
+        }
+        match key {
+            _ if a.panel != panel => Some(if matches!(key, Key::Back | Key::Button(3)) { sound::CANCEL } else { sound::CONFIRM }),
+            Key::Up | Key::Down | Key::Left | Key::Right => (a.row != row).then_some(sound::CURSOR),
+            _ if matches!(panel, Panel::Walk | Panel::Talk | Panel::Over) => None,
+            _ => Some(sound::REFUSED),
+        }
     }
     /// A menu key. True: the menu took it, and the keys held with it.
     fn command(&mut self, side: usize, key: Key) -> Result<bool> {
@@ -291,6 +303,9 @@ impl Play {
         }
         if let Some(party) = &mut self.party {
             party.update(Path::new(ROOT), &self.menu, pads, self.tick);
+            for id in party.noises() {
+                self.sound.play(Path::new(ROOT), id);
+            }
             if let (Some(group), _, arena, false, _) = party.drawing() {
                 for p in &group.players {
                     self.sound.heard(Path::new(ROOT), arena, &p.heard);
@@ -304,6 +319,9 @@ impl Play {
         }
         if !self.paused {
             self.menu.floor_tick();
+            for id in std::mem::take(&mut self.menu.adventure.board.noises) {
+                self.sound.play(Path::new(ROOT), id);
+            }
         }
         if self.menu.screen == Screen::Explore {
             if self.menu.walking()
@@ -321,7 +339,7 @@ impl Play {
             let whole = |v: glam::Vec2| v.round().to_array().map(|v| v as i32);
             let action = self.menu.field_stride(whole(by), whole(hero.face * eye::ROUND as f32));
             self.sound.heard(Path::new(ROOT), self.menu.arena, &hero.heard);
-            if self.menu.adventure.panel == menu::adventure::Panel::Over && self.menu.adventure.timer == menu::adventure::GAME_OVER {
+            if self.menu.adventure.panel == Panel::Over && self.menu.adventure.timer == menu::adventure::GAME_OVER {
                 self.sound.play(Path::new(ROOT), sound::OVER);
             }
             if matches!(action, Action::Load | Action::Preview) {

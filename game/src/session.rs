@@ -52,6 +52,7 @@ impl Round {
                 f.players.iter_mut().for_each(|p| p.indoors = true);
                 let hero = m.progress.quest.as_ref().filter(|q| q.levels());
                 f.quest = hero.map(|q| q.pack.clone());
+                f.quest.iter_mut().for_each(|p| p.said = Default::default());
                 // (it keeps the size it walked in with)
                 f.players[0].grown = hero.map_or(1., |q| q.pack.status.bulk());
                 f.rival = hero.and_then(|q| Some(items::Rival::dressed(items::enemy(m.picks[1].slot)?, q.worn)));
@@ -88,6 +89,7 @@ impl Round {
             if m.mode == Mode::Quest && f.winner == Some(0) {
                 leave(f, m);
             }
+            listen(f, m);
             return;
         }
         let difficulty = m.progress.difficulty;
@@ -161,6 +163,7 @@ impl Round {
         let hits = f.hits[0];
         let stunned = f.players[1].stun > 0;
         advance(f, m, input);
+        listen(f, m);
         // What the hero throws can meet what lay in the room before the fight.
         if let (Mode::Quest, Some(q), Some(pack)) = (m.mode, &mut m.progress.quest, &f.quest) {
             let origin = m.adventure.anchor;
@@ -231,6 +234,15 @@ impl Round {
             _ => return,
         }
         m.dirty = true;
+    }
+}
+/// What there is to say about the items of both.
+fn listen(f: &mut Fight, m: &mut Menu) {
+    if let Some(pack) = &mut f.quest {
+        m.adventure.board.take(&mut pack.said, false);
+    }
+    if let Some(rival) = &mut f.rival {
+        m.adventure.board.take(rival.said(), true);
     }
 }
 /// Where the hero goes on after a fight: where he is then.

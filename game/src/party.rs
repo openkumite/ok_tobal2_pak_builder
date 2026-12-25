@@ -127,6 +127,10 @@ impl Party {
             editing: false,
         }
     }
+    /// What is heard about the items of all heroes.
+    pub fn noises(&mut self) -> std::collections::BTreeSet<u16> {
+        self.heroes.iter_mut().flat_map(|m| m.adventure.board.noises.drain(..)).collect()
+    }
     pub fn text(&mut self, ch: char) {
         if ch == '\u{8}' {
             self.signal.pop();
@@ -524,6 +528,10 @@ impl Party {
                 let mut heroes = self.heroes.iter_mut().map(|m| m.progress.quest.as_mut().context("Missing hero")).collect::<Result<Vec<_>>>()?;
                 let group = self.battle.as_mut().context("Missing battle")?;
                 group.step(pads, &mut heroes);
+                if let Some(rival) = &mut group.rival {
+                    let said = std::mem::take(rival.said());
+                    self.heroes.iter_mut().for_each(|m| m.adventure.board.take(&mut said.clone(), true));
+                }
                 if group.ended > 0 {
                     self.phase = Phase::Result;
                 }

@@ -3,6 +3,7 @@ use super::{shift, Action, Key, Menu, Screen};
 use crate::rules::{
     fight::{Pick, HEALTH},
     quest::{
+        board::{Board, Said},
         eye::{self, Eye},
         field::{distance, Event, Field, Place},
         items,
@@ -41,7 +42,8 @@ pub struct Adventure {
     pub field: Option<Field>,
     pub panel: Panel,
     pub row: usize,
-    pub note: String,
+    pub board: Board,
+    /// How long the end of the quest is still shown.
     pub timer: u16,
     pub anchor: [i32; 2],
     pub eye: Eye,
@@ -88,8 +90,7 @@ impl Adventure {
         self.timer = 0;
     }
     fn note(&mut self, text: impl Into<String>) {
-        self.note = text.into();
-        self.timer = 115;
+        self.board.take(&mut Said::from(text), false);
     }
     fn talk(&mut self, q: &mut Quest) {
         let (group, said) = q.say();
@@ -158,7 +159,7 @@ impl Menu {
         }
         a.field = Some(field);
         if let Some(item) = q.found.take() {
-            a.note(format!("Got {}", q.pack.name(item)));
+            q.got(item);
         }
         if q.place == Place::Palace {
             a.talk(q);
@@ -182,6 +183,11 @@ impl Menu {
     }
     /// One tick of the floor, in a fight too.
     pub fn floor_tick(&mut self) {
+        let board = &mut self.adventure.board;
+        if let Some(q) = &mut self.progress.quest {
+            board.take(&mut q.pack.said, false);
+        }
+        board.tick();
         if let (Some(field), Some(q)) = (&mut self.adventure.field, &mut self.progress.quest) {
             field.step(q.pos);
             if std::mem::take(&mut q.pack.reveals) {
@@ -357,7 +363,6 @@ impl Menu {
                 _ => return Action::None,
             };
             a.row = shift(a.row, prev, n);
-            a.timer = 0;
             return Action::None;
         }
         self.dirty = true;
@@ -366,8 +371,7 @@ impl Menu {
             Walk => {
                 if matches!(key, Key::Start | Key::Button(2)) {
                     a.panel(Status);
-                } else if let Some(note) = q.pick_up() {
-                    a.note(note);
+                } else if q.pick_up() {
                 } else if let Some((index, event)) = a.field.as_ref().and_then(|f| f.near(q)) {
                     match event {
                         Event::Travel(way) => return self.through(way),
@@ -424,26 +428,25 @@ impl Menu {
                 }
             }
             Bag if key == Key::Button(2) => {
-                let note = q.put_down(row).unwrap_or_else(|| q.pack.arm(row).into());
-                a.note(note);
+                if !q.put_down(row) {
+                    q.pack.arm(row);
+                }
             }
-            Bag => a.note(q.pack.use_item(row, &mut q.hp, None)),
+            Bag => q.pack.use_item(row, &mut q.hp, None),
             Mix(first) => {
-                let result = q.pack.mix(first, row);
+                q.pack.mix(first, row);
                 a.panel(Bag);
-                a.note(result);
             }
             Rest => a.panel(Walk),
             Over => {}
-            Equip if q.pack.gems[row].is_some() => a.note(q.pack.remove(row)),
+            Equip if q.pack.gems[row].is_some() => q.pack.remove(row),
             Equip => a.panel(Choose(row)),
             Choose(i) => {
-                let result = q.pack.use_item(row, &mut q.hp, Some(i));
+                q.pack.use_item(row, &mut q.hp, Some(i));
                 if q.pack.gems[i].is_some() {
                     a.panel(Equip);
                     a.row = i;
                 }
-                a.note(result);
             }
             Ask(way) => {
                 a.panel(Walk);
@@ -454,8 +457,8 @@ impl Menu {
             }
             Shop if row == 2 => a.talk(q),
             Shop => a.panel(if row == 0 { Buy } else { Sell }),
-            Buy => a.note(q.pack.buy(row)),
-            Sell => a.note(q.pack.sell(row)),
+            Buy => q.pack.buy(row),
+            Sell => q.pack.sell(row),
         }
         Action::None
     }

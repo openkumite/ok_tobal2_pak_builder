@@ -13,8 +13,8 @@ fn panel(m: &Menu) -> String {
     if q.finished() {
         return "QUEST CLEARED".into();
     }
-    if a.timer > 0 {
-        return a.note.clone();
+    if let Some((line, ..)) = a.board.shown() {
+        return line.to_owned();
     }
     let desc = match a.panel {
         Panel::Walk => return a.field.as_ref().and_then(|f| f.near(q)).map_or(q.place.name().to_owned(), |(_, e)| e.label().to_owned()),

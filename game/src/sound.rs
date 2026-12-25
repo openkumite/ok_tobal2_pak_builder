@@ -12,8 +12,6 @@ pub const CURSOR: u16 = 156;
 pub const CONFIRM: u16 = 157;
 pub const CANCEL: u16 = 154;
 pub const REFUSED: u16 = 159;
-/// Something from the floor of a dungeon.
-pub const PICK_UP: u16 = 32;
 pub const TITLE: u16 = 162;
 /// The quest is lost.
 pub const OVER: u16 = 162;
