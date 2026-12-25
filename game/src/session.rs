@@ -4,7 +4,7 @@ use super::menu::{Menu, Mode};
 use crate::rules::fight::mind::Foe;
 use crate::rules::{
     fight::Fight,
-    quest::{Replay, CLOCK},
+    quest::{items, Replay, CLOCK},
 };
 use ok_pak_common::input::Pad;
 
@@ -48,7 +48,10 @@ impl Round {
                 r.limit
             }),
             Mode::Quest => {
-                f.quest = m.progress.quest.as_ref().filter(|q| q.dungeon != 4).map(|q| q.pack.clone());
+                f.players.iter_mut().for_each(|p| p.indoors = true);
+                let hero = m.progress.quest.as_ref().filter(|q| q.levels());
+                f.quest = hero.map(|q| q.pack.clone());
+                f.rival = hero.and_then(|_| items::enemy(m.picks[1].slot));
                 0
             }
             Mode::Training => 0,
@@ -72,7 +75,9 @@ impl Round {
             Mode::Tournament => input[1] = f.cpu(1, Foe { level: difficulty, rung: Some(m.round) }),
             Mode::Quest => {
                 input[1] = f.cpu(1, Foe { level: difficulty, rung: None });
-                if let Some(q) = &mut m.progress.quest {
+                if let Some(q) = &mut m.progress.quest
+                    && f.quest.is_none()
+                {
                     q.pack.other_ticks = q.pack.other_ticks.saturating_add(1);
                 }
                 // Guard + low throws the selected purple stone. It must
@@ -159,7 +164,7 @@ impl Round {
         match m.mode {
             Mode::Quest => {
                 if let (Some(q), Some(stats)) = (&mut p.quest, &f.quest) {
-                    q.pack.xp = stats.xp;
+                    q.pack.after(stats);
                 }
                 let enemy = m.picks[1].slot;
                 if f.winner == Some(0) {
@@ -307,15 +312,25 @@ mod match_tests {
         r.start(&mut f, &m);
         let stones = m.progress.quest.as_ref().context("Quest")?.stones();
         assert!(stones > 0);
-        f.players[1].hp = 9;
-        for _ in 0..48 {
-            r.step(&mut f, &mut m, [Pad { buttons: 12, ..Pad::default() }, Pad::default()]);
+        // (the opponent may guard or step aside)
+        m.progress.quest.as_mut().context("Quest")?.stones += 20;
+        let mut thrown = 0;
+        for tick in 0..1200 {
+            if f.ended > 0 {
+                break;
+            }
+            f.players[1].hp = 9;
+            let buttons = if tick % 60 < 50 { 12 } else { 0 };
+            let before = m.progress.quest.as_ref().context("Quest")?.stones();
+            r.step(&mut f, &mut m, [Pad { buttons, ..Pad::default() }, Pad::default()]);
+            thrown += before - m.progress.quest.as_ref().context("Quest")?.stones();
         }
+        assert!(thrown > 0);
         assert!(r.captured);
         assert_eq!(f.winner, Some(0));
         assert_eq!(m.progress.controlled.len(), 1);
         assert!(m.progress.available(slot));
-        assert_eq!(m.progress.quest.as_ref().context("Quest")?.stones(), stones - 1);
+        assert_eq!(m.progress.quest.as_ref().context("Quest")?.stones(), stones + 20 - thrown);
         m.result(f.winner, [100, 0]);
         assert_eq!(m.screen, Screen::Explore);
         m.unlock_all = false;

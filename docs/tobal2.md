@@ -178,20 +178,26 @@ Press Start or Low (V) to open the status panel. Use the directional pad
 to select an entry, F to confirm and Guard (B) or Back to return.
 The panel shows the selected fighter, limb levels and experience, the five
 gem slots, food, gold and elapsed play time. During conversations, inventory
-management and battles, time advances while food and poison stay paused.
+management, time advances while stamina and poison stay paused.
 Saves made before this update count earlier walking and resting time only.
 
-- **Item** holds up to eight items. Eat food to refill stamina. Old meat
-  poisons the hero. Each new expedition shuffles potion colors. The save
-  retains their effects and which ones the hero has identified.
-- **Rest** spends stamina to regenerate HP. Dungeon travel consumes food
-  gradually and restores missing HP. Starvation and poison drain HP.
-- **Equip** has five slots. Choose an empty slot and a gem in the bag.
-  Select an equipped gem to remove it. The priest can lift a curse.
-- Win fights to earn gold. The shop lets you buy and sell. Attacks,
-  damage and guarding affect the body-part experience shown on the status
-  panel. Every 100 points increases a level. Grabs do not earn
-  experience yet.
+- **Item** holds up to eight items. Names, prices, amounts and effects are those of the disc's 117 items. A
+  potion shows only its color until the hero drinks it, and the colors are other ones in every game. Food fills
+  stamina, jellies also protect, heal or strengthen for a while, and rotten food poisons. Double makes the next
+  item stronger.
+- **Rest** spends stamina to regenerate HP, one point every four ticks. Otherwise a point of HP comes back, and a bit
+  of stamina goes, every 120 ticks, or every 240 with full HP, in fights too. Without stamina the hero loses HP every
+  30 ticks. Poison stops the healing. After Caffeine the hero cannot rest.
+- **Equip** has five slots. Choose an empty slot and a gem in the bag. Its plus shows once it is worn. Gems raise life
+  and stamina by percents, or the levels of hands, feet, throws, all attacks or the defence. A cursed one stays
+  until the priest or a White potion lifts the curse. An empty Life gem takes the life of a healthy hero and gives it
+  back in need.
+- Opponents have the life and levels of the disc, and leave what they do on the disc: food, potions, gems, stones or
+  Mol, the money. The shop has six things from the disc's list, new ones with every visit, and buys for half the price.
+- The difference between the level of an attack and that of the defence scales the damage. A hit earns one point of
+  experience for its part of the body, or four when it is the last, if the opponent is not five levels
+  weaker. Throws train Grab. Guard learns from stopped blows of better opponents. A level takes ten points more than
+  the one before, up to 150.
 
 The route covers Practice, Pyramid, Desert Ship, Mine 1, Mini Mine,
 Mine 2, Castle and Final Cave. Clearing Practice, Pyramid, Desert Ship
@@ -201,20 +207,22 @@ mirror depends on the hero. Rewards use native progress only.
 ### Comparison limits
 
 The [Quest guide](https://gamefaqs.gamespot.com/ps/199026-tobal-2/faqs/4654)
-and local PS1 captures informed the inventory, food and experience rules.
+and local PS1 captures informed the first inventory. Items, status, levels and damage now follow the disc's code.
 The native game currently reuses disc layouts with its own floor order,
-movement boundaries, encounters, item placement, travel links and events.
+movement boundaries, travel links and events. Who can be met on a floor is the disc's list of
+that floor, but where they stand, how many there are, and the stone at the entrance are ours.
 The walls, the turns of the floor meshes and their three levels of detail are
 those of the disc, and the hero cannot walk through a wall. Doors stay open.
 The shapes that stop and carry the hero are those of the disc too: beds, houses,
 counters and cut corners push a body away, a step of up to 512 units is climbed,
 and grass, paths and platforms have their height. The same walls hold the
-fighters in an encounter. The original changes the floor when the hero falls
+fighters in an encounter, and there is no ring to fall from. The original changes the floor when the hero falls
 into the shaft of the stairs; here the hero stops at its rim and needs the key.
 Interaction markers stand in for many objects and NPCs. The complete
-village, story branches, animated objects, generated dungeons, equipment
-and potion catalog, prices, stat growth, failure rules and original camera
-still require further work. The route tests exercise the native progression
+village, story branches, animated objects, generated dungeons, failure rules and original camera
+still require further work. The Food gem has no effect that we found. Hyper, Invisible and Super (which shows a map)
+do nothing yet, a changed size changes damage but not the picture, and bones, bolts and dynamite cannot be
+thrown. Potions cannot be mixed. What opponents carry beside what they leave is not used. The route tests exercise the native progression
 rules. They do not establish matching PS1 outcomes.
 
 ### Other unlocks

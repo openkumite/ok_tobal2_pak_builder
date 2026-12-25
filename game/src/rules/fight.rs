@@ -1,6 +1,7 @@
 //! Local two-player battle. Positions are in the original motion units.
 //! Animation clocks, strikes, volumes and movement come from the disc. Round
 //! rules are provisional.
+use super::quest::items::{self, Pack};
 use super::rig::{self, Bearing, Extra, PART, SLOTS};
 use super::{
     action::{Moves, Phase},
@@ -15,6 +16,7 @@ use anyhow::{ensure, Context, Result};
 use glam::{Vec2, Vec3};
 use mind::{Brain, Mind};
 use ok_pak_common::input::Pad;
+use ok_tobal2_converter::rules::Enemy;
 use ok_tobal2_converter::{
     attacks::Attacks,
     bodies::{self, Bodies},
@@ -519,6 +521,8 @@ pub struct Fighter {
     fall_ticks: u16,
     /// How deep the ground beside the ring is.
     below: f32,
+    /// In a room of Quest: there is no ring to fall from.
+    pub indoors: bool,
     pub low: bool,
     side: f32,
     prev: u8,
@@ -580,6 +584,7 @@ impl Fighter {
             slide: Vec2::ZERO,
             fall_ticks: 0,
             below: BELOW,
+            indoors: false,
             blend: 0,
             source: pose,
             queued: None,
@@ -713,7 +718,7 @@ impl Fighter {
         self.pos += self.slide;
         let taken = match self.fallen() {
             Some(false) => return,
-            Some(true) if self.pos.abs().max_element() > EDGE - BRINK => EDGED,
+            Some(true) if self.beyond(EDGE - BRINK) => EDGED,
             Some(true) => LYING,
             None => STANDING,
         };
@@ -955,11 +960,20 @@ impl Fighter {
             fall: [impact.side(), hit.part],
         }
     }
-    /// Take a blow, as 0x8004ea00 of the original has it. The health it took.
-    fn take(&mut self, b: &Blow) -> i32 {
+    /// Is it further out than this, on a ring?
+    fn beyond(&self, edge: f32) -> bool {
+        !self.indoors && self.pos.abs().max_element() > edge
+    }
+    /// The damage of a blow, and how much health it takes.
+    fn harm(&self, b: &Blow) -> (i32, i32) {
         let raw = if b.counter && !b.guarded { b.damage + b.damage / 2 } else { b.damage };
         // (blows in a row do less and less)
         let damage = if b.guarded { 0 } else { (raw * IN_A_ROW[usize::from(self.taken).min(IN_A_ROW.len() - 1)] / 100).max(raw.min(1)) };
+        (raw, damage)
+    }
+    /// Take a blow, as 0x8004ea00 of the original has it. The health it took.
+    fn take(&mut self, b: &Blow) -> i32 {
+        let (raw, damage) = self.harm(b);
         self.say(Noise::Contact { kind: b.kind, damage: if b.guarded { raw } else { damage }, guarded: b.guarded });
         let weight = f32::from(if self.stats.weight == 0 { 80 } else { self.stats.weight });
         // (one who is in the air already is thrown on)
@@ -1040,6 +1054,39 @@ impl Projectile {
     }
 }
 
+/// The part of the body a strike is made with, as the levels of Quest count them.
+fn limb(actor: &Fighter, point: Vec3) -> usize {
+    [(4, 2), (5, 3), (1, 4), (2, 5)].into_iter().min_by(|a, b| actor.target(a.0).distance_squared(point).total_cmp(&actor.target(b.0).distance_squared(point))).map_or(2, |a| a.1)
+}
+/// A blow between a hero of Quest and an opponent of the disc.
+struct Duel<'a> {
+    foe: Option<&'a Enemy>,
+    /// The hero strikes.
+    offensive: bool,
+    guard: bool,
+    /// Of the one who is struck.
+    life: i32,
+}
+impl Duel<'_> {
+    /// A hit teaches the hero something, and the last one more.
+    fn learn(&self, hero: &mut Pack, part: usize, damage: i32) {
+        if self.offensive && !self.guard {
+            hero.learn(part, self.foe, damage >= self.life);
+        }
+    }
+    fn damage(&self, hero: &mut Pack, part: usize, damage: i32) -> i32 {
+        match (self.offensive, self.guard) {
+            (true, false) => hero.strike(part, self.foe, damage),
+            (false, false) => hero.suffer(part, self.foe, damage),
+            (false, true) => {
+                hero.guard(part, self.foe, self.life);
+                damage
+            }
+            (true, true) => damage,
+        }
+    }
+}
+
 pub struct Fight {
     pub projectiles: [Option<Projectile>; 2],
     pub players: [Fighter; 2],
@@ -1059,7 +1106,9 @@ pub struct Fight {
     pub ring_out: bool,
     pub hits: [u16; 2],
     pub damage: [i32; 2],
-    pub quest: Option<super::quest::items::Pack>,
+    pub quest: Option<Pack>,
+    /// What the disc says about the opponent in Quest.
+    pub rival: Option<&'static Enemy>,
 }
 impl Fight {
     pub fn load(root: &Path) -> Result<Self> {
@@ -1155,6 +1204,7 @@ impl Fight {
             hits: [0, 0],
             damage: [0, 0],
             quest: None,
+            rival: None,
         }
     }
     /// How far below the ring the ground of the stage is.
@@ -1187,29 +1237,6 @@ impl Fight {
             Some(_) => "K.O.",
         }
     }
-    fn quest_damage(stats: &mut super::quest::items::Pack, actor: &Fighter, offensive: bool, guard: bool, capture: bool, point: Vec3, mut damage: i32) -> i32 {
-        if guard && !offensive {
-            stats.gain(7, 5);
-        }
-        if !guard && !capture {
-            if offensive {
-                let part = [4, 5, 1, 2].into_iter().min_by(|&a, &b| actor.target(a).distance_squared(point).total_cmp(&actor.target(b).distance_squared(point))).unwrap_or(4);
-                let limb = match part {
-                    4 => 2,
-                    5 => 3,
-                    1 => 4,
-                    _ => 5,
-                };
-                damage = (damage * stats.power(limb) / 100).max(1);
-                stats.gain(limb, 8);
-            } else {
-                let limb = usize::from(point.y < actor.target(3).y * 0.8);
-                damage = (damage * 100 / stats.defence(limb)).max(1);
-                stats.gain(limb, 3);
-            }
-        }
-        damage
-    }
     pub fn throw_stone(&mut self) -> bool {
         if self.ended > 0 || self.players[0].state != State::Idle || self.projectiles[0].is_some() {
             return false;
@@ -1221,7 +1248,7 @@ impl Fight {
         self.projectiles[0] = Some(stone);
         true
     }
-    pub fn step(&mut self, pads: [Pad; 2]) {
+    pub fn step(&mut self, mut pads: [Pad; 2]) {
         Burst::go_on(&mut self.bursts);
         self.bursts.extend(self.players.iter().filter_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
@@ -1236,6 +1263,15 @@ impl Fight {
             return;
         }
         self.ticks += 1;
+        if let Some(stats) = &mut self.quest {
+            let hero = &mut self.players[0];
+            let mut hp = hero.hp as u16;
+            stats.clock(&mut hp, false, true);
+            hero.hp = hp.into();
+            if stats.status.out > 0 {
+                pads[0] = Pad::default();
+            }
+        }
         // Sample both sides before either player advances. A counter can
         // land on the very tick that would otherwise start active frames.
         let startup = self.players.each_ref().map(|p| p.state == State::Strike && p.pose.phase == Phase::Startup);
@@ -1285,6 +1321,9 @@ impl Fight {
                 }
             }
         }
+        if let (Some(stats), Some(touch)) = (&self.quest, &mut contacts[0]) {
+            touch.guarded &= stats.status.unblocked == 0;
+        }
         let quiet = contacts.iter().all(Option::is_none);
         // Resolve outgoing links before applying reactions. This also
         // keeps a simultaneous counter from depending on player order.
@@ -1303,7 +1342,12 @@ impl Fight {
         for (i, blow) in blows.into_iter().enumerate() {
             let Some((point, mut b)) = blow else { continue };
             if let Some(stats) = self.quest.as_mut() {
-                b.damage = Self::quest_damage(stats, &self.players[0], i == 0, b.guarded, self.capture_hp.is_some(), point, b.damage);
+                let duel = Duel { foe: self.rival, offensive: i == 0, guard: b.guarded, life: self.players[1 - i].hp };
+                if self.capture_hp.is_none() {
+                    let part = limb(&self.players[i], point);
+                    b.damage = duel.damage(stats, part, b.damage);
+                    duel.learn(stats, part, self.players[1 - i].harm(&b).1);
+                }
             }
             self.bursts.push(b.burst(point, self.ticks));
             let damage = self.players[1 - i].take(&b);
@@ -1321,11 +1365,17 @@ impl Fight {
                 p.pos = p.pos.clamp(Vec2::splat(-EDGE), Vec2::splat(EDGE));
             }
         }
+        if self.players[0].hp == 0
+            && let Some(stats) = &mut self.quest
+            && stats.revive()
+        {
+            self.players[0].hp = stats.max_hp.into();
+        }
         // (a throw is played to its end)
         if self.pair.is_some() {
             return;
         }
-        let outside = self.players.each_ref().map(|p| p.pos.abs().max_element() > OUT);
+        let outside = self.players.each_ref().map(|p| p.beyond(OUT));
         self.ring_out = outside.contains(&true);
         if self.ring_out || self.players.iter().any(|p| p.hp == 0) || self.timed_out() {
             let hp = self.players.each_ref().map(|p| p.hp);

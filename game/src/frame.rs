@@ -439,7 +439,7 @@ mod tests {
                 m.field_tick(Default::default());
             }
             let pack = &m.progress.quest.as_ref().unwrap().pack;
-            assert_eq!((pack.elapsed_seconds(), pack.time, pack.food), (6, 0, 100));
+            assert_eq!((pack.elapsed_seconds(), pack.time, pack.stamina), (6, 0, 400));
             let f = Fight::matchup(root, m.picks)?;
             scene.select(root, &f)?;
             scene.field(root, &m)?;

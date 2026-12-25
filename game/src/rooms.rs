@@ -121,7 +121,7 @@ use super::super::{
 };
 use crate::rules::quest::{
     field::{Event, Place},
-    items::{Item, Pack, STATS, STOCK},
+    items::{rules, Item, Pack, SHELF, STATS},
     DUNGEONS,
 };
 const GOLD: [u8; 3] = [255, 200, 35];
@@ -249,11 +249,11 @@ impl MatchScene {
         out.rect([12, 67, 192, 13], [23, 16, 23]);
         out.rect([14, 69, 188, 9], [140, 12, 24]);
         let w = 188 * usize::from(q.hp) / usize::from(bag.max_hp);
-        out.rect([14, 69, w, 9], if bag.poison > 0 && tick % 30 < 14 { [245, 46, 46] } else { [20, 228, 40] });
+        out.rect([14, 69, w, 9], if bag.status.poison > 0 && tick % 30 < 14 { [245, 46, 46] } else { [20, 228, 40] });
         out.rect([14, 70, w, 2], [151, 255, 166]);
         text(out, 220, 66, &format!("{}/{}", q.hp, bag.max_hp), [79, 248, 36]);
         out.rect([12, 87, 98, 6], [130, 15, 18]);
-        out.rect([12, 87, 98 * usize::from(bag.food) / usize::from(bag.capacity), 6], GOLD);
+        out.rect([12, 87, 98 * usize::from(bag.stamina) / usize::from(bag.max_stamina), 6], GOLD);
         if q.place == Place::Dungeon {
             text(out, 17, 110, &format!("{} B{}", DUNGEONS[q.dungeon], q.floor + 1), WHITE);
             if q.key {
@@ -263,9 +263,9 @@ impl MatchScene {
         match a.panel {
             Panel::Walk => {
                 if a.timer > 0 {
-                    bar(out, a.note);
+                    bar(out, &a.note);
                 } else if let Some((_, event)) = field.near(q) {
-                    bar(out, event.label());
+                    bar(out, &event.label(bag));
                 } else if q.place == Place::Town {
                     bar(out, "HIGH  TRAVEL");
                 } else if q.place == Place::Temple || q.place == Place::Store {
@@ -277,7 +277,7 @@ impl MatchScene {
             Panel::Talk => dialogue(out, a.lines.get(a.line).map(String::as_str), tick),
             Panel::Rest => bar(out, "RESTING"),
             Panel::Status => {
-                status(out, bag, a.row, (a.timer > 0).then_some(a.note));
+                status(out, bag, a.row, (a.timer > 0).then_some(a.note.as_str()));
                 // Keep the equipment figure in its own small viewport.
                 out.clear_depth();
                 let height = (player.target(3).y.max(player.target(0).y) + 200.).max(1500.);
@@ -292,18 +292,22 @@ impl MatchScene {
             Panel::Shop => list(out, &["BUY", "SELL"], a.row, 149),
             Panel::Travel => list(out, &[DUNGEONS[q.dungeon], "SHOP", "INN", "TEMPLE"], a.row, 152),
             state => {
-                let len = if state == Panel::Equip { 5 } else { 8 };
+                let len = match state {
+                    Panel::Equip => 5,
+                    Panel::Buy => SHELF,
+                    _ => 8,
+                };
                 window(out, 40, 106, 430, 277);
                 for i in 0..len {
                     let item = match state {
                         Panel::Equip => bag.gems[i],
-                        Panel::Buy => Some(STOCK[i]),
+                        Panel::Buy => bag.shop.get(i).copied(),
                         _ => bag.bag.get(i).copied(),
                     };
                     let label = match (state, item) {
-                        (Panel::Buy, Some(v)) => format!("{:<14}{} G", v.name(), v.price()),
-                        (Panel::Sell, Some(v)) => format!("{:<14}{} G", v.name(), v.price() / 2),
-                        (_, Some(v)) => v.name().to_owned(),
+                        (Panel::Buy, Some(v)) => format!("{:<15}{}", bag.name(v), v.price()),
+                        (Panel::Sell, Some(v)) => format!("{:<15}{}", bag.name(v), v.worth()),
+                        (_, Some(v)) => bag.name(v),
                         _ => "--".into(),
                     };
                     row(out, 53, 150 + 27 * i, &label, a.row == i);
@@ -321,14 +325,18 @@ impl MatchScene {
                     },
                     BLUE,
                 );
+                let item = match state {
+                    Panel::Equip => bag.gems.get(a.row).copied().flatten(),
+                    Panel::Buy => bag.shop.get(a.row).copied(),
+                    _ => bag.bag.get(a.row).copied(),
+                };
                 if a.timer > 0 {
-                    bar(out, a.note);
-                } else if matches!(state, Panel::Sell | Panel::Buy) {
-                    bar(out, &format!("GOLD {}", bag.gold));
-                } else if let Some(Item::Potion(c)) = bag.bag.get(a.row)
-                    && state == Panel::Bag
-                {
-                    bar(out, bag.effect(*c));
+                    bar(out, &a.note);
+                } else if let Some(item) = item {
+                    bar(out, &bag.note(item));
+                }
+                if matches!(state, Panel::Sell | Panel::Buy) {
+                    text(out, 300, 119, &format!("{} Mol", bag.gold), GOLD);
                 }
             }
         }
@@ -368,8 +376,8 @@ fn status(out: &mut Frame, bag: &Pack, choice: usize, note: Option<&str>) {
             out.rect([x + 60, y, 1, 22], LINES);
             out.rect([x + 91, y, 1, 22], LINES);
             small(out, x + 3, y + 4, STATS[part], BLUE);
-            small(out, x + 66, y + 4, &format!("{:>2}", 1 + xp / 100), WHITE);
-            small(out, x + 98, y + 4, &format!("{:>2}", xp % 100), WHITE);
+            small(out, x + 66, y + 4, &format!("{:>2}", bag.levels[part]), WHITE);
+            small(out, x + 98, y + 4, &format!("{xp:>2}"), WHITE);
         }
     }
     small(out, 341, 343, "GEM", BLUE);
@@ -378,17 +386,12 @@ fn status(out: &mut Frame, bag: &Pack, choice: usize, note: Option<&str>) {
         out.rect([x, 338, 26, 25], LINES);
         out.rect([x + 1, 339, 24, 23], [0, 0, 12]);
         if let Some(stone) = gem {
-            let color = match stone {
-                Item::Jade => [31, 234, 168],
-                Item::Ruby => [238, 62, 80],
-                Item::Amber => GOLD,
-                _ => [156, 85, 186],
-            };
-            diamond(out, x as i32 + 13, 350, color);
+            diamond(out, x as i32 + 13, 350, shade(bag, *stone));
         }
     }
     let seconds = bag.elapsed_seconds();
-    let values = [("FOOD", format!("{}/{}", bag.food, bag.capacity)), ("GOLD", bag.gold.to_string()), ("TIME", format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60))];
+    let values =
+        [("FOOD", format!("{}/{}", bag.stamina.div_ceil(4), bag.max_stamina / 4)), ("MOL", bag.gold.to_string()), ("TIME", format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60))];
     for (i, (label, value)) in values.into_iter().enumerate() {
         let y = 367 + i * 29;
         out.rect([338, y, 170, 27], LINES);
@@ -397,10 +400,22 @@ fn status(out: &mut Frame, bag: &Pack, choice: usize, note: Option<&str>) {
         small(out, 500 - 9 * value.len(), y + 6, &value, WHITE);
     }
 }
+/// The color of a gem or a potion.
+fn shade(bag: &Pack, item: Item) -> [u8; 3] {
+    match rules().item(item.id()).map_or(0, |r| r.kind) {
+        0..30 => bag.tint(item),
+        30 => [31, 234, 98],
+        31 => [238, 62, 80],
+        32 => GOLD,
+        33 => [64, 96, 255],
+        34 => [186, 72, 255],
+        35 => [176, 250, 205],
+        _ => [156, 156, 156],
+    }
+}
 fn marker(out: &mut Frame, p: Vec3, e: Event, tick: u32) {
     let color = match e {
-        Event::Pickup(Item::Stone) => [186, 72, 255],
-        Event::Pickup(_) => GOLD,
+        Event::Pickup(_) => [186, 72, 255],
         Event::Stairs => [25, 247, 150],
         Event::Encounter(_) => [255, 36, 33],
         _ => BLUE,

@@ -104,7 +104,7 @@ fn tobal2_four_heroes_collect_fight_and_resume() -> Result<()> {
     for (i, m) in p.heroes.iter().enumerate() {
         assert_eq!(m.progress.quest.as_ref().unwrap().pack.bag.len(), bags[i] + usize::from(i == 1));
     }
-    p.heroes[2].progress.quest.as_mut().unwrap().pack.insert(Item::Ruby);
+    p.heroes[2].progress.quest.as_mut().unwrap().pack.insert(Item::new(33));
     p.heroes[3].progress.quest.as_mut().unwrap().pos = monster.at;
     p.explore(&root, idle, [0, 0, 0, 1])?;
     assert_eq!(p.phase, Phase::Battle);

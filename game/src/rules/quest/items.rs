@@ -1,8 +1,102 @@
-//! Quest inventory, food clock, and per-limb combat progression.
-use serde::{Deserialize, Serialize};
+//! Items, status and levels of a Quest hero, with the tables of the disc.
+use ok_tobal2_converter::rules::{Enemy, Item as Row, Rules, Use, COLORS, FILE};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::{path::Path, sync::OnceLock};
+/// What there are levels of: attacks with a part of the body, and the defence.
 pub const STATS: [&str; 8] = ["HEAD", "BODY", "L HAND", "R HAND", "L FOOT", "R FOOT", "GRAB", "GUARD"];
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Item {
+pub const GRAB: usize = 6;
+pub const DEFENCE: usize = 7;
+pub const BAG: usize = 8;
+/// How many things lie in the shop.
+pub const SHELF: usize = 6;
+const TOP: u8 = 99;
+/// The most life and stamina there can be. The game shows a quarter of the stamina.
+const LIFE: i32 = 512;
+const STAMINA: i32 = 800;
+const MONEY: u32 = 99_999;
+
+static RULES: OnceLock<Rules> = OnceLock::new();
+/// Read the tables once. Without them there are no items.
+pub fn load(root: &Path) {
+    let path = root.join(FILE);
+    if RULES.get().is_none()
+        && kumite_fs::exists(&path)
+        && let Some(rules) = kumite_fs::read(&path).ok().and_then(|b| Rules::read(&b).ok())
+    {
+        let _ = RULES.set(rules);
+    }
+}
+pub fn rules() -> &'static Rules {
+    static NONE: OnceLock<Rules> = OnceLock::new();
+    RULES.get().unwrap_or_else(|| NONE.get_or_init(Rules::default))
+}
+pub fn enemy(slot: usize) -> Option<&'static Enemy> {
+    rules().enemies.get(&u8::try_from(slot).ok()?)
+}
+
+/// An item as the disc keeps it: the number, flags, and above them the plus of a gem or how many there are.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Item(u32);
+impl Item {
+    const UNKNOWN: u32 = 0x200;
+    const CURSED: u32 = 0x400;
+    const LAST_POTION: u8 = 30;
+    const LIFE: u8 = 31;
+    const STAMINA: u8 = 32;
+    const HAND: u8 = 33;
+    const FOOT: u8 = 34;
+    const THROW: u8 = 35;
+    const ATTACK: u8 = 37;
+    const DEFENCE: u8 = 38;
+    /// An empty gem takes the life of the hero, and the full one gives it back.
+    const EMPTY: u8 = 39;
+    const FULL: u8 = 40;
+    pub const STONE: u8 = 41;
+    const MONEY: u8 = 56;
+    const BONE: u8 = 59;
+    pub const fn new(id: u8) -> Self {
+        Self(id as u32)
+    }
+    pub const fn with(id: u8, plus: i8) -> Self {
+        Self(id as u32 | (plus as u8 as u32) << 24)
+    }
+    pub fn id(self) -> u8 {
+        self.0 as u8
+    }
+    pub fn plus(self) -> i8 {
+        (self.0 >> 24) as u8 as i8
+    }
+    fn is(self, flag: u32) -> bool {
+        self.0 & flag != 0
+    }
+    pub fn cursed(self) -> bool {
+        self.is(Self::CURSED)
+    }
+    fn row(self) -> Option<&'static Row> {
+        rules().item(self.id())
+    }
+    pub fn gem(self) -> bool {
+        (Self::LIFE..Self::STONE).contains(&self.id())
+    }
+    pub fn potion(self) -> bool {
+        (1..=Self::LAST_POTION).contains(&self.id())
+    }
+    pub fn price(self) -> u32 {
+        let base = self.row().map_or(0, |r| i32::from(r.price));
+        if base == 0 {
+            return 0;
+        }
+        (base + base / 10 * i32::from(self.plus())).max(2) as u32
+    }
+    /// What the shop pays.
+    pub fn worth(self) -> u32 {
+        self.price().div_ceil(2)
+    }
+}
+/// Items of saves from before the tables of the disc were used.
+#[derive(Deserialize)]
+enum Old {
     Meat,
     Fruit,
     Rotten,
@@ -13,246 +107,795 @@ pub enum Item {
     Cursed,
     Stone,
 }
-impl Item {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Meat => "MEAT",
-            Self::Fruit => "FRUIT",
-            Self::Rotten => "OLD MEAT",
-            Self::Stone => "PURPLE STONE",
-            Self::Potion(c) => ["RED POTION", "BLUE POTION", "GREEN POTION", "GOLD POTION"][usize::from(c % 4)],
-            Self::Ruby => "RUBY",
-            Self::Jade => "JADE",
-            Self::Amber => "AMBER",
-            Self::Cursed => "DARK STONE",
+impl<'de> Deserialize<'de> for Item {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Word(u32),
+            Old(Old),
         }
-    }
-    pub fn price(self) -> u32 {
-        match self {
-            Self::Fruit => 5,
-            Self::Meat => 10,
-            Self::Stone => 20,
-            Self::Potion(_) => 15,
-            Self::Rotten => 2,
-            _ => 40,
-        }
-    }
-    pub fn gem(self) -> bool {
-        matches!(self, Self::Ruby | Self::Jade | Self::Amber | Self::Cursed)
+        Ok(match Any::deserialize(d)? {
+            Any::Word(word) => Self(word),
+            Any::Old(old) => match old {
+                Old::Meat => Self::new(75),
+                Old::Fruit => Self::new(51),
+                Old::Rotten => Self::new(79),
+                Old::Potion(c) => Self::new([11, 26, 1, 3][usize::from(c % 4)]),
+                Old::Ruby => Self::new(Self::ATTACK),
+                Old::Jade => Self::new(Self::DEFENCE),
+                Old::Amber => Self::new(Self::STAMINA),
+                Old::Cursed => Self(Self::with(Self::ATTACK, -1).0 | Self::CURSED),
+                Old::Stone => Self::with(Self::STONE, 1),
+            },
+        })
     }
 }
-pub const STOCK: [Item; 8] = [Item::Fruit, Item::Meat, Item::Stone, Item::Potion(0), Item::Potion(1), Item::Ruby, Item::Jade, Item::Amber];
+
+/// What works on the hero for a time, in ticks.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    /// Takes no damage.
+    pub safe: u32,
+    /// Cannot be guarded against.
+    pub unblocked: u32,
+    /// Dizzy or asleep.
+    pub out: u32,
+    /// No stamina is used.
+    pub thrift: u32,
+    pub poison: u32,
+    /// How fast the poison works, from 0.
+    pub venom: u8,
+    /// Of damage taken, only one part of so many counts.
+    pub armor: u8,
+    pub armored: u32,
+    pub size: i8,
+    pub sized: u32,
+    /// How much stronger the next item is.
+    pub dose: u8,
+    pub dosed: u32,
+    /// Too awake to rest.
+    pub awake: bool,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Pack {
+    /// Zero for saves from before the tables of the disc were used.
+    #[serde(default = "old")]
+    version: u8,
     pub bag: Vec<Item>,
     pub gems: [Option<Item>; 5],
+    /// What the shop has today.
+    pub shop: Vec<Item>,
     pub xp: [u16; 8],
+    pub levels: [u8; 8],
     pub gold: u32,
-    pub food: u16,
-    pub capacity: u16,
+    #[serde(alias = "food")]
+    pub stamina: u16,
+    #[serde(alias = "capacity")]
+    pub max_stamina: u16,
     pub max_hp: u16,
-    pub poison: u16,
-    /// Ticks during which food and poison advance.
+    /// Without what gems add.
+    base_hp: u16,
+    base_stamina: u16,
+    /// Ticks since the last bit of stamina was used.
+    hunger: u16,
+    pub status: Status,
+    /// Ticks during which stamina and poison advance.
     pub time: u32,
-    /// Dialogue, inventory and battle ticks count towards play time only.
+    /// Dialogue and inventory ticks count towards play time only.
     pub other_ticks: u32,
-    pub effects: [u8; 4],
-    pub known: u8,
+    /// The color of each potion, which is another one in every game.
+    colors: Vec<u8>,
+    /// The potions the hero knows.
+    #[serde(rename = "potions")]
+    known: Vec<u8>,
+    luck: u32,
     pub keys: u8,
+}
+fn old() -> u8 {
+    0
 }
 impl Default for Pack {
     fn default() -> Self {
-        Self { bag: Vec::new(), gems: [None; 5], xp: [0; 8], gold: 0, food: 100, capacity: 100, max_hp: 256, poison: 0, time: 0, other_ticks: 0, effects: [0, 1, 2, 3], known: 0, keys: 0 }
+        Self {
+            version: 1,
+            bag: Vec::new(),
+            gems: [None; 5],
+            shop: Vec::new(),
+            xp: [0; 8],
+            levels: [1; 8],
+            gold: 0,
+            stamina: 400,
+            max_stamina: 400,
+            max_hp: 256,
+            base_hp: 256,
+            base_stamina: 400,
+            hunger: 0,
+            status: Status::default(),
+            time: 0,
+            other_ticks: 0,
+            colors: Vec::new(),
+            known: Vec::new(),
+            luck: 0,
+            keys: 0,
+        }
     }
 }
 impl Pack {
     pub fn new(seed: u32) -> Self {
-        let mut p = Self::default();
-        let mut v = seed;
-        for i in (1..4).rev() {
-            v = v.wrapping_mul(1664525).wrapping_add(1013904223);
-            p.effects.swap(i, (v as usize >> 16) % (i + 1));
-        }
+        let mut p = Self { luck: seed, ..Self::default() };
+        p.shuffle();
         p
     }
+    /// A number below `n`.
+    fn random(&mut self, n: usize) -> usize {
+        self.luck = self.luck.wrapping_mul(1664525).wrapping_add(1013904223);
+        (self.luck >> 16) as usize % n.max(1)
+    }
+    fn shuffle(&mut self) {
+        // (the White potion is always white)
+        self.colors = (0..COLORS as u8 - 1).collect();
+        for i in (1..self.colors.len()).rev() {
+            let j = self.random(i + 1);
+            self.colors.swap(i, j);
+        }
+    }
     pub fn sanitize(&mut self) {
-        self.bag.truncate(8);
-        self.max_hp = self.max_hp.clamp(256, 999);
-        self.capacity = self.capacity.clamp(100, 999);
-        self.food = self.food.min(self.capacity);
+        if self.version == 0 {
+            self.version = 1;
+            self.stamina = self.stamina.min(200) * 4;
+            self.base_stamina = self.max_stamina.min(200) * 4;
+            self.base_hp = self.max_hp;
+            self.levels = self.xp.map(|n| 1 + (n / 100) as u8);
+            self.xp = [0; 8];
+            self.known.clear();
+        }
+        self.bag.truncate(BAG);
+        self.shop.truncate(SHELF);
+        self.base_hp = self.base_hp.clamp(20, LIFE as u16);
+        self.base_stamina = self.base_stamina.clamp(4, STAMINA as u16);
+        self.gold = self.gold.min(MONEY);
         for slot in &mut self.gems {
             if slot.is_some_and(|g| !g.gem()) {
                 *slot = None;
             }
         }
-        self.xp.iter_mut().for_each(|n| *n = (*n).min(9899));
+        self.levels.iter_mut().for_each(|n| *n = (*n).clamp(1, TOP));
+        self.status.venom = self.status.venom.min(3);
+        self.status.size = self.status.size.clamp(-1, 1);
+        self.status.dose = self.status.dose.min(9);
+        let mut colors = self.colors.clone();
+        colors.sort_unstable();
+        if !colors.into_iter().eq(0..COLORS as u8 - 1) {
+            self.shuffle();
+        }
+        self.measure();
+    }
+    /// Life and stamina with what the gems add (0x80094f38).
+    fn measure(&mut self) {
+        let percent = |id| {
+            let plus = self.gems.iter().flatten().filter(|g| g.id() == id).map(|g| i32::from(g.plus()));
+            plus.map(|n| 5 * if n < 0 { n } else { n + 1 }).sum::<i32>()
+        };
+        let whole = |base: u16, id, low, top| (i32::from(base) + i32::from(base) * percent(id) / 100).clamp(low, top) as u16;
+        self.max_hp = whole(self.base_hp, Item::LIFE, 1, LIFE);
+        self.max_stamina = whole(self.base_stamina, Item::STAMINA, 4, STAMINA);
+        self.stamina = self.stamina.min(self.max_stamina);
+    }
+    /// Levels that gems add to a part of the body.
+    pub fn bonus(&self, part: usize) -> i32 {
+        let own = match part {
+            2 | 3 => Item::HAND,
+            4 | 5 => Item::FOOT,
+            GRAB => Item::THROW,
+            DEFENCE => Item::DEFENCE,
+            _ => 0,
+        };
+        let counts = |id| id == own || part < DEFENCE && id == Item::ATTACK;
+        self.gems.iter().flatten().filter(|g| counts(g.id())).map(|g| i32::from(g.plus()) + 1).sum()
+    }
+    fn level(&self, part: usize) -> i32 {
+        i32::from(self.levels[part]) + self.bonus(part)
+    }
+    /// Experience that the next level takes.
+    pub fn need(level: u8) -> u16 {
+        (u16::from(level) * 10).min(150)
+    }
+    fn dose(&self) -> u16 {
+        self.status.dose.max(1).into()
     }
     pub fn gain(&mut self, part: usize, amount: u16) {
-        if let Some(v) = self.xp.get_mut(part) {
-            *v = v.saturating_add(amount).min(9899);
+        let (level, xp) = (&mut self.levels[part], &mut self.xp[part]);
+        if *level >= TOP {
+            return;
+        }
+        *xp = xp.saturating_add(amount);
+        while *level < TOP && *xp >= Self::need(*level) {
+            *xp -= Self::need(*level);
+            *level += 1;
         }
     }
-    fn count(&self, item: Item) -> i32 {
-        self.gems.iter().filter(|g| **g == Some(item)).count() as i32
+    /// Damage between two of these levels (0x80038564).
+    fn scale(damage: i32, attack: i32, defence: i32) -> i32 {
+        match attack - defence {
+            n if n >= 0 => damage * (n + 4) / 4,
+            n => damage * 4 / (4 - n),
+        }
     }
-    pub fn power(&self, part: usize) -> i32 {
-        100 + i32::from(self.xp[part] / 100) * 3 + 15 * self.count(Item::Ruby) + 25 * self.count(Item::Cursed)
+    /// The defence of an opponent, of a throw or of a blow.
+    fn foe_guard(foe: Option<&Enemy>, part: usize) -> i32 {
+        foe.map_or(1, |e| e.levels[if part == GRAB { 9 } else { 12 }].into())
     }
-    pub fn defence(&self, part: usize) -> i32 {
-        100 + i32::from(self.xp[part] / 100) * 3 + 15 * self.count(Item::Jade)
+    /// What the hero's blow does to an opponent.
+    pub fn strike(&self, part: usize, foe: Option<&Enemy>, damage: i32) -> i32 {
+        let damage = match self.status.size {
+            1.. => damage * 2,
+            0 => damage,
+            _ => damage / 2,
+        };
+        Self::scale(damage, self.level(part), Self::foe_guard(foe, part))
+    }
+    /// What the hero learns from a hit (0x80038768).
+    pub fn learn(&mut self, part: usize, foe: Option<&Enemy>, last: bool) {
+        if i32::from(self.levels[part]) - Self::foe_guard(foe, part) < 5 {
+            self.gain(part, if last { 4 } else { 1 } * self.dose());
+        }
+    }
+    /// What an opponent's blow does to the hero.
+    pub fn suffer(&mut self, part: usize, foe: Option<&Enemy>, damage: i32) -> i32 {
+        if self.status.safe > 0 {
+            return 0;
+        }
+        let attack = foe.map_or(1, |e| i32::from(e.levels[part]));
+        let mut damage = damage * i32::from(self.dose());
+        damage = match self.status.size {
+            1.. => damage / 2,
+            0 => damage,
+            _ => damage * 2,
+        };
+        if self.status.armored > 0 {
+            damage /= i32::from(self.status.armor.max(1));
+        }
+        Self::scale(damage, attack, self.level(DEFENCE))
+    }
+    /// The hero stopped a blow: something to learn from who is better.
+    pub fn guard(&mut self, part: usize, foe: Option<&Enemy>, life: i32) {
+        let attack = foe.map_or(1, |e| e.levels[part]);
+        if self.levels[DEFENCE] < attack {
+            self.gain(DEFENCE, if life < 33 { 4 } else { 1 } * self.dose());
+        }
+    }
+    pub fn knows(&self, item: Item) -> bool {
+        // (that one is always white)
+        !item.potion() || item.id() == Item::LAST_POTION || self.known.contains(&item.id())
+    }
+    fn color(&self, item: Item) -> usize {
+        self.colors.get(usize::from(item.id()).wrapping_sub(1)).map_or(COLORS - 1, |&c| usize::from(c))
+    }
+    /// The color of a potion.
+    pub fn tint(&self, item: Item) -> [u8; 3] {
+        rules().colors.get(self.color(item)).map_or([255; 3], |c| c.1)
+    }
+    pub fn name(&self, item: Item) -> String {
+        let Some(row) = item.row() else { return "?".into() };
+        if !self.knows(item) {
+            return format!("{} Potion", rules().colors[self.color(item)].0);
+        }
+        match item.plus() {
+            _ if item.gem() && item.is(Item::UNKNOWN) => format!("{} ?", row.name),
+            0 => row.name.clone(),
+            n if item.gem() => format!("{} {n:+}", row.name),
+            n => format!("{} x{n}", row.name),
+        }
+    }
+    /// What an item does, as far as the hero knows.
+    pub fn note(&self, item: Item) -> String {
+        let Some(row) = item.row() else { return String::new() };
+        if !self.knows(item) || item.gem() && item.is(Item::UNKNOWN) {
+            return "Unknown".into();
+        }
+        let amount = match item.id() {
+            Item::LIFE | Item::STAMINA => 5 * if item.plus() < 0 { i32::from(item.plus()) } else { i32::from(item.plus()) + 1 },
+            _ if item.gem() => i32::from(item.plus()) + 1,
+            _ => i32::from(row.amount),
+        };
+        row.note.replace("+%d", &format!("{amount:+}")).replace("%d", &amount.to_string())
     }
     pub fn insert(&mut self, item: Item) -> bool {
-        if self.bag.len() >= 8 {
+        if item.id() == Item::MONEY {
+            self.gold = (self.gold + u32::from(item.plus() as u8)).min(MONEY);
+            return true;
+        }
+        if item.id() == Item::STONE
+            && let Some(stones) = self.bag.iter_mut().find(|i| i.id() == Item::STONE)
+        {
+            *stones = Item::with(Item::STONE, stones.plus().saturating_add(item.plus().max(1)).min(TOP as i8));
+            return true;
+        }
+        if self.bag.len() >= BAG {
             return false;
         }
         self.bag.push(item);
         true
     }
-    pub fn buy(&mut self, index: usize) -> &'static str {
-        let Some(&item) = STOCK.get(index) else { return "NO ITEM" };
+    pub fn stones(&self) -> usize {
+        self.bag.iter().filter(|i| i.id() == Item::STONE).map(|i| i.plus().max(1) as usize).sum()
+    }
+    pub fn throw(&mut self) {
+        let Some(i) = self.bag.iter().position(|i| i.id() == Item::STONE) else { return };
+        match self.bag[i].plus() {
+            2.. => self.bag[i] = Item::with(Item::STONE, self.bag[i].plus() - 1),
+            _ => {
+                self.bag.remove(i);
+            }
+        }
+    }
+    /// One of the items from `first` on that a dungeon has.
+    fn pick(&mut self, dungeon: usize, first: u8, n: u8) -> u8 {
+        let ids: Vec<_> = (first..first + n).filter(|id| rules().dungeons.get(dungeon).is_none_or(|d| d.items.contains(id))).collect();
+        ids.get(self.random(ids.len())).copied().unwrap_or(first)
+    }
+    /// What an opponent leaves (0x800935d0).
+    pub fn loot(&mut self, slot: usize, dungeon: usize) -> Option<Item> {
+        // (the short dungeon between the mines has no list of its own)
+        let dungeon = dungeon - usize::from(dungeon > 4);
+        let drops = &enemy(slot)?.drops;
+        let mut at = self.random(drops.iter().map(|d| usize::from(d.0)).sum());
+        let (_, id) = drops.iter().find(|(chance, _)| {
+            let hit = at < usize::from(*chance);
+            at = at.saturating_sub(usize::from(*chance));
+            hit
+        })?;
+        Some(match id {
+            255 => Item::new(self.pick(dungeon, 1, 29)),
+            254 => Item::with(Item::MONEY, 1 + self.random(64) as i8),
+            253 => {
+                let id = self.pick(dungeon, Item::LIFE, 11);
+                let n = self.random(rules().plus.len());
+                let plus = rules().plus.get(n).copied().unwrap_or(0);
+                if id == Item::STONE {
+                    Item::with(id, plus.max(1))
+                } else {
+                    Item(Item::with(id, plus).0 | Item::UNKNOWN | if plus < 0 { Item::CURSED } else { 0 })
+                }
+            }
+            252 => Item::with(Item::STONE, 1 + self.random(4) as i8),
+            _ => Item::new(*id),
+        })
+    }
+    /// Fill the shop (0x80094a68).
+    pub fn restock(&mut self) {
+        let stock = &rules().stock;
+        self.shop = (0..SHELF).filter_map(|_| stock.get(self.random(stock.len()))).map(|&id| if id == Item::STONE { Item::with(id, 1) } else { Item::new(id) }).collect();
+    }
+    pub fn buy(&mut self, index: usize) -> String {
+        let Some(&item) = self.shop.get(index) else { return "No item".into() };
         if self.gold < item.price() {
-            return "NOT ENOUGH GOLD";
+            return "Not enough Mol".into();
         }
         if !self.insert(item) {
-            return "BAG FULL";
+            return "Bag is full".into();
         }
         self.gold -= item.price();
-        "BOUGHT"
+        self.shop.remove(index);
+        format!("Bought {}", self.name(item))
     }
-    pub fn sell(&mut self, index: usize) -> &'static str {
-        if index >= self.bag.len() {
-            return "NO ITEM";
-        }
-        self.gold = self.gold.saturating_add(self.bag.remove(index).price() / 2);
-        "SOLD"
+    pub fn sell(&mut self, index: usize) -> String {
+        let Some(&item) = self.bag.get(index) else { return "No item".into() };
+        self.bag.remove(index);
+        self.gold = (self.gold + item.worth()).min(MONEY);
+        format!("Sold for {}", item.worth())
     }
-    pub fn remove(&mut self, slot: usize) -> &'static str {
-        let Some(Some(item)) = self.gems.get(slot).copied() else { return "EMPTY" };
-        if item == Item::Cursed {
-            return "VISIT THE PRIEST";
+    pub fn remove(&mut self, slot: usize) -> String {
+        let Some(Some(item)) = self.gems.get(slot).copied() else { return "Empty".into() };
+        if item.cursed() {
+            return "It is cursed".into();
         }
         if !self.insert(item) {
-            return "BAG FULL";
+            return "Bag is full".into();
         }
         self.gems[slot] = None;
-        "REMOVED"
+        self.measure();
+        "Removed".into()
     }
-    pub fn effect(&self, c: u8) -> &'static str {
-        if self.known & (1 << (c % 4)) == 0 {
-            return "UNKNOWN";
+    /// The priest, or a White potion, makes cursed gems usual ones.
+    pub fn bless(&mut self) {
+        for gem in self.gems.iter_mut().flatten().chain(&mut self.bag) {
+            gem.0 &= !Item::CURSED;
         }
-        ["HEAL", "POISON", "MAX HP", "MAX FOOD"][usize::from(self.effects[usize::from(c % 4)] % 4)]
+        self.status.poison = 0;
     }
-    pub fn use_item(&mut self, i: usize, hp: &mut u16, slot: Option<usize>) -> &'static str {
-        let Some(&item) = self.bag.get(i) else { return "EMPTY" };
-        if item.gem() {
-            let Some(index) = slot.or_else(|| self.gems.iter().position(Option::is_none)) else { return "NO FREE SLOT" };
-            if !self.gems.get(index).is_some_and(Option::is_none) {
-                return "SLOT FULL";
+    /// All that works on the hero for a time ends.
+    pub fn calm(&mut self) {
+        self.status = Status::default();
+        self.hunger = 0;
+    }
+    pub fn rested(&mut self) {
+        self.stamina = self.max_stamina;
+        self.status.poison = 0;
+    }
+    fn feed(&mut self, amount: i32) {
+        let to = i32::from(self.stamina) + amount * i32::from(self.dose());
+        self.stamina = to.clamp(0, i32::from(self.max_stamina)) as u16;
+    }
+    fn poison(&mut self, level: u8, ticks: u32) {
+        let s = &mut self.status;
+        // (0x80091914: what is left of a weaker poison counts less in a stronger one)
+        let level = level.min(3);
+        s.poison = match (s.poison, s.venom < level) {
+            (0, _) => ticks,
+            (left, true) => ticks + (left >> (level - s.venom)),
+            (left, false) => left + (ticks >> (s.venom - level)),
+        };
+        s.venom = if s.poison == ticks { level } else { s.venom.max(level) };
+    }
+    fn resize(&mut self, by: i8) {
+        let s = &mut self.status;
+        if s.size == -by {
+            (s.size, s.sized) = (0, 0);
+        } else {
+            s.sized = if s.size == 0 { 2560 } else { s.sized + 640 };
+            s.size = by;
+        }
+    }
+    /// Change all levels of the attacks, or that of the defence.
+    fn train(&mut self, attack: bool, by: i32) {
+        for part in if attack { 0..DEFENCE } else { DEFENCE..8 } {
+            self.levels[part] = (i32::from(self.levels[part]) + by).clamp(1, TOP.into()) as u8;
+            self.xp[part] = 0;
+        }
+    }
+    /// The plus of a gem of the hero, or of all of them.
+    fn polish(&mut self, all: bool, by: i32) {
+        let gems: Vec<_> = (0..self.gems.len()).filter(|&i| self.gems[i].is_some()).collect();
+        let one = gems.get(self.random(gems.len())).copied();
+        for i in gems {
+            if (all || Some(i) == one)
+                && let Some(gem) = &mut self.gems[i]
+            {
+                let plus = (i32::from(gem.plus()) + by).clamp(-99, 99) as i8;
+                gem.0 = gem.0 & 0xff_ffff | u32::from(plus as u8) << 24;
             }
-            self.gems[index] = Some(self.bag.remove(i));
-            return "EQUIPPED";
+        }
+    }
+    fn drink(&mut self, id: u8, amount: i32, hp: &mut u16) {
+        let dose = i32::from(self.dose());
+        let much = amount * dose;
+        let ticks = (amount * 64) as u32;
+        let long = ticks * dose as u32;
+        let life = |hp: &mut u16, by: i32, top: u16| *hp = (i32::from(*hp) + by).clamp(0, top.into()) as u16;
+        match id {
+            1 => self.base_hp = (i32::from(self.base_hp) + much).min(LIFE) as u16,
+            2 => self.base_hp = (i32::from(self.base_hp) - much).max(20) as u16,
+            3 => self.base_stamina = (i32::from(self.base_stamina) + much * 4).min(STAMINA) as u16,
+            4 => self.base_stamina = (i32::from(self.base_stamina) - much * 4).max(4) as u16,
+            6 => self.train(true, much),
+            7 => self.train(true, -much),
+            8 => self.train(false, much),
+            9 => self.train(false, -much),
+            10 => self.gems.iter_mut().flatten().for_each(|g| g.0 |= Item::CURSED),
+            11 => life(hp, much, self.max_hp),
+            12 if self.status.safe == 0 => life(hp, -much, self.max_hp),
+            13 => life(hp, LIFE, self.max_hp),
+            14 => self.status.safe = long,
+            15 => self.feed(-amount * 4),
+            16 => self.status.out = long,
+            // (coffee helps)
+            17 => self.status.out = if self.status.awake { 60 } else { long },
+            18 => self.status.awake = true,
+            19 => {
+                for item in &mut self.bag {
+                    item.0 &= !Item::UNKNOWN;
+                    if item.potion() && !self.known.contains(&item.id()) {
+                        self.known.push(item.id());
+                    }
+                }
+            }
+            20 => self.status.unblocked = long,
+            22 => self.resize(1),
+            23 => self.resize(-1),
+            24 => self.polish(false, dose),
+            25 => self.polish(true, -1),
+            26 => self.poison(dose as u8 - 1, ticks),
+            27 => self.poison(dose as u8, ticks),
+            30 => {
+                self.bless();
+                let id = 1 + self.random(7) as u8;
+                let amount = rules().item(id).map_or(0, |r| r.amount);
+                self.drink(id, amount.into(), hp);
+            }
+            _ => {}
+        }
+        self.measure();
+        *hp = (*hp).min(self.max_hp);
+    }
+    /// Use an item of the bag, or put a gem into a slot.
+    pub fn use_item(&mut self, i: usize, hp: &mut u16, slot: Option<usize>) -> String {
+        let Some(&item) = self.bag.get(i) else { return "Empty".into() };
+        if item.gem() {
+            let Some(index) = slot.or_else(|| self.gems.iter().position(Option::is_none)) else { return "No free slot".into() };
+            if !self.gems.get(index).is_some_and(Option::is_none) {
+                return "Slot is full".into();
+            }
+            let mut gem = Item(item.0 & !Item::UNKNOWN);
+            if gem.id() == Item::EMPTY {
+                // (0x80095154: it takes all but one point of a full life)
+                if *hp < self.max_hp {
+                    return "Only with full life".into();
+                }
+                gem.0 = gem.0 & !0xff | u32::from(Item::FULL);
+                *hp = 1;
+            }
+            self.gems[index] = Some(gem);
+            self.bag.remove(i);
+            self.measure();
+            *hp = (*hp).min(self.max_hp);
+            return if gem.cursed() { "It is cursed".into() } else { self.note(gem) };
         }
         if slot.is_some() {
-            return "SELECT A GEM";
+            return "Select a gem".into();
         }
-        if item == Item::Stone {
-            return "GUARD AND LOW IN BATTLE";
+        if item.id() == Item::STONE {
+            return "Guard + Low in a fight".into();
         }
-        self.bag.remove(i);
-        match item {
-            Item::Meat | Item::Fruit | Item::Rotten => {
-                self.food = self.food.saturating_add(if item == Item::Fruit { 20 } else { 40 }).min(self.capacity);
-                if item == Item::Rotten {
-                    self.poison = 900;
-                    "POISONED"
-                } else {
-                    "ATE FOOD"
+        let Some(row) = item.row() else { return "Empty".into() };
+        let amount = i32::from(row.amount);
+        let dose = self.dose();
+        match row.action {
+            Use::Nothing | Use::Throw | Use::Dynamite => return "Not now".into(),
+            Use::Potion => {
+                self.drink(item.id(), amount, hp);
+                if !self.known.contains(&item.id()) {
+                    self.known.push(item.id());
                 }
             }
-            Item::Potion(c) => {
-                self.known |= 1 << (c % 4);
-                match self.effects[usize::from(c % 4)] % 4 {
-                    0 => *hp = (*hp + 80).min(self.max_hp),
-                    1 => self.poison = 900,
-                    2 => {
-                        self.max_hp = (self.max_hp + 16).min(999);
-                        *hp = (*hp + 16).min(self.max_hp);
-                    }
-                    _ => {
-                        self.capacity = (self.capacity + 10).min(999);
-                        self.food = (self.food + 10).min(self.capacity);
-                    }
-                }
-                self.effect(c)
+            Use::Food | Use::Chicken => self.feed(amount * 4),
+            Use::Rotten | Use::BadChicken => {
+                self.feed(amount * 4);
+                self.poison(dose as u8 - 1, amount as u32 / 2 * 64);
             }
-            _ => "",
+            Use::BlueJelly | Use::GreenJelly | Use::YellowJelly | Use::RedJelly | Use::BlackJelly => {
+                self.feed(40);
+                match row.action {
+                    Use::BlueJelly => (self.status.armor, self.status.armored) = (2 * dose as u8, 1280),
+                    Use::GreenJelly => *hp = (*hp + 50 * dose).min(self.max_hp),
+                    Use::YellowJelly => self.status.thrift = 640 * u32::from(dose),
+                    Use::RedJelly => self.status.unblocked = 960 * u32::from(dose),
+                    _ => self.status.safe = 960 * u32::from(dose),
+                }
+            }
         }
+        if matches!(row.action, Use::Chicken | Use::BadChicken) {
+            self.bag[i] = Item::new(Item::BONE);
+        } else {
+            self.bag.remove(i);
+        }
+        // (the Double potion works on what comes next, and once more on itself)
+        if item.id() == 29 {
+            self.status.dose = (dose as u8 + 1).min(9);
+            self.status.dosed = 1920;
+        } else {
+            (self.status.dose, self.status.dosed) = (0, 0);
+        }
+        self.note(item)
     }
     pub fn elapsed_seconds(&self) -> u32 {
         self.time.saturating_add(self.other_ticks) / 60
     }
+    /// Can the hero lie down?
+    pub fn tired(&self, hp: u16) -> bool {
+        hp < self.max_hp && self.stamina > 0 && !self.status.awake
+    }
+    /// A gem with life in it brings the hero back (0x80038890).
+    pub fn revive(&mut self) -> bool {
+        let Some(slot) = self.gems.iter_mut().find(|g| g.is_some_and(|g| g.id() == Item::FULL)) else { return false };
+        *slot = None;
+        true
+    }
+    /// A tick: what works for a time, then stamina (0x800389e4) and poison (0x80038998).
     pub fn clock(&mut self, hp: &mut u16, rest: bool, dungeon: bool) {
         self.time = self.time.wrapping_add(1);
-        if self.poison > 0 {
-            self.poison -= 1;
-            if self.time.is_multiple_of(60) {
-                *hp = hp.saturating_sub(1);
-            }
+        let s = &mut self.status;
+        for n in [&mut s.safe, &mut s.unblocked, &mut s.out, &mut s.thrift, &mut s.poison, &mut s.armored, &mut s.sized, &mut s.dosed] {
+            *n = n.saturating_sub(1);
+        }
+        if s.sized == 0 {
+            s.size = 0;
+        }
+        if s.dosed == 0 {
+            s.dose = 0;
+        }
+        if s.poison == 0 {
+            s.venom = 0;
+        }
+        let sick = s.poison > 0;
+        if sick && s.poison & (15 >> s.venom.min(3)) == 1 {
+            *hp = hp.saturating_sub(1);
         }
         if rest || dungeon {
-            if self.food == 0 {
-                if self.time.is_multiple_of(60) {
+            self.hunger += 1;
+            if self.stamina == 0 {
+                if self.hunger >= 30 && self.status.thrift == 0 {
+                    self.hunger = 0;
                     *hp = hp.saturating_sub(1);
                 }
-            } else if self.time.is_multiple_of(if rest { 6 } else { 180 + 60 * self.count(Item::Amber) as u32 }) {
-                self.food -= 1;
-                *hp = (*hp + 1).min(self.max_hp);
+            } else if self.hunger
+                >= if *hp >= self.max_hp {
+                    240
+                } else if rest {
+                    4
+                } else {
+                    120
+                }
+            {
+                self.hunger = 0;
+                if self.status.thrift == 0 {
+                    self.stamina -= 1;
+                }
+                if !sick && *hp < self.max_hp {
+                    *hp += 1;
+                }
             }
         }
+        if *hp == 0 && self.revive() {
+            *hp = self.max_hp;
+        }
+    }
+    /// Take over what a fight changed. The bag stayed with the hero.
+    pub fn after(&mut self, fight: &Self) {
+        let bag = std::mem::take(&mut self.bag);
+        let other_ticks = self.other_ticks;
+        *self = Self { bag, other_ticks, ..fight.clone() };
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn transactions_are_atomic() {
-        let mut p = Pack { gold: 40, ..Default::default() };
-        let mut hp = 70;
-        p.buy(5);
-        assert_eq!(p.gold, 0);
-        p.use_item(0, &mut hp, Some(2));
-        assert!(p.power(2) > 100);
-        for _ in 0..8 {
-            assert!(p.insert(Item::Meat));
-        }
-        assert_eq!(p.remove(2), "BAG FULL");
-        assert_eq!(p.gems[2], Some(Item::Ruby));
-        p.sell(0);
-        assert_eq!(p.gold, 5);
-        p.remove(2);
-        assert_eq!(p.power(2), 100);
-        assert_eq!(p.buy(0), "BAG FULL");
-        assert_eq!(p.gold, 5);
+    fn levels_scale_damage_and_take_more_experience() {
+        assert_eq!(Pack::scale(20, 5, 1), 40);
+        assert_eq!(Pack::scale(20, 1, 5), 10);
+        assert_eq!(Pack::scale(20, 3, 3), 20);
+        let mut p = Pack::default();
+        p.gain(2, 10);
+        assert_eq!((p.levels[2], p.xp[2]), (2, 0));
+        p.gain(2, 19);
+        assert_eq!((p.levels[2], p.xp[2]), (2, 19));
+        p.gain(2, 60_000);
+        assert_eq!(p.levels[2], TOP);
+        // (nothing to learn from who is much weaker)
+        let foe = Enemy { life: 50, levels: [1; 13], drops: vec![] };
+        p.levels[3] = 6;
+        assert_eq!(p.strike(3, Some(&foe), 8), 18);
+        p.learn(3, Some(&foe), true);
+        assert_eq!(p.xp[3], 0);
+        p.levels[3] = 5;
+        p.learn(3, Some(&foe), false);
+        p.learn(3, Some(&foe), true);
+        assert_eq!(p.xp[3], 5);
     }
     #[test]
-    fn food_rest_and_poison() {
-        let mut p = Pack::new(7);
-        let mut hp = 90;
-        for _ in 0..180 {
+    fn gems_change_the_limits_and_curses_hold() {
+        let mut p = Pack::new(5);
+        let mut hp = 256;
+        p.bag = vec![Item::with(Item::LIFE, 1), Item(Item::with(Item::DEFENCE, -2).0 | Item::CURSED), Item::new(Item::EMPTY)];
+        p.use_item(0, &mut hp, Some(4));
+        assert_eq!(p.max_hp, 281);
+        p.use_item(0, &mut hp, None);
+        assert_eq!(p.bonus(DEFENCE), -1);
+        p.remove(0);
+        assert!(p.gems[0].is_some());
+        p.bless();
+        p.remove(0);
+        assert!(p.gems[0].is_none());
+        // A full life goes into the gem, and comes back in need.
+        p.use_item(0, &mut hp, None);
+        assert_eq!(p.bag.len(), 2);
+        hp = p.max_hp;
+        p.use_item(0, &mut hp, None);
+        assert_eq!(hp, 1);
+        p.stamina = 0;
+        for _ in 0..30 {
             p.clock(&mut hp, false, true);
         }
-        assert_eq!((p.food, hp), (99, 91));
-        for _ in 0..60 {
+        assert_eq!(hp, p.max_hp);
+        assert!(p.gems[0].is_none());
+    }
+    #[test]
+    fn stamina_rest_and_poison() {
+        let mut p = Pack::new(7);
+        let mut hp = 90;
+        for _ in 0..120 {
+            p.clock(&mut hp, false, true);
+        }
+        assert_eq!((p.stamina, hp), (399, 91));
+        for _ in 0..40 {
             p.clock(&mut hp, true, true);
         }
-        assert_eq!((p.food, hp), (89, 101));
-        p.insert(Item::Rotten);
-        p.use_item(0, &mut hp, None);
-        for _ in 0..60 {
+        assert_eq!((p.stamina, hp), (389, 101));
+        p.poison(0, 160);
+        for _ in 0..160 {
             p.clock(&mut hp, false, false);
         }
-        assert_eq!(hp, 100);
+        assert_eq!((hp, p.status.poison), (91, 0));
+    }
+    #[test]
+    fn stones_are_counted_in_one_place() {
+        let mut p = Pack::default();
+        p.insert(Item::with(Item::STONE, 3));
+        p.insert(Item::with(Item::STONE, 2));
+        assert_eq!((p.bag.len(), p.stones()), (1, 5));
+        for _ in 0..5 {
+            p.throw();
+        }
+        assert!(p.bag.is_empty());
+    }
+    #[test]
+    fn old_saves_keep_what_they_had() -> anyhow::Result<()> {
+        let mut p: Pack = serde_json::from_str(
+            r#"{"bag":["Meat",{"Potion":2},"Stone"],"gems":["Ruby",null,null,"Cursed",null],"xp":[0,0,250,0,0,0,0,9899],"gold":37,"food":60,"capacity":110,"max_hp":300,"poison":0,"time":5,"other_ticks":6,"effects":[0,1,2,3],"known":4,"keys":1}"#,
+        )?;
+        p.sanitize();
+        assert_eq!((p.stamina, p.max_stamina, p.max_hp, p.gold), (240, 440, 300, 37));
+        assert_eq!((p.levels[2], p.levels[7], p.xp), (3, 99, [0; 8]));
+        assert_eq!((p.bag.len(), p.stones()), (3, 1));
+        assert!(p.gems[3].is_some_and(Item::cursed));
+        let mut again: Pack = serde_json::from_slice(&serde_json::to_vec(&p)?)?;
+        again.sanitize();
+        assert_eq!((again.stamina, again.levels, again.colors, again.bag), (p.stamina, p.levels, p.colors, p.bag));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn items_of_the_disc() -> anyhow::Result<()> {
+        load(Path::new(&std::env::var_os("OK_TOBAL2_EXPORT").ok_or(anyhow::anyhow!("disc"))?));
+        let mut p = Pack::new(3);
+        let mut hp = 100;
+        p.gold = 1000;
+        p.restock();
+        assert_eq!(p.shop.len(), SHELF);
+        let first = p.shop[0];
+        p.buy(0);
+        assert_eq!((p.gold, p.shop.len(), p.bag[0]), (1000 - first.price(), SHELF - 1, first));
+        p.sell(0);
+        assert_eq!(p.gold, 1000 - first.price() / 2);
+        // A potion has a color until the hero drinks it.
+        p.bag = vec![Item::new(11), Item::new(29), Item::new(11), Item::new(52), Item::new(72)];
+        assert!(!p.name(Item::new(11)).contains("Heal"));
+        p.use_item(0, &mut hp, None);
+        assert_eq!((hp, p.name(Item::new(11))), (200, "Heal Potion".into()));
+        // The Double potion works once.
+        hp = 10;
+        p.use_item(0, &mut hp, None);
+        p.use_item(0, &mut hp, None);
+        assert_eq!((hp, p.status.dose), (210, 0));
+        p.stamina = 0;
+        p.use_item(0, &mut hp, None);
+        assert_eq!((p.stamina, p.status.armor), (40, 2));
+        // Chicken leaves a bone.
+        p.use_item(0, &mut hp, None);
+        assert_eq!((p.stamina, p.bag.clone()), (160, vec![Item::new(Item::BONE)]));
+        assert_eq!(p.name(Item::with(Item::LIFE, 2)), "Life +2");
+        assert_eq!(p.note(Item::with(Item::LIFE, 2)), "Max Life +15%");
+        // Every potion and food can be used, whatever it does.
+        for id in 1..=117 {
+            for dose in [0, 9] {
+                p.bag = vec![Item::new(id)];
+                p.status.dose = dose;
+                p.use_item(0, &mut hp, None);
+                p.name(Item::new(id));
+                hp = hp.clamp(1, p.max_hp);
+            }
+        }
+        // What opponents leave belongs to the dungeon.
+        for &slot in rules().enemies.keys() {
+            for dungeon in 0..8 {
+                let item = p.loot(slot.into(), dungeon);
+                assert!(item.is_none_or(|i| i.row().is_some()), "{slot} {item:?}");
+            }
+        }
+        Ok(())
     }
 }
