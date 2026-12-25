@@ -204,6 +204,8 @@ The [Quest guide](https://gamefaqs.gamespot.com/ps/199026-tobal-2/faqs/4654)
 and local PS1 captures informed the inventory, food and experience rules.
 The native game currently reuses disc layouts with its own floor order,
 movement boundaries, encounters, item placement, travel links and events.
+The walls, the turns of the floor meshes and their three levels of detail are
+those of the disc, and the hero cannot walk through a wall. Doors stay open.
 Interaction markers stand in for many objects and NPCs. The complete
 village, story branches, animated objects, generated dungeons, equipment
 and potion catalog, prices, stat growth, failure rules and original camera

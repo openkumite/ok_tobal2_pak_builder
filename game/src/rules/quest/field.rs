@@ -2,7 +2,7 @@
 //! terrain from the pack when entering a room or loading a save.
 use super::{items::Item, Quest};
 use anyhow::{ensure, Context, Result};
-use ok_tobal2_converter::quest::{records, Scene, TILE};
+use ok_tobal2_converter::quest::{records, Floor, Scene, Tile, TILE};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -68,6 +68,21 @@ pub struct Field {
     pub spawn: Point,
     pub sites: Vec<Site>,
     walkable: BTreeSet<Point>,
+    walls: BTreeSet<Edge>,
+}
+/// Two neighbouring tiles, the lower one first.
+type Edge = [Point; 2];
+fn edge(a: Point, b: Point) -> Edge {
+    [a.min(b), a.max(b)]
+}
+/// The walls of a floor. One tile may have a wall towards another that has none back.
+fn walls(floor: &Floor<'_>) -> BTreeSet<Edge> {
+    let of = |tile: Tile| {
+        let [x, y] = [tile.x as i32, tile.y as i32];
+        let next = [[x, y - 1], [x - 1, y], [x, y + 1], [x + 1, y]];
+        tile.walls.into_iter().zip(next).filter(|(wall, _)| *wall != 0).map(move |(_, next)| edge([x, y], next))
+    };
+    floor.tiles().flat_map(of).collect()
 }
 fn center([x, y]: Point) -> Point {
     [x * TILE, y * TILE]
@@ -77,14 +92,14 @@ pub fn distance(a: Point, b: Point) -> i64 {
     let y = i64::from(a[1]) - i64::from(b[1]);
     x * x + y * y
 }
-fn component(tiles: &BTreeSet<Point>, start: Point) -> Vec<Point> {
+fn component(tiles: &BTreeSet<Point>, walls: &BTreeSet<Edge>, start: Point) -> Vec<Point> {
     let mut seen = BTreeSet::from([start]);
     let mut todo = VecDeque::from([start]);
     let mut order = Vec::new();
     while let Some(p @ [x, z]) = todo.pop_front() {
         order.push(p);
         for next in [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]] {
-            if tiles.contains(&next) && seen.insert(next) {
+            if tiles.contains(&next) && !walls.contains(&edge(p, next)) && seen.insert(next) {
                 todo.push_back(next);
             }
         }
@@ -99,13 +114,14 @@ impl Field {
         let scene = Scene::read(&raw)?;
         let mut floors = Vec::new();
         for (index, floor) in scene.floors.iter().enumerate() {
-            let mut tiles = floor.tiles().map(|(x, y, _, _)| [x as i32, y as i32]).collect::<BTreeSet<_>>();
+            let mut tiles = floor.tiles().map(|t| [t.x as i32, t.y as i32]).collect::<BTreeSet<_>>();
             if q.place == Place::Inn {
                 tiles.retain(|p| p[1] >= 10);
             }
+            let walls = walls(floor);
             let mut best = vec![];
             while let Some(&start) = tiles.first() {
-                let group = component(&tiles, start);
+                let group = component(&tiles, &walls, start);
                 for p in &group {
                     tiles.remove(p);
                 }
@@ -114,13 +130,13 @@ impl Field {
                 }
             }
             if best.len() >= 4 {
-                floors.push((index, best));
+                floors.push((index, best, walls));
             }
         }
         ensure!(!floors.is_empty(), "No connected area in Quest room {room}");
-        let (layer, tiles) = floors.swap_remove(usize::from(q.floor) % floors.len());
+        let (layer, tiles, walls) = floors.swap_remove(usize::from(q.floor) % floors.len());
         let walkable = tiles.iter().copied().collect();
-        let mut order = component(&walkable, *tiles.last().context("Empty room")?);
+        let mut order = component(&walkable, &walls, *tiles.last().context("Empty room")?);
         if q.place == Place::Dungeon {
             // Entry 1 is a stair opening on the template maps. Do not start
             // inside its shaft, even on floors with the opposite orientation.
@@ -182,7 +198,7 @@ impl Field {
                 }
             }
         }
-        let field = Self { room, layer, spawn, sites, walkable };
+        let field = Self { room, layer, spawn, sites, walkable, walls };
         ensure!(field.valid(spawn) && field.sites.iter().all(|s| field.valid(s.at)), "Invalid Quest placement {room}");
         Ok(field)
     }
@@ -193,7 +209,10 @@ impl Field {
         if self.room == 13 && (!(7 * TILE - 300..=8 * TILE - 590).contains(&x) || !(10 * TILE - 680..=11 * TILE + 780).contains(&z)) {
             return false;
         }
-        [-420, 420].into_iter().all(|dx| [-420, 420].into_iter().all(|dz| self.walkable.contains(&[(x + dx + TILE / 2) / TILE, (z + dz + TILE / 2) / TILE])))
+        let tile = |dx, dz| [(x + dx + TILE / 2) / TILE, (z + dz + TILE / 2) / TILE];
+        let corners = [tile(-420, -420), tile(420, -420), tile(420, 420), tile(-420, 420)];
+        // (of two tiles that the corners are in, a wall may be between)
+        corners.iter().all(|p| self.walkable.contains(p)) && (0..4).all(|i| !self.walls.contains(&edge(corners[i], corners[(i + 1) % 4])))
     }
     pub fn near(&self, q: &Quest) -> Option<(usize, Event)> {
         self.sites
@@ -290,7 +309,7 @@ mod tests {
     use super::*;
     #[test]
     fn held_input_stops_at_an_edge_and_slides_along_it() {
-        let field = Field { room: 10, layer: 0, spawn: center([2, 2]), sites: Vec::new(), walkable: BTreeSet::from([[2, 2], [2, 3]]) };
+        let field = Field { room: 10, layer: 0, spawn: center([2, 2]), sites: Vec::new(), walkable: BTreeSet::from([[2, 2], [2, 3]]), walls: BTreeSet::new() };
         let mut q = Quest::new(0, 5);
         q.visit(Place::Dungeon);
         q.pos = field.spawn;
@@ -301,6 +320,22 @@ mod tests {
         assert!(q.pos[0] < 2 * TILE + TILE / 2 - 400 && q.pos[1] >= 3 * TILE);
         q.walk(&field, 0, 0);
         assert!(!q.moving);
+    }
+    #[test]
+    fn a_wall_between_two_tiles_stops_the_hero() {
+        let mut field = Field { room: 10, layer: 0, spawn: center([2, 2]), sites: Vec::new(), walkable: BTreeSet::from([[2, 2], [3, 2]]), walls: BTreeSet::new() };
+        let walk = |field: &Field| {
+            let mut q = Quest::new(0, 5);
+            q.visit(Place::Dungeon);
+            q.pos = field.spawn;
+            for _ in 0..36 {
+                q.walk(field, 1, 0);
+            }
+            q.pos[0]
+        };
+        assert!(walk(&field) > 3 * TILE);
+        field.walls.insert(edge([3, 2], [2, 2]));
+        assert!(walk(&field) < 2 * TILE + TILE / 2);
     }
     #[test]
     fn old_grid_save_keeps_progress_and_resets_only_obsolete_positions() -> Result<()> {
@@ -335,7 +370,7 @@ mod tests {
                 for floor in 0..depth {
                     q.floor = floor;
                     let field = Field::load(&path, &q)?;
-                    let reachable = component(&field.walkable, field.spawn.map(|n| n / TILE));
+                    let reachable = component(&field.walkable, &field.walls, field.spawn.map(|n| n / TILE));
                     let unique: BTreeSet<_> = field.sites.iter().map(|site| site.at).collect();
                     assert_eq!(unique.len(), field.sites.len(), "dungeon {index} floor {floor}");
                     for site in &field.sites {
