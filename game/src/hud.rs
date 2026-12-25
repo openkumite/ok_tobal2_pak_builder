@@ -8,7 +8,7 @@ use crate::opening::Word;
 use crate::rules::fight::missile::Projectile;
 use crate::rules::{
     burst::{Burst, Kind, Spark, Width},
-    fight::{Fight, HEALTH},
+    fight::{Fight, HEALTH, SECOND},
     quest::{light::Light, walker::Walker},
 };
 use glam::Vec3;
@@ -34,6 +34,7 @@ pub enum At {
     Center,
     Right,
 }
+const SUDDEN: &str = "SUDDEN DEATH";
 const PLAIN: [u8; 3] = [128; 3];
 const CAPTION: [u8; 3] = [55, 137, 255];
 /// A text in one of the disc's fonts.
@@ -57,9 +58,12 @@ pub fn write(out: &mut Frame, mem: &Vram, fonts: &Fonts, size: Size, at: (At, i3
 #[derive(Clone, Default)]
 pub struct Captions {
     stage: Option<usize>,
+    time: Option<u32>,
     /// Matches won in a row; in versus all of this meeting, zero too.
     wins: [Option<u16>; 2],
     versus: bool,
+    /// Who has the match if nobody wins this set.
+    tie: Option<usize>,
     quest: bool,
     bottom: &'static str,
     paused: bool,
@@ -70,8 +74,10 @@ impl Captions {
         let versus = m.mode == Mode::Vs;
         Self {
             stage: (m.mode == Mode::Tournament).then_some(m.round + 1),
+            time: (m.mode == Mode::Tournament).then_some(m.time[0]),
             wins: m.victories.map(|n| (versus || n > 0).then_some(n)),
             versus,
+            tie: m.decided(None),
             quest: m.mode == Mode::Quest,
             bottom: match m.mode {
                 Mode::Replay => "REPLAY",
@@ -105,6 +111,19 @@ impl Captions {
                 text(Size::Big, (At::Left, x + 20, 116), "HIT", CAPTION);
             }
         }
+        if f.sudden && matches!(word, Word::None | Word::Ready | Word::Fight) {
+            text(Size::Small, (At::Center, 256, 100), SUDDEN, [112, 40, 40]);
+        }
+        if let Some(ticks) = self.time {
+            // (0x800577c8: each of its parts is set a little nearer than the one before)
+            let mut x = 408;
+            let seconds = ticks / SECOND;
+            for (back, part, mark) in [(0, seconds / 60, "#'"), (4, seconds % 60, "#\""), (2, ticks % SECOND * 100 / SECOND, "")] {
+                let part = format!("{part:02}{mark}");
+                text(Size::Small, (At::Left, x - back, 36), &part, [255, 247, 38]);
+                x += fonts.width(Size::Small, &part) - back;
+            }
+        }
         if let Some(n) = self.stage {
             text(Size::Small, (At::Left, 32, 416), &format!("STAGE {n}"), PLAIN);
         }
@@ -114,6 +133,7 @@ impl Captions {
         match word {
             Word::None => {}
             Word::Set(n) => text(Size::Big, (At::Center, 256, 130), &format!("SET {n}"), CAPTION),
+            Word::Sudden => text(Size::Big, (At::Center, 256, 130), SUDDEN, CAPTION),
             Word::Ready => text(Size::Big, (At::Center, 256, 216), "READY", CAPTION),
             Word::Fight => text(Size::Big, (At::Center, 256, 216), "FIGHT", CAPTION),
         }
@@ -128,7 +148,7 @@ impl Captions {
         } else if f.ended > VERDICT && self.quest && f.winner != Some(0) {
             text(Size::Big, (At::Center, 256, 220), "GAME OVER", CAPTION);
         } else if f.ended > VERDICT {
-            let who = match f.winner {
+            let who = match f.winner.or(self.tie) {
                 None => "DRAW".to_string(),
                 Some(i) if self.versus => format!("{} WINS", f.players[i].name),
                 Some(0) => "YOU WIN".to_string(),
@@ -181,18 +201,39 @@ pub fn draw(out: &mut Frame, mem: &Vram, fonts: &Fonts, said: &Captions, f: &Fig
             out.sprite(mem, atlas(880, 288), [x, if f.sets > 2 { 91 } else { 72 }], [176, 0], [16, 16], if won { [255, 201, 18] } else { white });
         }
     }
-    let time = (f.limit.saturating_sub(f.ticks).div_ceil(60) as usize).min(99);
-    if f.limit != 0 {
-        for (x, n) in [(226, time / 10), (258, time % 10)] {
-            let uv = [[16, 48], [44, 48], [64, 48], [92, 48], [120, 48], [148, 48], [176, 48], [204, 48], [0, 88], [28, 88]][n];
-            let w = if n == 1 { 20 } else { 28 };
-            let x = x + (28 - w) / 2;
-            for (dx, dy, tint) in [(1, 2, [157, 45, 49]), (0, 0, [255, 167, 0])] {
-                out.sprite(mem, atlas(784, 349), [x + dx, 38 + dy], uv, [w, 40], tint);
-            }
+    // (it is not said how long a fight in Quest may take: there is no end)
+    let left = f.limit.saturating_sub(f.ticks);
+    let tints = clock(if f.limit == 0 { u32::MAX } else { left });
+    let digits = [[16, 48], [44, 48], [64, 48], [92, 48], [120, 48], [148, 48], [176, 48], [204, 48], [0, 88], [28, 88]];
+    let mut show = |x: i32, uv, w| {
+        for ([dx, dy], tint) in [[1, 2], [0, 0]].into_iter().zip(tints) {
+            out.sprite(mem, atlas(784, 349), [x + dx, 38 + dy], uv, [w, 40], tint);
         }
+    };
+    if f.limit != 0 {
+        let time = (left / SECOND).min(99) as usize;
+        for (x, n) in [(226, time / 10), (258, time % 10)] {
+            show(x + if n == 1 { 4 } else { 0 }, digits[n], if n == 1 { 20 } else { 28 });
+        }
+    } else if f.sets > 0 {
+        show(229, [184, 128], 56);
     }
     said.draw(out, mem, fonts, f, word);
+}
+
+/// The colors of the clock, the one below first, which blink faster and faster at its end (0x800595c4).
+fn clock(left: u32) -> [[u8; 3]; 2] {
+    let every = match left / SECOND {
+        0 | 1 => 3,
+        2 | 3 => 4,
+        4 | 5 => 5,
+        _ => return [[157, 45, 49], [255, 167, 0]],
+    };
+    if left >> every & 1 == 1 {
+        [[157, 45, 49], [255, 167, 0]]
+    } else {
+        [[81, 10, 56], [212, 103, 20]]
+    }
 }
 
 /// Sparks and dust, added to the picture. `unit` is how many units before the camera one of the world is.

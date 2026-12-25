@@ -5,6 +5,7 @@ use crate::rules::{
     quest::{Progress, Quest, CLOCK, STAGES},
 };
 use kumite_sdk::Key;
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -62,6 +63,12 @@ pub struct Menu {
     pub starting_hp: [i32; 2],
     /// The number of the set, from 1 on.
     pub set: u8,
+    /// Both would have won the match with the last set.
+    pub sudden: bool,
+    /// Matches each side won in a row.
+    streak: [u16; 2],
+    /// Ticks of the fights of a tournament, and how many it had when this one began.
+    pub time: [u32; 2],
     pub continued: bool,
     pub progress: Progress,
     pub roster: Vec<Character>,
@@ -106,6 +113,9 @@ impl Menu {
             victories: [0; 2],
             starting_hp: [HEALTH; 2],
             set: 1,
+            sudden: false,
+            streak: [0; 2],
+            time: [0; 2],
             continued: false,
             progress: Progress::default(),
             roster: Vec::new(),
@@ -137,6 +147,7 @@ impl Menu {
         self.idle = 0;
         self.picks = [Pick::default(); 2];
         self.victories = [0; 2];
+        self.streak = [0; 2];
     }
     fn page(&mut self, screen: Screen, cursor: usize) {
         self.screen = screen;
@@ -146,6 +157,7 @@ impl Menu {
         self.wins = [0; 2];
         self.starting_hp = [HEALTH; 2];
         self.set = 1;
+        self.sudden = false;
     }
     pub fn select(&mut self) {
         self.screen = Screen::Select;
@@ -153,6 +165,7 @@ impl Menu {
         self.reset_score();
         self.continued = false;
         self.round = 0;
+        self.time = [0; 2];
         let choices = self.choices();
         for (i, p) in self.picks.iter_mut().enumerate() {
             if let Some(index) = choices.iter().position(|slot| *slot == p.slot) {
@@ -194,6 +207,12 @@ impl Menu {
         self.picks[1] = Pick { slot, alternate: self.picks[0].slot == slot && !self.picks[0].alternate };
         self.battle()
     }
+    /// One tick of a fight (0x80018224): at most 59'59"99.
+    pub fn tick(&mut self) {
+        if self.mode == Mode::Tournament {
+            self.time[0] = (self.time[0] + 1).min(0x383ff);
+        }
+    }
     pub fn leave(&mut self) {
         match self.mode {
             Mode::Quest => self.page(Screen::Quest, 1),
@@ -201,6 +220,31 @@ impl Menu {
             Mode::Demo => self.home(),
             _ => self.select(),
         }
+    }
+    /// The sets both have after one more, and whether the next one is a sudden death: one that nobody won counts for
+    /// both, but not if both would win the match with it (0x80018f14).
+    fn counted(&self, winner: Option<usize>) -> ([u8; 2], bool) {
+        let won = [0, 1].map(|i| self.wins[i] + u8::from(winner != Some(1 - i)));
+        if won.iter().all(|&n| n >= self.progress.rounds) {
+            (won.map(|n| n - 1), true)
+        } else {
+            (won, self.sudden)
+        }
+    }
+    /// Who has won the match with this set. Nobody winning a sudden death is for the computer, or for who has won more
+    /// matches in a row.
+    pub fn decided(&self, winner: Option<usize>) -> Option<usize> {
+        let (won, _) = self.counted(winner);
+        if let Some(i) = won.iter().position(|&n| n >= self.progress.rounds) {
+            return Some(i);
+        }
+        let tie = self.sudden && winner.is_none();
+        tie.then(|| match self.streak[0].cmp(&self.streak[1]) {
+            _ if !self.versus() => 1,
+            Ordering::Greater => 0,
+            Ordering::Less => 1,
+            Ordering::Equal => (self.seed & 1) as usize,
+        })
     }
     pub fn result(&mut self, winner: Option<usize>, hp: [i32; 2]) -> Action {
         match self.mode {
@@ -216,25 +260,30 @@ impl Menu {
             Mode::Quest => return self.explore(),
             _ => {}
         }
-        self.set = self.set.saturating_add(1);
-        let Some(i) = winner else { return self.battle() };
-        self.wins[i] += 1;
-        if self.wins[i] < self.progress.rounds {
-            let recovery = i32::from(self.progress.recovery) * HEALTH / 10;
-            if recovery > 0 {
-                self.starting_hp[i] = (hp[i] + recovery).clamp(1, HEALTH);
-                self.starting_hp[1 - i] = HEALTH;
-            }
+        let (won, sudden) = self.counted(winner);
+        let carry = |hp: i32, more: u8| if more == 0 { HEALTH } else { (hp.max(0) + i32::from(more) * HEALTH / 10).min(HEALTH) };
+        let more = self.progress.recovery;
+        let hp = hp.map(|hp| carry(hp, more));
+        let Some(i) = self.decided(winner) else {
+            (self.wins, self.sudden) = (won, sudden);
+            self.starting_hp = hp;
+            self.set = self.set.saturating_add(1);
             return self.battle();
-        }
+        };
         self.reset_score();
         self.victories[i] = self.victories[i].saturating_add(1);
+        self.streak = std::array::from_fn(|j| if j == i { self.streak[i].saturating_add(1) } else { 0 });
         if self.versus() {
             self.select();
+        }
+        // (the winner goes on with what was left)
+        self.starting_hp[i] = hp[i];
+        if self.versus() {
             return Action::None;
         }
         self.victories[1 - i] = 0;
         if i == 0 {
+            self.time[1] = self.time[0];
             self.round += 1;
             if self.round == if self.full() { LADDER.len() } else { STARTERS.len() } {
                 self.screen = Screen::Champion;
@@ -245,6 +294,7 @@ impl Menu {
                 return Action::None;
             }
         } else {
+            self.time[0] = self.time[1];
             self.continued = true;
         }
         self.tournament()
@@ -577,6 +627,42 @@ mod tests {
         m.input(0, Key::Start);
         m.input(0, Key::Left);
         assert_eq!(m.picks[0].slot, 12);
+    }
+    #[test]
+    fn a_draw_counts_for_both_until_a_sudden_death() {
+        let mut m = Menu::new(false);
+        m.roster = (0..PLAYABLE).map(|_| Character { name: String::new(), models: [0, 1], bank: 0 }).collect();
+        m.input(0, Key::Start);
+        m.input(0, Key::Button(0));
+        assert_eq!(m.result(None, [0; 2]), Action::Load);
+        assert_eq!((m.wins, m.set, m.sudden), ([1; 2], 2, false));
+        m.result(None, [0; 2]);
+        assert_eq!((m.wins, m.set, m.sudden, m.starting_hp), ([1; 2], 3, true, [HEALTH; 2]));
+        // (the computer wins that, unless the player does)
+        assert_eq!([None, Some(0), Some(1)].map(|w| m.decided(w)), [Some(1), Some(0), Some(1)]);
+        m.result(None, [0; 2]);
+        assert_eq!((m.wins, m.set, m.sudden, m.round, m.continued), ([0; 2], 1, false, 0, true));
+        m.mode = Mode::Vs;
+        (m.sudden, m.wins) = (true, [1; 2]);
+        (m.streak, m.seed) = ([0, 3], 0);
+        assert_eq!(m.decided(None), Some(1));
+        m.streak = [0; 2];
+        assert_eq!(m.decided(None), Some(0));
+    }
+    #[test]
+    fn with_recovery_both_go_on_with_what_they_have_left() {
+        let mut m = Menu::new(false);
+        m.roster = (0..PLAYABLE).map(|_| Character { name: String::new(), models: [0, 1], bank: 0 }).collect();
+        m.input(0, Key::Start);
+        m.input(0, Key::Button(0));
+        m.progress.recovery = 2;
+        let more = 2 * HEALTH / 10;
+        m.result(Some(1), [-3, 100]);
+        assert_eq!(m.starting_hp, [more, 100 + more]);
+        m.result(Some(0), [HEALTH - 1, 0]);
+        assert_eq!(m.starting_hp, [HEALTH, more]);
+        m.result(Some(0), [10, 0]);
+        assert_eq!((m.round, m.starting_hp), (1, [10 + more, HEALTH]));
     }
     #[test]
     fn training_uses_one_pad_for_both_picks() {

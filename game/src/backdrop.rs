@@ -55,6 +55,10 @@ impl Backdrop {
                 }
             }
         }
+        // (the lowest band goes on below, 0x80063c0c)
+        if let Some(b) = self.bands.iter().max_by_key(|b| b.y + b.height) {
+            out.fill(((b.y + b.height) as i32 + down).max(0) as usize, H, b.colors[1]);
+        }
         // What stands still goes left while the camera turns right, like the arena around the ring.
         let shift = -(angle * TURN as f32 / std::f32::consts::TAU).round() as i32;
         let (left, right) = (-out.margin(), W as i32 + out.margin());
@@ -84,17 +88,17 @@ mod tests {
         let at = |out: &Frame, x: i32| out.pixels[(x + out.margin()) as usize + 4 * out.width()][0];
         let mut out = Frame::new();
         sky.draw(&mut out, 0., 0.);
-        assert_eq!((at(&out, 100), at(&out, 99)), (255, 9));
+        assert_eq!((at(&out, 100), at(&out, 99)), (255, 20));
         assert_eq!([0, 2, 3].map(|y| out.pixels[y * out.width()][0]), [9, 10, 15]);
         // A point far away at the angle a, seen by a camera whose right side is at b, is at sin(a - b).
         sky.draw(&mut out, std::f32::consts::TAU * 40. / 2048., 0.);
-        assert_eq!((at(&out, 60), at(&out, 100)), (255, 9));
+        assert_eq!((at(&out, 60), at(&out, 100)), (255, 20));
         // (it goes up when the camera looks down)
         sky.draw(&mut out, 0., -std::f32::consts::TAU * 2. / RISE);
-        assert_eq!([0, 1, 2].map(|y| out.pixels[y * out.width()][0]), [10, 15, 9]);
+        assert_eq!([0, 1, 2, H - 1].map(|y| out.pixels[y * out.width()][0]), [10, 15, 20, 20]);
         out.resize(1024);
         sky.draw(&mut out, 0., 0.);
-        assert_eq!((at(&out, 100), at(&out, 100 - 256)), (255, 9));
+        assert_eq!((at(&out, 100), at(&out, 100 - 256)), (255, 20));
         sky.draw(&mut out, std::f32::consts::TAU * 300. / 2048., 0.);
         assert_eq!(at(&out, -200), 255);
     }

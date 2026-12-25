@@ -88,8 +88,8 @@ Use Up or Down on the title screen, then press Start or an attack button.
   list and Training opponent. Left or Right changes a setting. Defaults
   are Normal, two winning rounds, 60 seconds, recovery off and stereo.
   The timer choices are 15, 30, 40, 60, 99 seconds and unlimited.
-  Recovery carries the winner's remaining health plus 10–50 percent into
-  the next round. With recovery off both sides start each round at full health.
+  With recovery both go on with what they have left plus 10–50 percent, from set to set, and
+  the winner into the next match too. With recovery off both sides start each set at full health.
 
 - **Multiplayer** opens local and online party setup. See [Multiplayer](#multiplayer).
 
@@ -392,6 +392,11 @@ so that no wall stands before the fighters.
 set on the next one. "SET 1" stands there for 85 ticks (53 in versus, where the path begins later and faster), READY
 for 74 and FIGHT for 4, and the last 10 ticks of the first two are without words. The sky moves up while the camera
 looks down. A pak that is older than these paths opens from where the fight begins.
+
+A set that nobody wins counts for both. If both would win the match with it, neither gets it and a sudden death
+follows, which both begin with a second of Hyper. Nobody winning that is for the computer, in versus for who has won
+more matches in a row, else by chance. A second on the clock has 64 ticks, and its last six blink. A tournament shows
+the time of all its fights; losing a match takes the time of that match back.
 
 The [panorama reader](../game/src/backdrop.rs) places the sky
 tiles separately from the arena mesh. They turn with the camera by the disc's

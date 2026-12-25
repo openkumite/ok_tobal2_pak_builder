@@ -33,6 +33,8 @@ use std::{collections::BTreeMap, path::Path};
 
 /// All 106 original recordings store 0x100 in both health fields.
 /// Move scripts express damage in these units.
+/// The clock of a fight counts so many ticks for one.
+pub const SECOND: u32 = 64;
 pub const HEALTH: i32 = 256;
 /// Half of the ring, on every stage: 0x1800 of its units, 4 / 3 as large in the fight's.
 pub const EDGE: f32 = 8192.;
@@ -1492,6 +1494,8 @@ pub struct Fight {
     pub ticks: u32,
     /// Zero disables timeout.
     pub limit: u32,
+    /// Both begin it with Hyper.
+    pub sudden: bool,
     pub training: bool,
     pub wins: [u8; 2],
     pub sets: u8,
@@ -1614,7 +1618,8 @@ impl Fight {
             eye: Default::default(),
             missiles: Missiles::new(2),
             ticks: 0,
-            limit: 3600,
+            limit: 60 * SECOND,
+            sudden: false,
             training: false,
             wins: [0; 2],
             sets: 2,
@@ -1703,6 +1708,9 @@ impl Fight {
             let [a, b] = &mut self.players;
             Fighter::part(a, b);
             return;
+        }
+        if self.sudden {
+            self.players.iter_mut().for_each(|p| p.hyper = self.ticks < SECOND);
         }
         self.ticks += 1;
         if self.players[0].pos.distance(self.players[1].pos) < NEAR {
@@ -2132,12 +2140,12 @@ mod tests {
         assert_eq!(f.winner, None);
         assert!(f.ended > 0);
         let mut f = battle()?;
-        f.ticks = 3599;
+        f.ticks = 60 * SECOND - 1;
         f.players[0].hp = 70;
         for _ in 0..3 {
             f.step([Pad::default(); 2]);
         }
-        assert_eq!((f.winner, f.ticks, f.ended), (Some(1), 3600, 3));
+        assert_eq!((f.winner, f.ticks, f.ended), (Some(1), 60 * SECOND, 3));
         // The red part of the bar goes on after the round, down to the life.
         assert_eq!(f.players[0].trail, HEALTH - 1);
         for _ in 0..2 * HEALTH {
@@ -2423,7 +2431,7 @@ mod roster_tests {
                 picks[side] = Pick::first(slot);
                 let mut f = Fight::matchup(root, picks)?;
                 assert_eq!(f.players[side].name, entry.name);
-                for _ in 0..3600 {
+                for _ in 0..60 * SECOND {
                     let mut input = [Pad::default(); 2];
                     input[side] = f.cpu(side, mind::Foe::usual(level));
                     if level > 1 {
@@ -2434,7 +2442,7 @@ mod roster_tests {
                         break;
                     }
                 }
-                assert!(f.ticks <= 3600);
+                assert!(f.ticks <= 60 * SECOND);
                 if level == 1 && slot < STARTERS.len() {
                     // (a long strike at the edge can carry it out itself)
                     assert!(f.winner == Some(side) || f.ring_out, "{} side {side}", entry.name);

@@ -18,6 +18,7 @@ pub enum Word {
     #[default]
     None,
     Set(u8),
+    Sudden,
     Ready,
     Fight,
 }
@@ -39,7 +40,7 @@ pub struct Opening {
     /// Empty in a pak that is older than these.
     shots: Vec<Shot>,
     shot: usize,
-    set: u8,
+    set: Word,
     versus: bool,
     tick: Option<u16>,
 }
@@ -50,7 +51,7 @@ impl Opening {
         Ok(Self { shots, ..Self::default() })
     }
     /// Each set takes the next shot, the first one the second.
-    pub fn begin(&mut self, set: u8, versus: bool) {
+    pub fn begin(&mut self, set: Word, versus: bool) {
         self.shot = (self.shot + 1) % self.shots.len().max(1);
         (self.set, self.versus, self.tick) = (set, versus, Some(0));
     }
@@ -80,7 +81,7 @@ impl Opening {
         let Some(tick) = self.tick else { return Cue::default() };
         let set = SET[usize::from(self.versus)];
         let word = match tick {
-            _ if tick < set - SILENT => Word::Set(self.set),
+            _ if tick < set - SILENT => self.set,
             _ if tick < set => Word::None,
             _ if tick < set + READY - SILENT => Word::Ready,
             _ if tick < set + READY => Word::None,
@@ -113,7 +114,7 @@ mod tests {
     fn a_set_is_announced_before_it_begins() {
         let mut o = opening();
         assert_eq!((o.on(), o.cue()), (false, Cue::default()));
-        o.begin(2, false);
+        o.begin(Word::Set(2), false);
         let (mut words, mut calls) = (vec![], vec![]);
         for tick in 0.. {
             let cue = o.cue();
@@ -133,14 +134,14 @@ mod tests {
     #[test]
     fn a_versus_match_opens_faster_and_each_set_has_its_shot() {
         let mut o = opening();
-        o.begin(1, true);
+        o.begin(Word::Set(1), true);
         let mut seen = vec![];
         while o.on() {
             seen.extend(o.cue().stand.map(|s| s.eye[0]));
             o.step();
         }
         assert_eq!((seen.len(), &seen[..2], &seen[29..33]), (127, &[30, 32][..], &[88, 90, 91, 92][..]));
-        o.begin(2, true);
+        o.begin(Word::Sudden, true);
         assert_eq!(o.cue().stand.map(|s| s.eye[1]), Some(0));
         o.end();
         assert!(!o.on());
@@ -148,7 +149,7 @@ mod tests {
     #[test]
     fn an_older_pak_opens_without_a_flight() {
         let mut o = Opening::default();
-        o.begin(1, false);
+        o.begin(Word::Set(1), false);
         assert_eq!(o.cue(), Cue { word: Word::Set(1), stand: None });
     }
 }
