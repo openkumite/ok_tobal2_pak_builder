@@ -267,8 +267,10 @@ has a room of their own, the hole has one too, and the hero lands under the hole
 once all are beaten or after every few; in the Desert Ship the hole itself comes only then. An opponent is a flame on
 the map. The yellow ones stay, and their fight begins when the hero enters the room. The blue ones, which come later,
 wander, chase the hero or flee by the original's rules, and fight whom they meet on the same tile. They wait while a
-menu is open. The random numbers are not those of the original,
-and it puts late opponents only where the hero has not been, which ours does not check.
+menu is open. One who comes later appears anywhere on the floor, also
+in a room that is won, but not where someone still stands. Those who chase or
+flee do not go into such a room either, and those who wander turn only at walls. The random numbers
+are not those of the original.
 The walls, the turns of the floor meshes and their three levels of detail are
 those of the disc, and the hero cannot walk through a wall. When a fight begins, gates fall in the ways out of its
 room, or on all open sides of a tile between two rooms, and rise again after it. The map says which mesh they have. On a
