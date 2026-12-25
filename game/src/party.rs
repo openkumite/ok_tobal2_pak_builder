@@ -288,7 +288,10 @@ impl Party {
             if bits & 2 != 0 && menu.roster[p.slot].models[0] != menu.roster[p.slot].models[1] {
                 p.alternate = !p.alternate;
             }
+            // (before and after: another one may have confirmed in this tick)
+            crate::menu::other_costume(&mut self.picks[..self.count], &self.ready[..self.count], &menu.roster);
             self.ready[i] = bits & 257 != 0;
+            crate::menu::other_costume(&mut self.picks[..self.count], &self.ready[..self.count], &menu.roster);
         }
         if self.ready[..self.count].iter().all(|&r| r) {
             if self.rule == Rule::Quest {
