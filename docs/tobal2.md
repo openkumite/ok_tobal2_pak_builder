@@ -314,8 +314,9 @@ rules. They do not establish matching PS1 outcomes.
 What an item does is said and heard as in the original: the words, the effects 62 to 72 and 159, the
 window that opens for 128 ticks, red if it is about the opponent, and the next message after it. The
 windows have the original's colors, frame and shadow, and texts its shading. The original takes its
-letters from the console's BIOS, which is not on the disc, so those are ours, and so are the lists of
-the bag and the shop, where the original shows the things themselves.
+letters from the console's BIOS, which is not on the disc, so those are ours, and so is the list of the
+shop, where the original lays the things on the floor. The bag shows its things in two rows of four, turning
+(0x800a49b8), and the gems in their slots turn too (0x800a5868).
 
 ### Other unlocks
 
