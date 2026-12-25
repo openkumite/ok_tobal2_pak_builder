@@ -14,7 +14,7 @@ use super::{
 };
 use anyhow::{ensure, Context, Result};
 use ok_tobal2_converter::{
-    quest::{self, records, Floor, Scene, Tile, TILE},
+    quest::{self, records, Floor, Rule, Scene, Tile, TILE},
     rules::{Gait, Level, Thing},
 };
 use serde::{Deserialize, Serialize};
@@ -156,10 +156,13 @@ pub struct Site {
     wide: bool,
     /// It was there already.
     came: bool,
+    /// What the rules of the map call an opponent, and the area that it fights in.
+    number: u8,
+    area: Option<u8>,
 }
 impl Site {
     fn new(at: Point, event: Event) -> Self {
-        Self { at, event, after: 0, walker: None, height: 0, wide: false, came: false }
+        Self { at, event, after: 0, walker: None, height: 0, wide: false, came: false, number: 0, area: None }
     }
 }
 #[derive(Debug, Default)]
@@ -190,6 +193,8 @@ pub struct Field {
     pub swings: Vec<Swing>,
     /// The flames of the map.
     pub lights: Vec<Light>,
+    /// What shuts the gates of a map that is not made anew.
+    rules: Vec<((Point, u8), Rule)>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -289,6 +294,13 @@ impl Field {
         let shaft = floor.tiles().find(|t| t.floor == SHAFT).map(|t| [t.x as i32, t.y as i32]).filter(|t| order.contains(t));
         let of = (q.place, q.dungeon, q.floor, q.seed);
         let made = plan.level.is_some();
+        let (mut rules, mut areas) = (Vec::new(), Vec::new());
+        for rule in floor.rules().into_iter().filter(|_| !made) {
+            match rule {
+                Rule::Fight { opponent, area } => areas.push((area, opponent)),
+                Rule::WithArea { gate, .. } | Rule::WithOpponent { gate, .. } => rules.extend(floor.gate(gate).map(|(tile, side)| ((tile.map(|v| v as i32), side), rule))),
+            }
+        }
         let mut field = Self {
             of,
             stand: Stand::of(&scene),
@@ -308,6 +320,7 @@ impl Field {
             ledges: matches!(q.place, Place::Land(_)),
             swings: Vec::new(),
             lights: Vec::new(),
+            rules,
         };
         if !made {
             let lights = events.iter().filter_map(|event| match *event {
@@ -327,31 +340,31 @@ impl Field {
             Place::Land(_) => world::arrival(room).with_context(|| format!("No way to Quest room {room}"))?.at,
             _ => beside(entry)?,
         };
-        let mut add = |at, event| sites.push(Site::new(at, event));
+        let mut add = |at, event, number| sites.push(Site { number, ..Site::new(at, event) });
         match q.place {
             Place::Palace => {
                 spawn = center([4, 5]);
-                add(spawn, Event::Talk);
+                add(spawn, Event::Talk, 0);
             }
             Place::Inn => {
                 spawn = [8 * TILE - 680, 10 * TILE - 220];
-                add([7 * TILE + 460, 10 * TILE], Event::Rest);
+                add([7 * TILE + 460, 10 * TILE], Event::Rest, 0);
             }
             Place::Lobby => spawn = spot([793, 188]),
             Place::Town => spawn = center([14, 10]),
             Place::Temple => {
                 spawn = spot([650, 700]);
-                add([7 * TILE + 800, 6 * TILE], Event::Purify);
+                add([7 * TILE + 800, 6 * TILE], Event::Purify, 0);
             }
             Place::Store => spawn = spot([210, 100]),
             Place::Elder => spawn = spot([275, 200]),
             Place::Land(_) => {}
             Place::Dungeon => {
                 for event in &events {
-                    if let quest::Event::Opponent { slot: Some(slot), at } = *event
+                    if let quest::Event::Opponent { slot: Some(slot), at, number } = *event
                         && !q.boss()
                     {
-                        add(near(&field, at)?, Event::Encounter(slot.into()));
+                        add(near(&field, at)?, Event::Encounter(slot.into()), number);
                     }
                 }
                 if q.boss() {
@@ -359,19 +372,19 @@ impl Field {
                     let who = q.boss_slot();
                     let place = |wanted: Option<usize>| {
                         events.iter().rev().find_map(|event| match *event {
-                            quest::Event::Opponent { slot, at } if wanted.is_none() || slot.map(usize::from) == wanted => Some(at),
+                            quest::Event::Opponent { slot, at, number } if wanted.is_none() || slot.map(usize::from) == wanted => Some((at, number)),
                             _ => None,
                         })
                     };
-                    let at = place(Some(who)).or_else(|| place(None)).with_context(|| format!("No place for the last opponent in {room}"))?;
-                    add(near(&field, at)?, Event::Encounter(who));
+                    let (at, number) = place(Some(who)).or_else(|| place(None)).with_context(|| format!("No place for the last opponent in {room}"))?;
+                    add(near(&field, at)?, Event::Encounter(who), number);
                 } else if plan.level.is_none() && q.dungeon != 4 {
                     let last = *order.last().context("Empty room")?;
                     let at = match shaft {
                         Some(tile) => center(tile),
                         None => beside(last)?,
                     };
-                    add(at, Event::Stairs);
+                    add(at, Event::Stairs, 0);
                 }
                 for placed in things {
                     let site = match placed.thing {
@@ -405,10 +418,15 @@ impl Field {
         for site in sites.iter_mut().filter(|s| matches!(s.event, Event::Encounter(_)) && s.walker.is_none()) {
             site.walker = Some(Walker::new(Gait::Stands, 0, site.at));
         }
+        for (area, number) in areas {
+            sites.iter_mut().filter(|s| s.number == number).for_each(|s| s.area = Some(area));
+        }
         field.sites = sites;
         for i in 0..field.sites.len() {
             field.sites[i].came = field.open(q, i);
         }
+        field.rule(q, None);
+        field.ground.gates.settle();
         field.spawn = field.settle(spawn, 0).with_context(|| format!("No room for the hero in {room} at {spawn:?}"))?.0;
         ensure!(field.sites.iter().all(|s| matches!(s.event, Event::Stairs | Event::Travel(_)) || field.valid(s.at)), "Invalid Quest placement {room}");
         Ok(field)
@@ -494,9 +512,6 @@ impl Field {
         if !self.ground.has_gates() {
             return Vec::new();
         }
-        if !self.made {
-            return self.doors_around(tile);
-        }
         let sides = if tile.iter().all(|v| v % 4 < 3) {
             let [x, y] = tile.map(|v| v / 4 * 4 + 1);
             WAYS.map(|[dx, dy]| [x + dx, y + dy])
@@ -509,33 +524,47 @@ impl Field {
         };
         sides.into_iter().zip(0..).filter(open).collect()
     }
-    /// A map that is not made anew says itself where its doors are. These are the ones about the part of it with a
-    /// tile, all seen from there.
-    fn doors_around(&self, tile: Point) -> Vec<(Point, u8)> {
-        let beyond = |[x, y]: Point, side: u8| {
-            let [dx, dy] = WAYS[usize::from(side)];
-            [x + dx, y + dy]
-        };
-        let door = |&([x, y], side): &(Point, u8)| {
-            let cell = (y as usize * self.width + x as usize) * 17;
-            self.cells.get(cell + 6 + usize::from(side)).is_some_and(|&n| n != 0)
-        };
-        let doors: BTreeSet<Edge> = self.walkable.iter().flat_map(|&t| (0..4).map(move |side| (t, side))).filter(door).map(|(t, side)| edge(t, beyond(t, side))).collect();
-        let shut = &self.walls | &doors;
-        let inside: BTreeSet<_> = component(&self.walkable, &shut, tile).into_iter().collect();
-        inside.into_iter().flat_map(|t| (0..4).map(move |side| (t, side))).filter(|&(t, side)| doors.contains(&edge(t, beyond(t, side)))).collect()
-    }
-    /// The room of a fight closes.
-    pub fn shut(&mut self, at: Point) {
+    /// The room about a tile closes, on a floor that is made anew.
+    fn shut(&mut self, at: Point) {
         let tile = walker::tile(at);
         let room = if tile.iter().all(|v| v % 4 < 3) { [tile.map(|v| v / 4 * 4), tile.map(|v| v / 4 * 4 + 2)] } else { [tile; 2] };
-        self.ground.gates = Gates::close(self.ways_out(tile), self.made.then_some(room));
+        for way in self.ways_out(tile) {
+            self.ground.gates.set(way, true);
+        }
+        self.ground.gates.close((room[0][0]..=room[1][0]).flat_map(|x| (room[0][1]..=room[1][1]).map(move |y| [x, y])).collect());
+    }
+    /// Any other map says itself which of its gates are shut while an area is closed, or an opponent lives (0x800911c0).
+    fn rule(&mut self, q: &Quest, closed: Option<u8>) {
+        for &(way, rule) in &self.rules {
+            let shut = match rule {
+                Rule::WithArea { area, .. } => closed == Some(area),
+                Rule::WithOpponent { opponent, .. } => self.sites.iter().enumerate().any(|(i, s)| s.number == opponent && self.open(q, i)),
+                Rule::Fight { .. } => false,
+            };
+            self.ground.gates.set(way, shut);
+        }
+        let room = closed.map(|area| self.walkable.iter().copied().filter(|&t| self.area(t) == area).collect());
+        self.ground.gates.close(room.unwrap_or_default());
+    }
+    /// The gates fall for a fight with the opponent of a site, which is at a point.
+    pub fn begin(&mut self, q: &Quest, site: usize, at: Point) {
+        if self.made {
+            self.shut(at);
+        } else {
+            self.rule(q, self.sites.get(site).and_then(|s| s.area));
+        }
+    }
+    /// Nobody fights, so those of the fight rise.
+    pub fn end(&mut self, q: &Quest) {
+        self.ground.gates.open();
+        self.rule(q, None);
+    }
+    /// The number of the area that a tile belongs to.
+    fn area(&self, [x, y]: Point) -> u8 {
+        self.cells.get((y as usize * self.width + x as usize) * 17 + 15).map_or(0, |n| n & 63)
     }
     pub fn gates(&self) -> &Gates {
         &self.ground.gates
-    }
-    pub fn unshut(&mut self) {
-        self.ground.gates.open();
     }
     /// Where a fight is: about the middle of a tile between two rooms, so that both fit between the gates.
     pub fn stage(&self, at: Point) -> Point {
@@ -564,7 +593,7 @@ impl Field {
         let floor = Floor { width: self.width, height: self.seen.len(), entry: [0; 2], cells: &self.cells, events: &[] };
         let plot = |tile: Tile| {
             let at = [tile.x as i32, tile.y as i32];
-            let door = |side: u8| self.cells[(tile.y * self.width + tile.x) * 17 + 6 + usize::from(side)] != 0 || self.ground.gates.at.contains(&(at, side));
+            let door = |side: u8| self.cells[(tile.y * self.width + tile.x) * 17 + 6 + usize::from(side)] != 0 || self.ground.gates.has(at, side);
             let sides = [0, 1, 2, 3].map(|side| match tile.walls[usize::from(side)] {
                 _ if door(side) => Side::Door,
                 0 => Side::Open,
@@ -657,7 +686,8 @@ impl Field {
             } else if self.made {
                 room(there) == room(hero) && hero.iter().all(|v| v % 4 < 3)
             } else {
-                distance(q.pos, s.at) < 1450 * 1450
+                // (0x800911c0)
+                s.area.map_or(distance(q.pos, s.at) < 1450 * 1450, |area| area == self.area(hero))
             };
             (met && self.open(q, i)).then_some((i, slot))
         })
@@ -1207,26 +1237,90 @@ mod tests {
                     out.len()
                 };
                 field.shut(from);
-                assert!(!field.gates().at.is_empty(), "{dungeon} {at:?}");
+                assert!(!field.gates().all.is_empty(), "{dungeon} {at:?}");
                 // Only the tiles between the gates are drawn until they rise.
                 let drawn = field.walkable.iter().filter(|&&t| field.gates().shows(t)).count();
-                assert!(field.gates().shows(at) && drawn <= 9 && field.gates().at.iter().all(|g| field.gates().shows(g.0)));
+                assert!(field.gates().shows(at) && drawn <= 9 && field.gates().all.iter().all(|g| field.gates().shows(g.tile)));
                 assert_eq!(left(&field), 0, "{dungeon} {at:?}");
-                field.unshut();
+                field.end(&q);
                 assert!(field.walkable.iter().all(|&t| field.gates().shows(t)));
                 (0..200).for_each(|_| field.step(from));
-                assert!(field.gates().at.is_empty());
+                assert!(field.gates().all.is_empty());
                 assert!(left(&field) > 0, "{dungeon} {at:?}");
             }
         }
-        // The room in the middle of the first floor of Practice has two doors.
+        Ok(())
+    }
+    /// Where the hero can go from a point.
+    fn within_reach(field: &Field, q: &Quest, from: (Point, i32)) -> Vec<(Point, i32)> {
+        let mut seen = BTreeSet::new();
+        let (mut all, mut todo) = (Vec::new(), vec![from]);
+        while let Some((pos, height)) = todo.pop() {
+            if seen.insert(pos.map(|v| v / 200)) {
+                all.push((pos, height));
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let mut hero = q.clone();
+                    (hero.pos, hero.height, hero.drop) = (pos, height, 0);
+                    hero.walk(field, dx, dz);
+                    hero.walk(field, dx, dz);
+                    todo.push((hero.pos, hero.height));
+                }
+            }
+        }
+        all
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_gates_of_a_map_open_when_its_opponents_are_beaten() -> Result<()> {
+        let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let (mut fights, mut held) = (0, 0);
         let mut q = Quest::new(0, 3);
         q.visit(Place::Dungeon);
-        let mut field = Field::load(&path, &q)?;
-        assert!(!field.made);
-        let fight = field.sites.iter().find(|s| matches!(s.event, Event::Encounter(_))).context("fight")?.at;
-        field.shut(fight);
-        assert_eq!(field.gates().at, [([5, 4], 0), ([5, 6], 2)]);
+        for (dungeon, floor) in (0..DEPTH.len()).flat_map(|d| (0..=DEPTH[d]).map(move |f| (d, f))) {
+            (q.dungeon, q.floor, q.phase, q.defeated) = (dungeon, floor, 0, 0);
+            if dungeon == 4 && floor == DEPTH[4] {
+                continue;
+            }
+            let mut field = Field::load(&path, &q)?;
+            if field.made {
+                continue;
+            }
+            let name = format!("{dungeon} {floor}");
+            let mut from = field.settle(field.spawn, 0).context("spawn")?;
+            loop {
+                let there = within_reach(&field, &q, from);
+                let met = there.iter().find_map(|&at| {
+                    (q.pos, q.height) = at;
+                    field.meets(&q).map(|(i, _)| (at, i))
+                });
+                let near = |s: &Site| there.iter().any(|p| distance(p.0, s.at) < 2250 * 2250);
+                let Some((at, i)) = met else {
+                    // All of them are beaten, and nothing is behind a gate any more.
+                    assert!(field.gates().all.is_empty() && field.sites.iter().all(near), "{name}");
+                    break;
+                };
+                if field.gates().all.iter().any(|g| g.height == 0) && field.sites.iter().any(|s| s.event == Event::Stairs) {
+                    held += usize::from(!field.sites.iter().filter(|s| s.event == Event::Stairs).all(near));
+                }
+                let area = field.area(walker::tile(at.0));
+                assert_eq!(field.area(walker::tile(field.sites[i].at)), area, "{name}");
+                field.begin(&q, i, field.sites[i].at);
+                assert!(field.walkable.iter().all(|&t| field.gates().shows(t) == (field.area(t) == area)), "{name}");
+                let shut = field.rules.iter().any(|(_, r)| matches!(r, Rule::WithArea { area: a, .. } if *a == area));
+                if shut {
+                    let out = within_reach(&field, &q, at).iter().filter(|p| field.area(walker::tile(p.0)) != area).count();
+                    assert_eq!(out, 0, "{name}");
+                }
+                fights += 1;
+                q.defeated |= 1 << i;
+                let mut next = Field::load(&path, &q)?;
+                next.go_on(&field, &q);
+                next.end(&q);
+                (0..200).for_each(|_| next.step(at.0));
+                (field, from) = (next, at);
+            }
+        }
+        assert!(fights > 20 && held > 4, "{fights} {held}");
         Ok(())
     }
     #[test]
@@ -1357,6 +1451,9 @@ mod tests {
                 q.floor = DEPTH[way.dungeon];
                 q.reset();
             }
+            // (once nobody keeps a gate shut)
+            let fights = Field::load(&root, &q)?.sites;
+            q.defeated = fights.iter().enumerate().filter(|(_, s)| matches!(s.event, Event::Encounter(_))).map(|(i, _)| 1 << i).sum();
             let field = Field::load(&root, &q)?;
             let start = if way.place == Place::Dungeon && way.dungeon != 4 { field.spawn } else { way.at };
             let Some((pos, height)) = field.land(start, way.height + ground::RADIUS) else {
@@ -1364,7 +1461,6 @@ mod tests {
                 continue;
             };
             (q.pos, q.height) = (pos, height);
-            q.defeated = 1;
             assert!(field.enters(&Quest { passed: true, pushes: [1, 0], ..q.clone() }).is_none());
             let (all, steps) = wander(&field, &q);
             let mut leaves = vec![false; all.len()];

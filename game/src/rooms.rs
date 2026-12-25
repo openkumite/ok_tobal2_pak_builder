@@ -144,14 +144,16 @@ impl Room {
                 mesh.draw(out, None, false);
             }
         }
-        if let Some(mesh) = self.gate.filter(|_| gates.height < quest_ground::Gates::UP) {
-            for &(tile, turn) in &gates.at {
-                if !cam.shows(coords(tile) * TILE as f32, INSIDE[usize::from(turn)]) {
+        if let Some(mesh) = self.gate {
+            for &quest_ground::Gate { tile, side: turn, height, .. } in gates.all.iter().filter(|g| g.height < quest_ground::Gate::UP) {
+                let base = coords(tile) * TILE as f32;
+                let far = (base - cam.center).length_squared() > cam.reach.powi(2);
+                if far || !gates.shows(tile) || !cam.shows(base, INSIDE[usize::from(turn)]) {
                     continue;
                 }
                 // (0x800906f4)
-                let by = Vec3::new(0., gates.height as f32, -TILE as f32 / 2.);
-                place(&mut self.meshes[mesh], out, cam, coords(tile) * TILE as f32, turn, by);
+                let by = Vec3::new(0., height as f32, -TILE as f32 / 2.);
+                place(&mut self.meshes[mesh], out, cam, base, turn, by);
             }
         }
     }

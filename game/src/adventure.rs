@@ -196,9 +196,9 @@ impl Menu {
             None => q.pos,
         };
         if enemy.is_some() {
-            field.shut(a.anchor);
+            field.begin(q, q.cell.into(), a.anchor);
         } else {
-            field.unshut();
+            field.end(q);
         }
         a.field = Some(field);
         if let Some(item) = q.found.take() {
