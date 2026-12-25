@@ -327,6 +327,9 @@ pub struct Quest {
     /// What lies on the floor, and where.
     #[serde(default)]
     pub litter: Vec<(Item, Point)>,
+    /// What the hero put down in Tagaro and in its warehouse.
+    #[serde(default)]
+    kept: [Vec<(Item, Point)>; 2],
     /// What the priest remembers.
     #[serde(default)]
     saved: Option<Box<Quest>>,
@@ -369,6 +372,7 @@ impl Quest {
             drop: 0,
             found: None,
             litter: Vec::new(),
+            kept: Default::default(),
             saved: None,
             met: [0; 4],
             story: Story::default(),
@@ -423,6 +427,9 @@ impl Quest {
         self.saved = None;
         let mut kept = self.clone();
         kept.pack.calm();
+        // (0x8001c630: of what lies about only the warehouse is remembered)
+        kept.kept[0].clear();
+        kept.pack.stocked = 0;
         self.saved = Some(Box::new(kept));
     }
     /// The hero lost, and the quest goes on from where it was saved (0x80014b4c).
@@ -650,6 +657,52 @@ mod tests {
         assert!(p.quest.context("Quest")?.finished());
         assert!(p.controlled.is_superset(&[13, 14, monster(1), monster(10)].into_iter().collect()));
         Ok(())
+    }
+    #[test]
+    fn things_stay_in_the_warehouse_and_shops_keep_theirs() {
+        let mut q = Quest::new(0, 1);
+        let (meat, bone, gem) = (Item::new(1), Item::new(2), Item::new(33));
+        let warehouse = Place::Land(27);
+        q.pack.bag = vec![meat, bone, gem];
+        q.visit(Place::Temple);
+        assert!(q.put_down(1).is_some());
+        q.visit(Place::Town);
+        assert!(q.put_down(0).is_some());
+        q.visit(warehouse);
+        assert!(q.put_down(0).is_some() && q.pack.bag.is_empty());
+        q.visit(Place::Temple);
+        // (the priest threw it away)
+        assert!(q.litter.is_empty());
+        q.save();
+        let has = |q: &mut Quest, place, item| {
+            q.visit(place);
+            q.litter.iter().filter(|l| l.0 == item).count()
+        };
+        assert_eq!([(Place::Town, meat), (warehouse, gem), (Place::Town, meat)].map(|(p, i)| has(&mut q, p, i)), [1; 3]);
+        // The present of the village lies there once.
+        assert_eq!(has(&mut q, Place::Town, Item::new(world::GIFT)), 1);
+        q.fail();
+        assert_eq!([(Place::Town, meat), (warehouse, gem)].map(|(p, i)| has(&mut q, p, i)), [0, 1]);
+        q.pos = q.litter[0].1;
+        assert!(q.pick_up().is_some());
+        assert_eq!((has(&mut q, warehouse, gem), q.pack.bag.len()), (0, 1));
+        // In a dungeon it is thrown.
+        q.visit(Place::Dungeon);
+        assert!(q.put_down(0).is_none());
+        // A shop has the same things until the hero was in another one or in a dungeon.
+        let stock = |q: &mut Quest, place| {
+            q.visit(place);
+            q.pack.shop.clone()
+        };
+        q.visit(Place::Store);
+        q.pack.shop = vec![gem];
+        q.visit(Place::Town);
+        assert_eq!(stock(&mut q, Place::Store), [gem]);
+        assert_ne!(stock(&mut q, Place::Land(18)), [gem]);
+        q.pack.shop = vec![gem];
+        q.visit(Place::Town);
+        q.travel(Way { place: Place::Dungeon, dungeon: 0, floor: 0, at: [0; 2], height: 0 });
+        assert_ne!(stock(&mut q, Place::Land(18)), [gem]);
     }
     #[test]
     fn an_older_quest_finds_its_doors_open() -> Result<()> {
