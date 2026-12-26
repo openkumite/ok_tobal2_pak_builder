@@ -517,6 +517,8 @@ What comes from the disc:
 - [Presses at the right moment](../game/src/rules/fight/timing.rs): out of a throw, on into another one, and back from a throw or a strike.
 - [The light on hands and feet](../game/src/rules/fight/light.rs) in the greatest moves, and the cry that goes on
   with some.
+- [The shake of the picture](../game/src/rules/fight/camera.rs) (command 0x9b) where a throw ends a fight: 28 ticks,
+  each from the table at 0x800cae38. A fight of more than two does not have it.
 - [Throws that need no grab](../game/src/rules/fight/pounce.rs), by how the other one stands or lies.
 - [Moves that catch a strike](../game/src/rules/fight/counter.rs), while they are in their middle, and the throw for its kind.
 - No guard stops the strikes that a clip marks so, and high or low ones miss a fighter whose clip ducks or hops at that moment.

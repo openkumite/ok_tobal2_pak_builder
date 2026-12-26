@@ -192,6 +192,12 @@ impl View {
         let at = Vec2::new(eye.at.x, eye.at.z);
         Self { center: at - back * eye.stand.behind as f32, right: -back.perp(), distance, pitch, lift: eye.at.y - distance * pitch.sin(), reach: if pitch > 0. { 21000. } else { 14000. } }
     }
+    /// Looking from the same point so far down and aside.
+    fn jolted(self, [down, aside]: [f32; 2]) -> Self {
+        let (eye, height) = (self.eye(), self.lift + self.distance * self.pitch.sin());
+        let (pitch, right) = (self.pitch + down, Vec2::from_angle(aside).rotate(self.right));
+        Self { center: eye - right.perp() * self.distance * pitch.cos(), lift: height - self.distance * pitch.sin(), pitch, right, ..self }
+    }
     /// Where the camera is above the ground.
     fn eye(&self) -> Vec2 {
         self.center + self.right.perp() * self.distance * self.pitch.cos()
@@ -268,7 +274,7 @@ impl MatchScene {
 
         let ground = m.adventure.field.as_ref().map_or(0, |l| l.height(m.adventure.anchor)) as f32;
         let offset = raised(m.adventure.anchor, ground);
-        let view = View::trailing(&m.adventure.eye);
+        let view = View::trailing(&m.adventure.eye).jolted(f.jolt.turn());
         let out = &mut self.frame;
         if let (Some(room), Some(field)) = (&mut self.room, &m.adventure.field) {
             room.draw(out, &view, field);

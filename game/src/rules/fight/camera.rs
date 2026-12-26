@@ -22,6 +22,50 @@ const TAKEN: f32 = 2560.;
 /// Room between a fighter and the edge of the picture.
 const ROOM: f32 = 1024.;
 
+/// How far it looks down and aside in each tick once one is thrown to the ground and out (0x800cae38).
+const JOLT: [[i32; 2]; 28] = [
+    [50, 0],
+    [-50, 0],
+    [23, -10],
+    [15, 10],
+    [1, 0],
+    [-15, 8],
+    [-23, 0],
+    [-15, 0],
+    [-1, -6],
+    [15, 0],
+    [20, 0],
+    [12, 0],
+    [1, 0],
+    [-12, 0],
+    [-20, 4],
+    [-12, 0],
+    [-1, 0],
+    [12, 0],
+    [13, 0],
+    [8, 0],
+    [1, 0],
+    [-8, 0],
+    [-13, 0],
+    [-8, 0],
+    [-1, 0],
+    [8, 0],
+    [10, 0],
+    [7, 0],
+];
+/// The ticks since it began to shake.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Jolt(Option<usize>);
+impl Jolt {
+    pub(super) fn go_on(&mut self, again: bool) {
+        self.0 = if again { Some(0) } else { self.0.map(|t| t + 1).filter(|&t| t < JOLT.len()) };
+    }
+    /// How far down and aside it makes a camera look.
+    pub fn turn(self) -> [f32; 2] {
+        self.0.map_or([0.; 2], |t| JOLT[t].map(|v| v as f32 * std::f32::consts::TAU / ROUND as f32))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Eye {
     /// What it looks at, on the ground.

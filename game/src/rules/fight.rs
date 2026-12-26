@@ -1802,6 +1802,7 @@ pub struct Fight {
     pub ended: u16,
     pub winner: Option<usize>,
     pub bursts: Vec<Burst>,
+    pub jolt: camera::Jolt,
     pub ring_out: bool,
     pub hits: [u16; 2],
     pub damage: [i32; 2],
@@ -1927,6 +1928,7 @@ impl Fight {
             ended: 0,
             winner: None,
             bursts: vec![],
+            jolt: Default::default(),
             ring_out: false,
             hits: [0, 0],
             damage: [0, 0],
@@ -1993,6 +1995,7 @@ impl Fight {
     fn go_on(&mut self, mut pads: [Pad; 2]) {
         Burst::go_on(&mut self.bursts);
         self.players.iter_mut().for_each(Fighter::drain);
+        self.jolt.go_on(self.players.iter().any(|p| p.hp <= 0 && p.heard.iter().any(|h| h.noise == Noise::Jolt)));
         self.bursts.extend(self.players.iter_mut().flat_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
             self.ended = self.ended.saturating_add(1);
