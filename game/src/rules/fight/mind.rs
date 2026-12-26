@@ -140,6 +140,7 @@ impl Look {
         let last = p.frame >= clip.frames.len();
         let flies = p.fallen() == Some(false);
         let busy = match p.state {
+            State::Jump => !last,
             State::Strike => p.pose.phase != Phase::Complete && !last,
             State::Hit => p.stun > 0 || !last,
             State::Guard => p.stun > 0,

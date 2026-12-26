@@ -17,6 +17,7 @@ mod show;
 mod sound;
 mod times;
 mod view;
+use crate::rules::fight::hop::JUMP;
 use crate::rules::fight::missile::Deed;
 use crate::rules::{
     fight::{self, catalog, Fight},
@@ -24,7 +25,7 @@ use crate::rules::{
 };
 use anyhow::{Context, Result};
 use ending::{Asks, View, Win};
-use kumite_sdk::{button, Game, Input, Key};
+use kumite_sdk::{button, Game, Input, Key, TouchButton, TouchPlace};
 use menu::{adventure::Panel, Action, Menu, Mode, Screen};
 use ok_pak_common::input::Pad;
 use ok_tobal2_converter::score;
@@ -37,11 +38,12 @@ const PROGRESS: &str = "progress";
 
 pub(crate) fn bits(p: Pad) -> u16 {
     let flags = [p.up, p.down, p.left, p.right, p.start];
-    flags.iter().enumerate().fold(u16::from(p.buttons & 15), |bits, (i, on)| bits | u16::from(*on) << (4 + i))
+    let jump = if p.buttons & JUMP != 0 { button::TAG } else { 0 };
+    flags.iter().enumerate().fold(u16::from(p.buttons & 15) | jump, |bits, (i, on)| bits | u16::from(*on) << (4 + i))
 }
 pub(crate) fn pad(bits: u16) -> Pad {
     let on = |b| bits & b != 0;
-    Pad { up: on(button::UP), down: on(button::DOWN), left: on(button::LEFT), right: on(button::RIGHT), buttons: (bits & 15) as u8, start: on(button::START) }
+    Pad { up: on(button::UP), down: on(button::DOWN), left: on(button::LEFT), right: on(button::RIGHT), buttons: (bits & 15) as u8 | if on(button::TAG) { JUMP } else { 0 }, start: on(button::START) }
 }
 
 struct Play {
@@ -75,6 +77,8 @@ struct Play {
 }
 impl Play {
     fn new() -> Result<Self> {
+        // (R1 of the on-screen pad, which is the engine's fifth button)
+        kumite_sdk::touch_pad(vec![TouchButton { place: TouchPlace::TopRight, label: "JUMP".into(), buttons: 1 << 5 }]);
         let root = Path::new(ROOT);
         let wanted = kumite_sdk::preferences();
         let mut menu = Menu::new(false);

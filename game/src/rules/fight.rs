@@ -51,6 +51,7 @@ mod daze;
 pub mod group;
 pub mod guest;
 pub mod hands;
+pub mod hop;
 pub mod mind;
 pub mod missile;
 mod pair;
@@ -348,6 +349,8 @@ struct Blow {
 #[derive(Clone)]
 struct Motion {
     arc: Option<Arc>,
+    /// In a jump it may begin from this frame on, and up to that one the pad still counts (0x8002d50c).
+    leap: Option<(u8, u8)>,
     impact: Impact,
     cast: Option<Cast>,
     frames: Vec<Pose>,
@@ -427,6 +430,8 @@ impl Motion {
         let strength = disc.sounds.and_then(|t| t.lines(script).find_map(|line| if let [0x2c, n, ..] = *line { Some(n) } else { None })).unwrap_or(0);
         let grips = disc.sounds.map(|t| t.lines(script).filter_map(hands::Grip::read).collect()).unwrap_or_default();
         let arc = Arc::read(script);
+        let leap = disc.sounds.and_then(|t| t.lines(script).find_map(|line| if let [0x0c, from, to, ..] = *line { Some((from, to)) } else { None }));
+        let arc = arc.or_else(|| leap.and(disc.sounds)?.lines(script).find_map(Arc::read));
         let height = |p: &Pose| p.points[0].y;
         let ground = height(&frames[0]) * 0.35;
         let lands = (arc.is_some() || height(&frames[frames.len() - 1]) < ground).then(|| {
@@ -439,6 +444,7 @@ impl Motion {
         Ok(Self {
             impact: Impact::read(play.action().script),
             arc,
+            leap,
             cast: Cast::read(play.action().script),
             startup: frames.iter().position(|p| p.phase == Phase::Active).unwrap_or(0),
             frames,
@@ -494,6 +500,7 @@ struct Library {
     /// How it stands when it is dazed.
     sway: u16,
     steps: Steps,
+    jumps: hop::Jumps,
     brain: Option<Brain>,
     frame: Frame,
 }
@@ -575,6 +582,8 @@ impl Library {
         pending.extend(grabs.iter().flatten().chain(&holds).chain(wrestling.values()).filter(|id| known(id)));
         let steps = Steps::read(entry, |id| bank.ids().contains(&id) || shared.ids().contains(&id) || monsters.as_ref().is_some_and(|m| m.ids().contains(&id)));
         pending.extend(steps.ids());
+        let jumps = hop::Jumps::read(entry, known);
+        pending.extend(jumps.ids());
         let charges = if id >= 677 { [0; 3] } else { std::array::from_fn(|i| entry(CHARGE + i)) };
         pending.extend(charges.iter().filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
         let special = Some(entry(SPECIAL)).filter(|id| *id != 0 && known(id));
@@ -611,7 +620,7 @@ impl Library {
         for id in Deed::ALL.map(Deed::clip).into_iter().chain([field::PULL, field::PUSH]).filter(|id| shared.ids().contains(id)) {
             clips.insert(id, Motion::read(shared, id, skeleton, disc)?.harmless().into());
         }
-        Ok(Self { idle, attacks: rows, directional, clips, guests: Vec::new(), falls, rises, grabs, holds, wrestling, charges, special, sway, steps, brain: None, frame: Frame::default() })
+        Ok(Self { idle, attacks: rows, directional, clips, guests: Vec::new(), falls, rises, grabs, holds, wrestling, charges, special, sway, steps, jumps, brain: None, frame: Frame::default() })
     }
 }
 
@@ -621,6 +630,8 @@ pub enum State {
     Walk,
     Guard,
     Strike,
+    /// Jumps, or has just come down.
+    Jump,
     Hit,
     /// On its way up from the ground.
     Rise,
@@ -662,6 +673,7 @@ pub struct Fighter {
     pub taken: u8,
     /// How high its middle is in the air, and how fast it goes up.
     air: Option<(f32, f32)>,
+    hop: Option<hop::Hop>,
     /// How high the last blow throws it.
     up: f32,
     /// The health it loses when it meets the ground (0x8002e97c).
@@ -761,6 +773,7 @@ impl Fighter {
             stun: 0,
             taken: 0,
             air: None,
+            hop: None,
             up: 1.,
             thud: 0,
             slide: Vec2::ZERO,
@@ -939,6 +952,7 @@ impl Fighter {
         self.id = id;
         self.frame = 0;
         self.air = None;
+        self.hop = None;
         self.connected = false;
         self.queued = None;
         (self.charge, self.charged, self.cast) = (0, false, false);
@@ -980,7 +994,7 @@ impl Fighter {
     }
     /// Look at the opponent, while on its feet and free.
     fn watch(&mut self, other: &Self) {
-        let free = matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike) && !self.frame().stares;
+        let free = matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike | State::Jump) && !self.frame().stares;
         let seen = free.then(|| rig::gaze(self, &self.shape.dimensions, other, &other.shape.dimensions));
         self.bearing.watch(seen);
         if self.library.clips[&self.id].cast.is_some() {
@@ -1051,7 +1065,8 @@ impl Fighter {
     /// 0x8003418c). Which frame comes next.
     fn fly(&mut self) -> usize {
         let (now, clip) = (self.frame, &self.library.clips[&self.id]);
-        let Some(arc) = clip.arc.filter(|a| matches!(self.state, State::Hit | State::Down) && now < a.lands && now + 1 >= a.leaves) else {
+        let hops = self.hop.is_some_and(|h| h.aloft);
+        let Some(arc) = clip.arc.filter(|a| now < a.lands && (hops || matches!(self.state, State::Hit | State::Down) && now + 1 >= a.leaves)) else {
             self.air = None;
             return now;
         };
@@ -1072,10 +1087,10 @@ impl Fighter {
         });
         let v = v - GRAVITY;
         let (y, over) = (y + v, y + v - arc.height);
-        if v <= 0. && over < 0. {
+        if v <= 0. && over < 0. && (!hops || now >= arc.leaves) {
             self.air = None;
             // (it knocks out only after many hits in a row, and there is nothing to hit beside the ring)
-            if self.hp > 0 && !self.beyond(OUT) {
+            if !hops && self.hp > 0 && !self.beyond(OUT) {
                 self.hp = (self.hp - self.thud).max(i32::from(self.taken < BEATEN));
                 if self.hp == 0 {
                     self.state = State::Down;
@@ -1098,6 +1113,9 @@ impl Fighter {
             return;
         }
         self.pos += self.slide;
+        if self.hop.is_some_and(|h| h.aloft) {
+            return;
+        }
         let taken = match self.fallen() {
             Some(false) => return,
             Some(true) if self.beyond(EDGE - BRINK) => EDGED,
@@ -1199,6 +1217,14 @@ impl Fighter {
         if special.is_some() && self.state == State::Strike && self.frame <= CHORD && self.library.attacks[0].iter().flatten().any(|id| *id == self.id) {
             self.state = State::Idle;
         }
+        if self.soar(p, press, other) {
+            self.glide();
+            if self.hop.is_some_and(|h| h.aloft) {
+                self.turn(None);
+            }
+            self.pace(self.frame >= self.library.clips[&self.id].frames.len(), again);
+            return;
+        }
         let motion = &self.library.clips[&self.id];
         let last = self.frame >= motion.frames.len();
         if self.state == State::Strike {
@@ -1260,6 +1286,7 @@ impl Fighter {
             }
             self.low = p.down && p.buttons & 8 != 0;
             let mut wheel = 0.;
+            let hop = if attack.is_none() && press & hop::JUMP != 0 && p.buttons & 8 == 0 { self.springs() } else { None };
             let (id, state) = if let Some((button, row)) = attack {
                 let side = self.sector(self.aim);
                 let guarded = p.buttons & 8 != 0;
@@ -1287,6 +1314,8 @@ impl Fighter {
                 (action, State::Strike)
             } else if p.buttons & 8 != 0 {
                 (if self.low { 61 } else { 58 }, State::Guard)
+            } else if let Some((id, _)) = hop {
+                (id, State::Jump)
             } else if let Some(id) = self.gait(last) {
                 (id, State::Walk)
             } else {
@@ -1295,6 +1324,7 @@ impl Fighter {
             if id != self.id || state != self.state || last {
                 self.begin(id, state);
                 self.wheel = wheel;
+                self.hop = hop.map(|(_, hop)| hop);
             }
         }
         // (a strike goes where the opponent was when it began)
@@ -1408,7 +1438,8 @@ impl Fighter {
         self.say(Noise::Contact { kind: b.kind, damage: if b.guarded { raw } else { damage }, guarded: b.guarded });
         let weight = f32::from(if self.stats.weight == 0 { 80 } else { self.stats.weight });
         // (one who is in the air already is thrown on)
-        let last = !b.guarded && (damage >= self.hp || self.fallen().is_some());
+        let up = self.fallen().is_some() || self.air.is_some();
+        let last = !b.guarded && (damage >= self.hp || up);
         let force = match (b.guarded, last) {
             (true, _) => 786,
             (_, true) => 1638,
@@ -1426,7 +1457,7 @@ impl Fighter {
             return 0;
         }
         self.hp = (self.hp - damage).max(0);
-        self.daze.take(b.knock, if falls { damage } else { raw }, falls, b.juggled || self.fallen().is_some());
+        self.daze.take(b.knock, if falls { damage } else { raw }, falls, b.juggled || up);
         self.taken = self.taken.saturating_add(1);
         self.up = b.up;
         let fall = (last && !b.juggled).then_some(self.library.falls[b.fall[0]][b.fall[1]]);
@@ -2007,6 +2038,7 @@ mod tests {
                     id,
                     Motion {
                         arc: None,
+                        leap: None,
                         impact: Impact { push: [30; 2], last: 30, ..Impact::default() },
                         cast: None,
                         frames: vec![pose; 4],
@@ -2045,6 +2077,7 @@ mod tests {
                     charges: [0; 3],
                     special: None,
                     sway: 0,
+                    jumps: hop::Jumps::default(),
                     steps: STEPS,
                     brain: None,
                     frame: Frame::default(),
