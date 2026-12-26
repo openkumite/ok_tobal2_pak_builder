@@ -30,6 +30,8 @@ pub struct Cue {
     /// Where the camera is, unless it is that of the fight.
     pub stand: Option<Stand>,
     pub view: View,
+    /// For how long one has been alone.
+    pub tick: usize,
     pub asks: Option<Asks>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +103,7 @@ impl Opening {
             };
             shot[at.min(last)]
         });
-        Cue { word, stand, view: View::Fight, asks: None }
+        Cue { word, stand, view: View::Fight, tick: 0, asks: None }
     }
 }
 

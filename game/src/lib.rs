@@ -398,7 +398,7 @@ impl Play {
         let way = [pad.left, pad.down, pad.right, pad.up].iter().position(|on| *on).map(|i| 3 - i);
         let which = way.unwrap_or((self.tick.wrapping_mul(1664525) >> 16) as usize & 3);
         self.ending.alone(root, &mut self.fight, who, won, which)?;
-        self.scene.star(root, self.fight.players[who].model)?;
+        self.scene.star(root, &self.fight.players[who], won.then_some(which))?;
         self.boast = won.then_some((self.fight.players[who].pick.slot, which));
         self.fade = Some(0);
         Ok(())
@@ -633,7 +633,7 @@ impl Play {
         } else {
             let mut cue = self.opening.cue();
             if !self.opening.on() {
-                (cue.view, cue.stand, cue.asks) = (self.ending.view(), self.ending.stand(), self.ending.asks());
+                (cue.view, cue.stand, cue.tick, cue.asks) = (self.ending.view(), self.ending.stand(), self.ending.tick(), self.ending.asks());
             }
             self.scene.paint(&mut p, view, &self.fight, &self.menu, self.paused, cue, self.tick);
             if self.menu.screen == Screen::Battle {

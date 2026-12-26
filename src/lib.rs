@@ -24,7 +24,7 @@ pub const GAME: Game = Game {
         required: true,
         kind: InputKind::Image,
         types: &[],
-        bytes: 159_000_000,
+        bytes: 166_000_000,
         optional: &[Part { id: MUSIC, name: "Music", bytes: 136_000_000 }],
     }],
 };
