@@ -334,23 +334,9 @@ impl Fighter {
         }
         let body: body::Volumes = std::array::from_fn(|i| enemy.volumes[i].filter(|_| i < SPHERES && CAUGHT[usize::from(enemy.stoops())] >> i & 1 != 0));
         self.strikes().into_iter().find_map(|(from, to, r)| body::meet(from, to, r, &body))?;
-        let front = enemy.front();
-        let way = (self.pos - enemy.pos).normalize_or(front);
-        let (ahead, aside) = (way.dot(front), way.dot(front.perp()));
-        Some(if aside.abs() > ahead.abs() {
-            if aside < 0. {
-                1
-            } else {
-                2
-            }
-        } else if ahead > 0. {
-            if clip.low() {
-                4
-            } else {
-                0
-            }
-        } else {
-            3
+        Some(match self.flank(enemy) {
+            0 if clip.low() => 4,
+            side => side,
         })
     }
 }

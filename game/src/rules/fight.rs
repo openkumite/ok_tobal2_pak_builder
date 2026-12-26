@@ -50,6 +50,7 @@ pub mod camera;
 mod combo;
 mod counter;
 mod daze;
+mod force;
 pub mod group;
 pub mod guest;
 pub mod hands;
@@ -249,6 +250,8 @@ struct Impact {
     /// How high it throws, in percent.
     up: [u8; 2],
     juggle: Juggle,
+    /// The row and the push of one that is hit with a foot in the air during its startup.
+    trips: (u8, u8),
 }
 /// What a blow does to one who is in the air: the row of the reaction, how far and how high it throws (0x8004eb30).
 #[derive(Debug, Clone, Copy, Default)]
@@ -276,7 +279,7 @@ impl Arc {
     }
 }
 /// That of a spell (0x800c9ab0).
-const SPELL: Impact = Impact { rows: [14; 2], drops: [true; 2], angle: 0, push: [30; 2], last: 30, up: [100; 2], juggle: Juggle { row: 54, push: 30, up: 66 } };
+const SPELL: Impact = Impact { rows: [14; 2], drops: [true; 2], angle: 0, push: [30; 2], last: 30, up: [100; 2], juggle: Juggle { row: 54, push: 30, up: 66 }, trips: (14, 30) };
 /// What is thrown by hand does not throw one down (0x80010d5c).
 const HURLED: Impact = Impact { rows: [10, 11], drops: [false; 2], ..SPELL };
 impl Impact {
@@ -286,7 +289,16 @@ impl Impact {
             let row = |id: u8, fall: u8, far: u8| if id == 0 { (fall, far) } else { (id, *push) };
             let [a, b] = [row(*ordinary, *falls, *far), row(*counter, *trips, *further)];
             let juggle = Juggle { row: *juggle, push: *on, up: *up };
-            Self { rows: [a.0, b.0], drops: [*ordinary == 0, *counter == 0], angle: u16::from_le_bytes([*lo, *hi]), push: [a.1, b.1], last: *far, up: [*high, *higher], juggle }
+            Self {
+                rows: [a.0, b.0],
+                drops: [*ordinary == 0, *counter == 0],
+                angle: u16::from_le_bytes([*lo, *hi]),
+                push: [a.1, b.1],
+                last: *far,
+                up: [*high, *higher],
+                juggle,
+                trips: (*trips, *further),
+            }
         } else {
             Self { push: [30; 2], last: 30, up: [100; 2], ..Self::default() }
         }
@@ -356,6 +368,15 @@ struct Blow {
     /// One of the strikes out of a hold, and how one falls who is dazed by them.
     chained: bool,
     shock: Option<u16>,
+    /// Late in the startup of the one it hits.
+    late: bool,
+    /// From behind.
+    behind: bool,
+    /// Ticks more or less, and the stun of one struck out of a hold.
+    extra: force::Extra,
+    stun: Option<u8>,
+    /// The reaction is the strike's own, whatever becomes of the other one.
+    own: bool,
 }
 
 #[derive(Clone)]
@@ -364,6 +385,8 @@ struct Motion {
     /// In a jump it may begin from this frame on, and up to that one the pad still counts (0x8002d50c).
     leap: Option<(u8, u8)>,
     impact: Impact,
+    /// What only it does to one it hits.
+    force: force::Force,
     cast: Option<Cast>,
     frames: Vec<Pose>,
     links: Links,
@@ -472,6 +495,7 @@ impl Motion {
         });
         Ok(Self {
             impact: Impact::read(play.action().script),
+            force: disc.sounds.map(|t| force::Force::read(t.lines(script))).unwrap_or_default(),
             arc,
             leap,
             cast: Cast::read(play.action().script),
@@ -728,6 +752,13 @@ pub struct Fighter {
     pub id: u16,
     pub frame: usize,
     pub stun: u8,
+    /// Within so many of the last ticks of a stun it may guard again.
+    regain: u8,
+    /// Ticks that a counter adds, and whether the row of hits began with one or from behind.
+    bonus: i32,
+    opened: bool,
+    /// It holds its guard: whether low.
+    shield: Option<bool>,
     /// Hits it took in a row.
     pub taken: u8,
     /// How high its middle is in the air, and how fast it goes up.
@@ -885,6 +916,10 @@ impl Fighter {
             connected: false,
             low: false,
             stun: 0,
+            regain: 0,
+            bonus: 0,
+            opened: false,
+            shield: None,
             taken: 0,
             air: None,
             hop: None,
@@ -1356,6 +1391,7 @@ impl Fighter {
         self.heard.clear();
         let p = self.free.map_or(pad, |camera| self.steer(pad, camera));
         self.history.record(p, self.side < 0.);
+        self.shield = (p.buttons & 8 != 0).then_some(p.down);
         let press = p.buttons & !self.prev;
         self.prev = p.buttons;
         self.tap = press;
@@ -1618,9 +1654,24 @@ impl Fighter {
             false => SPELL,
         };
         let juggled = enemy.air.is_some();
-        let (row, back) = if juggled { (impact.juggle.row, enemy.falls_forward()) } else { (impact.rows[usize::from(counter)], enemy.stoops()) };
+        // (one who is hit with a foot in the air during its startup falls, 0x8004eb84)
+        let trips = melee && counter && !juggled && !hit.guarded && !self.chain && !impact.drops[1] && !enemy.stands();
+        let (row, back) = match (juggled, trips) {
+            (true, _) => (impact.juggle.row, enemy.falls_forward()),
+            (_, true) => (impact.trips.0, enemy.stoops()),
+            _ => (impact.rows[usize::from(counter)], enemy.stoops()),
+        };
         let reaction = reactions.and_then(|t| t.action(row, back, impact.quadrant(self.face, enemy.chest())));
-        let push = if juggled { [impact.juggle.push; 2] } else { [impact.push[usize::from(counter)], impact.last] };
+        let push = match (juggled, trips) {
+            (true, _) => [impact.juggle.push; 2],
+            (_, true) => [impact.trips.1; 2],
+            _ => [impact.push[usize::from(counter)], impact.last],
+        };
+        let up = if juggled { impact.juggle.up } else { impact.up[usize::from(counter)] };
+        // (what its own reaction asks for comes first)
+        let harm = if counter { hit.damage + hit.damage / 2 } else { hit.damage };
+        let answer = if melee && !hit.guarded { self.answer(enemy, counter, harm) } else { None };
+        let (reaction, push, up) = answer.map_or((reaction, push, up), |a| (Some(a.id), [a.push; 2], a.up));
         let left = motion.frames.len().saturating_sub(self.frame).min(24) as i32;
         Blow {
             damage: hit.damage,
@@ -1628,17 +1679,22 @@ impl Fighter {
             kind: if melee { motion.kind } else { 1 },
             counter: melee && counter,
             reaction,
-            drops: impact.drops[usize::from(counter)],
+            drops: answer.map_or(trips || impact.drops[usize::from(counter)], |a| a.throws),
             spell: !melee,
             left,
             way: impact.way(self.face),
             push: push.map(|v| f32::from(v) / 30.),
-            up: f32::from(if juggled { impact.juggle.up } else { impact.up[usize::from(counter)] }) / 100.,
+            up: f32::from(up) / 100.,
             juggled,
             fall: [impact.side(), hit.part],
             knock: if melee { daze::Knock::new(hit.spheres, motion.strength, counter, motion.height, self.face.dot(enemy.chest()) > 0.707) } else { daze::Knock::default() },
             chained: melee && self.chain,
             shock: motion.links.target(combo::SHOCK),
+            late: melee && counter && enemy.frame * 2 > enemy.library.clips[&enemy.id].startup,
+            behind: self.flank(enemy) == 3,
+            extra: motion.force.extra,
+            stun: motion.force.chained.filter(|_| melee && self.chain),
+            own: answer.is_some(),
         }
     }
     /// Is its strike over?
@@ -1663,7 +1719,8 @@ impl Fighter {
         let weight = f32::from(if self.stats.weight == 0 { 80 } else { self.stats.weight });
         // (one who is in the air already is thrown on)
         let up = self.fallen().is_some() || self.air.is_some();
-        let last = !b.guarded && (damage >= self.hp || up);
+        // (0x8004ebf0: by the damage before it is made less for hits in a row)
+        let last = !b.guarded && (raw >= self.hp || up);
         let force = match (b.guarded, last) {
             (true, _) => 786,
             (_, true) => 1638,
@@ -1676,32 +1733,47 @@ impl Fighter {
         let (power, ahead) = if falls { (damage, THROWN.cos()) } else { (raw, 1.) };
         self.slide = b.way * part * ahead * 4. * ((2 * power * force) as f32 / weight).sqrt();
         if b.guarded {
-            self.taken = 0;
-            self.stun = (raw * 3 / 8 + b.left / 8 + 5).clamp(0, 192) as u8;
+            // (one who guards again after some hits stays there a little longer)
+            let again = if self.taken > 0 && self.opened { 5 } else { 0 };
+            (self.taken, self.opened) = (0, false);
+            self.stun = (raw * 3 / 8 + b.left / 8 + 5 + again + b.extra.guard).clamp(0, 192) as u8;
+            if self.state == State::Hit {
+                self.low = self.shield == Some(true);
+                self.begin(if self.low { 61 } else { 58 }, State::Guard);
+            }
             return 0;
         }
         self.hp = (self.hp - damage).max(0);
         let dazed = self.dazed();
         self.daze.take(b.knock, if falls { damage } else { raw }, falls, b.juggled || up, b.chained);
         let shock = b.shock.filter(|_| b.chained && self.dazed() && !dazed);
+        if self.taken == 0 {
+            (self.opened, self.bonus) = (false, 0);
+        }
+        let first = self.taken == 0;
         self.taken = self.taken.saturating_add(1);
         self.up = b.up;
-        let fall = (last && !b.juggled).then_some(self.library.falls[b.fall[0]][b.fall[1]]);
+        let fall = (last && !b.juggled && !b.own).then_some(self.library.falls[b.fall[0]][b.fall[1]]);
         let known = |id: &u16| self.library.clips.contains_key(id);
         let id = fall.or(shock).filter(known).or(b.reaction.filter(known)).unwrap_or(if last { 4 } else { 58 });
         self.begin(id, if self.hp == 0 { State::Down } else { State::Hit });
         let clip = &self.library.clips[&id];
         let height = |p: &Pose| p.points[0].y;
-        let extra = if b.counter { (4 + raw / 10).min(15) } else { 0 };
         let floors = if falls { self.daze.floors(raw) } else { 0 };
-        self.stun = if clip.lands.is_none() && clip.frames.iter().any(|p| height(p) < 0.5 * height(&clip.frames[0])) {
+        let (least, extra) = (clip.arc.map_or(0, |a| a.lands), b.extra.fall);
+        let sinks = clip.lands.is_none() && clip.frames.iter().any(|p| height(p) < 0.5 * height(&clip.frames[0]));
+        let length = clip.frames.len().min(255) as u8;
+        (self.stun, self.regain) = if sinks {
             // (one who sinks to its knees gets up first)
-            clip.frames.len().min(255) as u8
-        } else if b.drops {
-            (if b.spell { raw } else { floors }).clamp(1, 192) as u8
+            (length, 0)
+        } else if falls {
+            ((if b.spell { raw } else { floors } + extra).clamp(1, 192) as u8, 0)
         } else {
-            (raw * 3 / 8 + b.left / 4 + 8 + extra).clamp(0, 192) as u8
+            self.stunned(b, raw, least)
         };
+        if first {
+            self.opened = b.counter || b.behind;
+        }
         damage
     }
     fn drain(&mut self) {
@@ -1720,16 +1792,19 @@ impl Fighter {
             return None;
         }
         let clip = &self.library.clips[&self.id];
-        let guards = enemy.state == State::Guard;
+        let shields = enemy.shields(self);
+        let guards = enemy.state == State::Guard || shields.is_some();
+        let low = shields.unwrap_or(enemy.low);
         // (a high one goes over one who crouches)
-        if clip.damage == 0 || clip.grab || (clip.height == 0 && guards && enemy.low) || enemy.library.clips[&enemy.id].heeds.evades(enemy.frame, clip.height) {
+        if clip.damage == 0 || clip.grab || (clip.height == 0 && enemy.state == State::Guard && enemy.low) || enemy.library.clips[&enemy.id].heeds.evades(enemy.frame, clip.height) {
             return None;
         }
-        let guarded = guards && enemy.low == (clip.height == 2) && !clip.heeds.breaks(self.frame);
+        let guarded = guards && low == (clip.height == 2) && !clip.heeds.breaks(self.frame);
         let strikes = self.strikes();
         let (sphere, point) = strikes.iter().find_map(|&(from, to, r)| body::meet(from, to, r, &enemy.volumes))?;
         let spheres = strikes.iter().fold(0, |all, &(from, to, r)| all | body::touched(from, to, r, &enemy.volumes));
-        Some(Touch { damage: clip.damage, point, guarded, part: part(sphere), thrown: false, spheres })
+        let damage = clip.force.damage(clip.damage, self.frame, self.pos.distance(enemy.pos));
+        Some(Touch { damage, point, guarded, part: part(sphere), thrown: false, spheres })
     }
 }
 
@@ -1893,14 +1968,15 @@ impl Fight {
                 .clips
                 .values()
                 .filter(|m| m.damage > 0)
-                .flat_map(|m| m.impact.rows.into_iter().chain([m.impact.juggle.row]))
+                .flat_map(|m| m.impact.rows.into_iter().chain([m.impact.juggle.row, m.impact.trips.0]))
                 .chain(SPELL.rows)
                 .chain(HURLED.rows)
                 .chain([SPELL.juggle.row])
                 .collect::<std::collections::BTreeSet<_>>();
+            let own = players[i].library.clips.values().flat_map(|m| &m.force.answers).map(|a| a.id).collect::<Vec<_>>();
             let shape = players[j].shape.clone();
             let library = std::sync::Arc::get_mut(&mut players[j].library).context("reaction table already shared")?;
-            for id in rows.into_iter().flat_map(|row| [false, true].into_iter().flat_map(move |low| (0..4).filter_map(move |quadrant| table.action(row, low, quadrant)))) {
+            for id in rows.into_iter().flat_map(|row| [false, true].into_iter().flat_map(move |low| (0..4).filter_map(move |quadrant| table.action(row, low, quadrant)))).chain(own) {
                 if !library.clips.contains_key(&id) {
                     library.invite([(id, Motion::read(&shared, id, &shape.dimensions, disc)?)]);
                 }
@@ -2586,6 +2662,7 @@ mod tests {
             let mut points = [Vec3::Y * 1100.; 6];
             points[3] = Vec3::Y * 1500.;
             points[4].z = -770.;
+            (points[1].y, points[2].y) = (150., 150.);
             for id in [1, 4, 58, 61, 264, 265, 100].into_iter().chain(STEPS.ids()).chain(STOP) {
                 let phase = if id == 100 { Phase::Active } else { Phase::Unphased };
                 let pose = Pose { points, angles: [Vec3::ZERO; SLOTS], extra: Extra::default(), lean: 0., phase };
@@ -2595,6 +2672,7 @@ mod tests {
                         arc: None,
                         leap: None,
                         impact: Impact { push: [30; 2], last: 30, ..Impact::default() },
+                        force: Default::default(),
                         cast: None,
                         frames: vec![pose; 4],
                         links: Links::read(&[], 4)?,
