@@ -10,6 +10,7 @@ use crate::rules::{
     fight::{QUEST_START, STARTERS},
     quest::{CLOCK, LEVELS},
 };
+use crate::setup::{BUTTONS, DEEDS};
 use anyhow::Result;
 use ok_tobal2_converter::vram::Vram;
 use std::path::Path;
@@ -301,6 +302,22 @@ fn label(out: &mut Frame, x: usize, y: usize, s: &str, Ink([top, bottom]): Ink, 
 
 const ACTIVE: [u8; 3] = [181, 255, 126];
 const GOLD: [u8; 3] = [255, 199, 64];
+/// Where the picture is, and colors to see it by (0x80054ac0).
+fn adjust(out: &mut Frame, at: [i32; 2]) {
+    for (i, (name, v)) in ["X", "Y"].into_iter().zip(at).enumerate() {
+        text(out, 150, 140 + 30 * i, name, SILVER);
+        text(out, 250, 140 + 30 * i, &format!("{v:>3}"), ACTIVE);
+    }
+    for i in 0..8 {
+        let on = |bit: usize| if i & bit == 0 { 255 } else { 0 };
+        out.rect([64 + 48 * i, 222, 48, 70], [on(2), on(4), on(1)]);
+    }
+    for i in 0..32 {
+        out.rect([64 + 12 * i, 300, 12, 50], [i as u8 * 8; 3]);
+    }
+    text(out, 98, 380, "START", GOLD);
+    text(out, 210, 380, "DONE", SILVER);
+}
 fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
     let p = &m.progress;
     let heading = match m.screen {
@@ -309,6 +326,9 @@ fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
         Screen::Setup => "SETTING",
         Screen::Collection => "MONSTER LIST",
         Screen::Movies => "MOVIE",
+        Screen::Controls => "CONTROLLER",
+        Screen::Adjust => "SCREEN ADJUST",
+        Screen::Card => "MEMORY CARD",
         _ => "OPTION MODE",
     };
     let x = (W - heading.len() * 17) / 2;
@@ -344,6 +364,9 @@ fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
         text(out, 75, 392, "F FOUGHT   C CAPTURED", SILVER);
         return;
     }
+    if m.screen == Screen::Adjust {
+        return adjust(out, p.shift);
+    }
     let none = "NONE".to_owned();
     let items = match m.screen {
         Screen::Setup => vec![
@@ -356,6 +379,12 @@ fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
         ],
         Screen::Quest => vec![("NEW GAME", String::new()), ("CONTINUE", String::new()), ("EXIT", String::new())],
         Screen::Movies => vec![(movie::hero(m.film).map_or_else(|| movie::NAMES[m.film], |slot| m.name(slot)), String::new()), ("EXIT", String::new())],
+        Screen::Controls => {
+            let deeds = p.buttons[m.side].map(|deed| DEEDS[usize::from(deed)].to_owned());
+            let buttons = BUTTONS.into_iter().zip(deeds);
+            [("PLAYER", format!("{}", m.side + 1))].into_iter().chain(buttons).chain([("RESET", String::new()), ("EXIT", String::new())]).collect()
+        }
+        Screen::Card => vec![("SAVE", String::new()), ("LOAD", String::new()), ("EXIT", String::new())],
         Screen::Replace => vec![("REPLACE QUEST", String::new()), ("CANCEL", String::new())],
         _ => vec![
             ("GAME SETUP", String::new()),
@@ -363,11 +392,15 @@ fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
             ("MONSTER LIST", String::new()),
             ("TRAINING", DUMMIES[m.dummy].to_owned()),
             ("MOVIE", if m.movies { String::new() } else { none }),
+            ("CONTROLLER", String::new()),
+            ("SCREEN ADJUST", String::new()),
+            ("MEMORY CARD", String::new()),
             ("TITLE SCREEN", String::new()),
         ],
     };
+    let step = if items.len() > 8 { 31 } else { 34 };
     for (i, (label, value)) in items.into_iter().enumerate() {
-        let y = 134 + i * 34;
+        let y = 134 + i * step;
         let disabled = match m.screen {
             Screen::Quest => i < 2 && (!m.adventure.available || !m.full() || (i == 1 && p.quest.is_none())),
             Screen::Options => (i == 1 && p.replay.is_none()) || (i == 4 && !m.movies),
@@ -389,6 +422,9 @@ fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
         };
         text(out, 98, y, label, color);
         text(out, 435 - value.len() * 17, y, &value, color);
+    }
+    if m.screen == Screen::Card {
+        text(out, 83, 346, m.card.line(), GOLD);
     }
     if m.screen == Screen::Quest {
         if !m.full() || !m.adventure.available {

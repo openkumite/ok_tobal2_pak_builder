@@ -52,6 +52,10 @@ pub struct Progress {
     pub times: Vec<crate::times::Time>,
     /// The movies seen, a bit for each.
     pub movies: u32,
+    /// What the buttons of both players do.
+    pub buttons: [crate::setup::Buttons; 2],
+    /// How far the picture is moved to the right and down.
+    pub shift: [i32; 2],
 }
 impl Default for Progress {
     fn default() -> Self {
@@ -72,6 +76,8 @@ impl Default for Progress {
             replay: None,
             times: crate::times::first(),
             movies: 0,
+            buttons: [crate::setup::PLAIN; 2],
+            shift: [0; 2],
         }
     }
 }
@@ -99,6 +105,10 @@ impl Progress {
         self.clock = self.clock.min(CLOCK.len() - 1);
         self.rounds = self.rounds.clamp(1, 5);
         self.recovery = self.recovery.min(5);
+        for buttons in self.buttons.iter_mut().filter(|b| !crate::setup::valid(b)) {
+            *buttons = crate::setup::PLAIN;
+        }
+        self.shift = crate::setup::shifted(self.shift, kumite_sdk::Key::Start);
         if !crate::times::valid(&self.times) {
             self.times = crate::times::first();
         }
