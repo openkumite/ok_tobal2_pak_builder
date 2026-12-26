@@ -1025,6 +1025,11 @@ impl Fighter {
     pub fn front(&self) -> Vec2 {
         Vec2::from_angle(self.offset).rotate(self.face)
     }
+    /// Where its body looks, for a blow that reaches it. Some moves turn on the spot, and their first frames look the old way.
+    fn chest(&self) -> Vec2 {
+        let twist = self.library.clips.get(&self.id).filter(|c| c.heeds.twists(self.frame)).and_then(|c| c.frames.get(self.frame.max(1) - 1));
+        twist.map_or_else(|| self.front(), |pose| Vec2::from_angle(pose.angles[0].y).rotate(self.face))
+    }
     /// Where one in this direction is (0x80039318): ahead, to either side, or behind on either side.
     fn sector(&self, to: Vec2) -> usize {
         let units = (-self.front().angle_to(to) * 4096. / std::f32::consts::TAU).round() as i32;
@@ -1514,7 +1519,7 @@ impl Fighter {
         };
         let juggled = enemy.air.is_some();
         let (row, back) = if juggled { (impact.juggle.row, enemy.falls_forward()) } else { (impact.rows[usize::from(counter)], enemy.stoops()) };
-        let reaction = reactions.and_then(|t| t.action(row, back, impact.quadrant(self.face, enemy.front())));
+        let reaction = reactions.and_then(|t| t.action(row, back, impact.quadrant(self.face, enemy.chest())));
         let push = if juggled { [impact.juggle.push; 2] } else { [impact.push[usize::from(counter)], impact.last] };
         let left = motion.frames.len().saturating_sub(self.frame).min(24) as i32;
         Blow {
@@ -1531,7 +1536,7 @@ impl Fighter {
             up: f32::from(if juggled { impact.juggle.up } else { impact.up[usize::from(counter)] }) / 100.,
             juggled,
             fall: [impact.side(), hit.part],
-            knock: if melee { daze::Knock::new(hit.spheres, motion.strength, counter, motion.height, self.face.dot(enemy.front()) > 0.707) } else { daze::Knock::default() },
+            knock: if melee { daze::Knock::new(hit.spheres, motion.strength, counter, motion.height, self.face.dot(enemy.chest()) > 0.707) } else { daze::Knock::default() },
         }
     }
     /// Is its strike over?
@@ -2199,6 +2204,26 @@ mod tests {
             assert_eq!(struck(chuji, 1027, 5, crouched), stands);
             assert_eq!(struck(chuji, 1037, 5, crouched), stoops);
             assert_eq!([1, 17, 18].map(|frame| struck(fei, 3654, frame, crouched).0), [true, true, false]);
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_body_that_turns_around_is_hit_where_it_looks() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let fight = Fight::matchup(&root, [Pick::first(0); 2])?;
+        for id in [1030, 1036] {
+            let mut a = fight.players[0].clone();
+            (a.pos, a.face, a.aim) = (Vec2::ZERO, Vec2::X, Vec2::X);
+            a.begin(id, State::Strike);
+            let looks = [1, 5, 9, 40].map(|frame| {
+                a.frame = frame;
+                a.chest().angle_to(a.face).to_degrees().abs().round() as i32
+            });
+            // It has turned its back at once, but its body comes around in nine frames.
+            assert!(a.face.dot(Vec2::NEG_X) > 0.999);
+            assert_eq!(looks, [175, 102, 6, 0]);
         }
         Ok(())
     }

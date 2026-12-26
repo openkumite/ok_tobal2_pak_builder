@@ -14,6 +14,8 @@ const FOLLOWS: u32 = 1 << 4;
 const HUNTS: u32 = 1 << 19;
 const STILL: u32 = 1 << 19;
 const AWAY: u32 = 1 << 23;
+/// Bit 17 of the one at 36: what counts as ahead turns with the body.
+const TWISTS: u32 = 1 << 17;
 /// Bits 20 and 22 of the word at 40: no guard stops its blow, and only low ones reach it.
 const BREAKS: u32 = 1 << 20;
 const FLAT: u32 = 1 << 22;
@@ -69,6 +71,10 @@ impl Heeds {
     /// Its back is to the opponent.
     pub fn away(&self, frame: usize) -> bool {
         self.at(frame)[0] & AWAY != 0
+    }
+    /// Its body is on its way around, and its front with it (0x800367d4).
+    pub fn twists(&self, frame: usize) -> bool {
+        self.at(frame)[0] & TWISTS != 0
     }
     /// No guard stops its blow.
     pub fn breaks(&self, frame: usize) -> bool {
