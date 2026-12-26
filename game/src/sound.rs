@@ -57,8 +57,24 @@ const FADE: u8 = 30;
 const PLAYED: [usize; 2] = [score::RATE as usize / 2, score::RATE as usize / 30];
 
 /// A song on its way to the mixer, which takes only whole ones.
+/// How loud the drive plays a song of the disc: the game's number for it is at most 1000, and 255 of 128 of the drive
+/// (0x800ab734 of SLPM-86033). The sound chip takes that as it is, next to the effects.
+fn loudness(song: usize) -> f32 {
+    let number = match song {
+        // (what the game starts with; a Quest leaves it)
+        0 | 14 | 16 => 750.,
+        18 | 19 => 800.,
+        20..=22 => 900.,
+        _ => 580.,
+    };
+    number * 255. / 128_000.
+}
+fn amplify(pcm: &mut [i16], by: f32) {
+    // (the drive cuts what is too loud)
+    pcm.iter_mut().for_each(|v| *v = (f32::from(*v) * by) as i16);
+}
 enum Loading {
-    Disc { path: String, left: std::ops::Range<u64>, decoder: xa::Decoder, pcm: Vec<i16> },
+    Disc { loudness: f32, path: String, left: std::ops::Range<u64>, decoder: xa::Decoder, pcm: Vec<i16> },
     Notes(usize),
 }
 impl Loading {
@@ -66,7 +82,7 @@ impl Loading {
         let path = root.join(sound::song_file(song)).to_string_lossy().into_owned();
         // (a pak made without the music has none)
         let size = kumite_sdk::file_size(&path).unwrap_or(0) / xa::SECTOR as u64;
-        Self::Disc { path, left: 0..size, decoder: xa::Decoder::default(), pcm: Vec::with_capacity(size as usize * xa::FRAMES * 2) }
+        Self::Disc { loudness: loudness(song), path, left: 0..size, decoder: xa::Decoder::default(), pcm: Vec::with_capacity(size as usize * xa::FRAMES * 2) }
     }
 }
 /// The pieces that are notes. The two of the menus are kept once they are played.
@@ -158,12 +174,14 @@ impl Sound {
                 }
                 done
             }
-            Some(Loading::Disc { path, left, decoder, pcm }) => {
+            Some(Loading::Disc { loudness, path, left, decoder, pcm }) => {
                 let n = (left.end - left.start).min(SECTORS as u64);
                 if n > 0
                     && let Some(part) = kumite_sdk::file_part(path, left.start * xa::SECTOR as u64, (n as usize * xa::SECTOR) as u32)
                 {
+                    let before = pcm.len();
                     decoder.read(&part, pcm);
+                    amplify(&mut pcm[before..], *loudness);
                 }
                 left.start += n;
                 let done = left.is_empty() && quiet;
@@ -230,5 +248,18 @@ impl Sound {
         });
         let [header, body] = files.as_ref()?;
         Some(Bank::read(header, body).ok()?.play(effect.program, effect.note, RATE))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn songs_are_as_loud_as_the_game_has_them() {
+        let at = |song| (loudness(song) * 128.).round();
+        assert_eq!([1, 14, 19, 21].map(at), [148., 191., 204., 230.]);
+        let mut pcm = [1000, -1000, 30000, -30000];
+        amplify(&mut pcm, loudness(21));
+        assert_eq!(pcm, [1792, -1792, 32767, -32768]);
     }
 }
