@@ -529,7 +529,7 @@ impl Play {
         };
         for (i, p) in self.fight.players.iter().enumerate() {
             if alone.is_none_or(|who| who == i) {
-                self.sound.heard(root, self.menu.arena, &p.heard);
+                self.sound.heard(root, self.menu.arena, i as u8, &p.heard);
             }
         }
     }
@@ -555,8 +555,8 @@ impl Play {
                 self.sound.play(Path::new(ROOT), id);
             }
             if let (Some(group), _, arena, false, _) = party.drawing() {
-                for p in &group.players {
-                    self.sound.heard(Path::new(ROOT), arena, &p.heard);
+                for (who, p) in (0..).zip(&group.players) {
+                    self.sound.heard(Path::new(ROOT), arena, who, &p.heard);
                 }
             }
             if party.exit {
@@ -621,7 +621,7 @@ impl Play {
                 let by = glam::Vec3::new((q.pos[0] - from[0]) as f32, 0., (q.pos[1] - from[1]) as f32);
                 self.fight.missiles.roam(by, |x, z| field.valid([q.pos[0] + x as i32, q.pos[1] + z as i32]));
             }
-            self.sound.heard(Path::new(ROOT), self.menu.arena, &hero.heard);
+            self.sound.heard(Path::new(ROOT), self.menu.arena, 0, &hero.heard);
             if self.menu.adventure.panel == Panel::Over && self.menu.adventure.timer == menu::adventure::GAME_OVER {
                 self.sound.play(Path::new(ROOT), sound::OVER);
             }
@@ -733,8 +733,8 @@ impl Play {
             kumite_sdk::release_keys();
         }
         if self.menu.screen == Screen::Battle {
-            for p in &self.fight.players {
-                self.sound.heard(Path::new(ROOT), self.menu.arena, &p.heard);
+            for (who, p) in (0..).zip(&self.fight.players) {
+                self.sound.heard(Path::new(ROOT), self.menu.arena, who, &p.heard);
             }
             if self.fight.ended == 1
                 && self.menu.mode != Mode::Quest

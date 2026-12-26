@@ -13,6 +13,8 @@ use std::{
     path::Path,
 };
 
+/// For how many seconds a cry goes on that nothing ends. It gets quieter all the time.
+const CRY: u32 = 6;
 /// Effects the program itself plays.
 pub const CURSOR: u16 = 156;
 pub const CONFIRM: u16 = 157;
@@ -125,6 +127,8 @@ pub struct Sound {
     echo: f32,
     /// Those that wait for it, and the one it is worked out for.
     dry: VecDeque<u16>,
+    /// Those that go on until they are ended.
+    cries: BTreeMap<u16, Vec<f32>>,
     echoing: Option<(u16, Echoing)>,
     song: Option<Song>,
     scores: Scores,
@@ -143,6 +147,7 @@ impl Sound {
             effects: BTreeMap::new(),
             echo: 0.,
             dry: VecDeque::new(),
+            cries: BTreeMap::new(),
             echoing: None,
             song: None,
             scores: Scores::default(),
@@ -264,15 +269,27 @@ impl Sound {
             kumite_sdk::levels(f32::from(level) / f32::from(FADE), 1., mono, (0.4, 10));
         }
     }
-    /// A fighter's noises, on the ground of an arena.
-    pub fn heard(&mut self, root: &Path, arena: usize, heard: &[Heard]) {
+    /// A fighter's noises, on the ground of an arena. `who`: which one of all.
+    pub fn heard(&mut self, root: &Path, arena: usize, who: u8, heard: &[Heard]) {
         for h in heard {
             let build = usize::from(h.build);
             let foot = usize::from(self.left_foot);
             let Ok(t) = Tables::read(&self.tables) else { return };
             let id = match h.noise {
                 Noise::Effect(id) => Some(id),
-                Noise::Dust | Noise::Sparks { .. } => None,
+                Noise::Dust | Noise::Sparks { .. } | Noise::Light { .. } => None,
+                Noise::Cry(id) => {
+                    if !self.cries.contains_key(&id) {
+                        let samples = self.bank(root, id, |bank, effect| bank.hold(effect.program, effect.note, RATE, CRY)).unwrap_or_default();
+                        self.cries.insert(id, samples);
+                    }
+                    kumite_sdk::voice(who, &self.cries[&id]);
+                    None
+                }
+                Noise::Hush => {
+                    kumite_sdk::voice(who, &[]);
+                    None
+                }
                 Noise::Step => {
                     self.left_foot ^= true;
                     Some(t.step(arena, build)[foot])

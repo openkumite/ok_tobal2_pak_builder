@@ -270,6 +270,7 @@ pub fn bursts(out: &mut Frame, mem: &Vram, bursts: &[Burst], unit: f32, project:
             Kind::Clean => self::look(65),
             Kind::Blast => raster::EMBER,
             Kind::Trail => self::look(68),
+            Kind::Flame(sprite) | Kind::Gathers(sprite) => self::look(sprite.into()),
             Kind::Guard | Kind::Dust => raster::GLOW,
         };
         for spark in burst.sparks() {
@@ -297,6 +298,7 @@ fn look(sprite: usize) -> [usize; 3] {
         58 => raster::SPARK,
         60 => [285, 192, 0],
         65 => [292, 32, 0],
+        67 => [290, 48, 16],
         68 => [289, 16, 16],
         _ => [295, 64, 0],
     }
