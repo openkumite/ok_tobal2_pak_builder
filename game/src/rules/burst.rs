@@ -6,6 +6,8 @@ use glam::Vec3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Hit,
+    /// Of a strike that meets the head and nothing in front of it (0x80097c4c).
+    Clean,
     Guard,
     Dust,
     /// Of dynamite (0x80098e68).
@@ -41,7 +43,7 @@ impl Kind {
     /// How many sparks, how far each flies per tick, and for how many ticks.
     const fn flight(self) -> (u8, f32, u8) {
         match self {
-            Self::Hit | Self::Blast => (32, 57., 16),
+            Self::Hit | Self::Clean | Self::Blast => (32, 57., 16),
             Self::Guard => (1, 0., 15),
             Self::Dust => (8, 64., 16),
             Self::Trail => (1, 12., 32),
@@ -77,7 +79,7 @@ impl Burst {
             let way = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
             let at = self.at + way * speed * f32::from(self.age);
             let (width, light) = match self.kind {
-                Kind::Hit => (Width::Pixels(if i % 4 == 0 { 16 } else { 8 }), 128),
+                Kind::Hit | Kind::Clean => (Width::Pixels(if i % 4 == 0 { 16 } else { 8 }), 128),
                 Kind::Guard => (Width::World(409. * left), (128. * left) as u8),
                 Kind::Dust => (Width::World(614. * left), 128),
                 Kind::Blast => (Width::World(921. * left), 128),

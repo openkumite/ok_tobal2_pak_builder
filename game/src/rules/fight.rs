@@ -780,7 +780,12 @@ pub struct Fighter {
 const NEAR: f32 = 3072.;
 impl Blow {
     fn burst(&self, at: Vec3, seed: u32) -> Burst {
-        Burst::new(if self.guarded { burst::Kind::Guard } else { burst::Kind::Hit }, at, seed)
+        let kind = match self.guarded {
+            true => burst::Kind::Guard,
+            false if self.knock.clean() => burst::Kind::Clean,
+            false => burst::Kind::Hit,
+        };
+        Burst::new(kind, at, seed)
     }
 }
 impl Fighter {
@@ -2225,6 +2230,20 @@ mod tests {
             assert!(a.face.dot(Vec2::NEG_X) > 0.999);
             assert_eq!(looks, [175, 102, 6, 0]);
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_clean_blow_to_the_head_shows() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let [mut a, b] = Fight::matchup(&root, [Pick::first(0); 2])?.players;
+        a.begin(1027, State::Strike);
+        let kind = |spheres: u32, guarded: bool| {
+            let touch = Touch { damage: 10, point: Vec3::ZERO, guarded, part: 0, thrown: false, spheres };
+            a.blow(&b, touch, true, false, None).burst(Vec3::ZERO, 1).kind
+        };
+        // The head alone, with an arm in front of it, the chest, and a guard.
+        assert_eq!([kind(1, false), kind(1 | 1 << 19, false), kind(4, false), kind(1, true)], [burst::Kind::Clean, burst::Kind::Hit, burst::Kind::Hit, burst::Kind::Guard]);
         Ok(())
     }
     #[test]

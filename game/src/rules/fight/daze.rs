@@ -46,6 +46,10 @@ pub(super) struct Knock {
     behind: bool,
 }
 impl Knock {
+    /// It meets the head, and nothing in front of it. That shows (0x8004e93c).
+    pub fn clean(&self) -> bool {
+        self.head
+    }
     /// Of a strike as strong as this, which touches these spheres.
     pub fn new(spheres: u32, strength: u8, counter: bool, height: u8, behind: bool) -> Self {
         let strength = if counter && strength < STRONG { strength + COUNTER } else { strength };

@@ -267,6 +267,7 @@ pub fn bursts(out: &mut Frame, mem: &Vram, bursts: &[Burst], unit: f32, project:
     for burst in bursts {
         let look = match burst.kind {
             Kind::Hit => raster::SPARK,
+            Kind::Clean => self::look(65),
             Kind::Blast => raster::EMBER,
             Kind::Trail => self::look(68),
             Kind::Guard | Kind::Dust => raster::GLOW,
@@ -295,6 +296,7 @@ fn look(sprite: usize) -> [usize; 3] {
         57 => [300, 96, 0],
         58 => raster::SPARK,
         60 => [285, 192, 0],
+        65 => [292, 32, 0],
         68 => [289, 16, 16],
         _ => [295, 64, 0],
     }
