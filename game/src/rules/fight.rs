@@ -369,6 +369,8 @@ struct Motion {
     noises: Vec<(u8, Noise)>,
     /// What its fighter does with the hands.
     grips: Vec<hands::Grip>,
+    /// On this frame it dazes its fighter, for so many ticks (0x8003395c).
+    dazes: Option<(usize, i32)>,
     /// It catches instead of hitting.
     grab: bool,
     /// All flags of the disc.
@@ -450,6 +452,7 @@ impl Motion {
             lands,
             noises,
             grips,
+            dazes: disc.sounds.and_then(|t| t.lines(script).find_map(daze::command)),
             grab: play.action().flags & 0x40000 != 0,
             flags: play.action().flags,
             held: play.action().pair.contains(&5),
@@ -2018,6 +2021,7 @@ mod tests {
                         lands: None,
                         noises: vec![(2, Noise::Voice(0))],
                         grips: vec![],
+                        dazes: None,
                         grab: false,
                         held: false,
                         flags: 0,
