@@ -515,6 +515,8 @@ What comes from the disc:
   a little health, and the last of it only after 16 hits in a row. A hit in the air has a reaction, height and distance of its own.
 - A strike goes where the opponent was when it began. If the bodies touch, it follows an opponent who is not too far to the side. [Some](../game/src/rules/fight/heed.rs) go after one who steps aside, and some do not turn at all.
 - [Presses at the right moment](../game/src/rules/fight/timing.rs): out of a throw, on into another one, and back from a throw or a strike.
+- [The light on hands and feet](../game/src/rules/fight/light.rs) in the greatest moves, and the cry that goes on
+  with some.
 - [Throws that need no grab](../game/src/rules/fight/pounce.rs), by how the other one stands or lies.
 - [Moves that catch a strike](../game/src/rules/fight/counter.rs), while they are in their middle, and the throw for its kind.
 - No guard stops the strikes that a clip marks so, and high or low ones miss a fighter whose clip ducks or hops at that moment.

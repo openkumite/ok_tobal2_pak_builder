@@ -16,6 +16,16 @@ pub enum Noise {
         bone: u8,
         glow: bool,
     },
+    /// For so many ticks, light leaves a bone, or sparks fly to it (0x80098408, 0x800988bc).
+    Light {
+        bone: u8,
+        sprite: u8,
+        ticks: u8,
+        inward: bool,
+    },
+    /// A cry that goes on until the hush.
+    Cry(u16),
+    Hush,
     Contact {
         kind: u8,
         damage: i32,
@@ -35,6 +45,8 @@ const STEP: u8 = 21;
 /// The command that lets dust rise, and the one for sparks at a bone.
 const DUST: u8 = 0x9c;
 const SPARKS: u8 = 0x99;
+const FLAME: u8 = 0xaf;
+const GATHERS: u8 = 0xb3;
 
 /// The noises of a move, each with its frame.
 pub fn script(tables: Option<&Tables>, script: &[u8]) -> Vec<(u8, Noise)> {
@@ -43,6 +55,7 @@ pub fn script(tables: Option<&Tables>, script: &[u8]) -> Vec<(u8, Noise)> {
         let effect = match *line {
             [DUST, ..] => Noise::Dust,
             [SPARKS, kind @ (1 | 2), _, _, bone, ..] => Noise::Sparks { bone, glow: kind == 2 },
+            [op @ (FLAME | GATHERS), _, _, _, ticks, bone, sprite, ..] => Noise::Light { bone: bone & 63, sprite, ticks, inward: op == GATHERS },
             _ => return None,
         };
         Some((line[2].max(1), effect))
@@ -54,6 +67,8 @@ pub fn script(tables: Option<&Tables>, script: &[u8]) -> Vec<(u8, Noise)> {
                 Cue::Event(STEP) => Noise::Step,
                 Cue::Event(id) => Noise::Event(id),
                 Cue::Voice(cry) => Noise::Voice(cry),
+                Cue::Cry(id) => Noise::Cry(id),
+                Cue::Hush => Noise::Hush,
             };
             (frame.max(1), noise)
         })

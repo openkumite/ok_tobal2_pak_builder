@@ -55,6 +55,7 @@ pub mod guest;
 pub mod hands;
 mod heed;
 pub mod hop;
+mod light;
 pub mod mind;
 pub mod missile;
 mod pair;
@@ -764,6 +765,9 @@ pub struct Fighter {
     /// The move that waits was called just in time, and then a bone trails sparks for some ticks.
     timed: bool,
     glow: Option<(u8, u8)>,
+    lights: Vec<light::Light>,
+    /// Its cry goes on.
+    cries: bool,
     /// Moves that are others by now, after a blow with some result.
     swaps: [Option<(u16, u16)>; 3],
     /// It struck out of a hold, and goes on striking.
@@ -825,10 +829,21 @@ impl Blow {
 }
 impl Fighter {
     /// The dust it raised in this tick, and the sparks.
-    fn dust(&self, seed: u32) -> impl Iterator<Item = Burst> + '_ {
-        let place = |bone: u8| rig::skeleton(self, &self.shape.dimensions).get(usize::from(bone)).map(|m| Vec3::from(m.translation));
+    fn dust(&mut self, seed: u32) -> Vec<Burst> {
+        self.shine();
+        if self.glow.is_none() && self.heard.is_empty() && self.lights.is_empty() {
+            return vec![];
+        }
+        let bones = rig::skeleton(self, &self.shape.dimensions);
+        let place = |bone: u8| bones.get(usize::from(bone)).map(|m| Vec3::from(m.translation));
+        let lights = self.lights.iter().zip(1..).filter_map(|(l, n)| {
+            let bone = bones.get(usize::from(l.bone))?;
+            let (kind, drift) = if l.inward { (burst::Kind::Gathers(l.sprite), 0.) } else { (burst::Kind::Flame(l.sprite), light::DRIFT) };
+            let way = Vec3::from(bone.matrix3.y_axis).normalize_or_zero();
+            Some(Burst::new(kind, bone.translation.into(), seed.wrapping_add(n << 20)).drifts(way * drift))
+        });
         let trail = self.glow.and_then(|(n, _)| place(n)).map(|at| Burst::new(burst::Kind::Trail, at, seed));
-        let raised = self.heard.iter().filter_map(move |h| match h.noise {
+        let raised = self.heard.iter().filter_map(|h| match h.noise {
             Noise::Dust => Some(Burst::new(burst::Kind::Dust, self.target(0), seed)),
             Noise::Sparks { bone, glow } => {
                 let kind = if glow { burst::Kind::Guard } else { burst::Kind::Hit };
@@ -836,7 +851,7 @@ impl Fighter {
             }
             _ => None,
         });
-        raised.chain(trail)
+        raised.chain(trail).chain(lights).collect()
     }
     fn new(library: std::sync::Arc<Library>, shape: std::sync::Arc<Shape>, i: usize, pick: Pick) -> Self {
         let mut pose = library.clips[&library.idle].frames[0];
@@ -897,6 +912,8 @@ impl Fighter {
             pounces: false,
             foe: (true, false),
             glow: None,
+            lights: vec![],
+            cries: false,
             ran: 0,
             stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
             heard: Vec::new(),
@@ -1048,6 +1065,9 @@ impl Fighter {
         Pad { buttons: pad.buttons, start: pad.start, ..way }
     }
     fn begin(&mut self, id: u16, state: State) {
+        if matches!(state, State::Hit | State::Paired) {
+            self.darken();
+        }
         self.hands.begin();
         self.source = self.pose;
         // The turn of the last clip becomes the fighter's own, and some clips begin with one (0x80031ec4).
@@ -1973,7 +1993,7 @@ impl Fight {
     fn go_on(&mut self, mut pads: [Pad; 2]) {
         Burst::go_on(&mut self.bursts);
         self.players.iter_mut().for_each(Fighter::drain);
-        self.bursts.extend(self.players.iter().flat_map(|p| p.dust(self.ticks)));
+        self.bursts.extend(self.players.iter_mut().flat_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
             self.ended = self.ended.saturating_add(1);
             self.missiles.settle();
