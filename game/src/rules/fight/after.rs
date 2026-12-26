@@ -58,6 +58,11 @@ impl Posture {
         let commands = kumite_fs::read(&root.join(format!("parts/{bank:04}_000.bin")))?;
         let at = 2 * (if won { VICTORY } else { DEFEAT } + which % 4);
         let id = commands.get(at..at + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        Self::action(root, p, won, id)
+    }
+    /// An action of its own. None if the pak does not have it.
+    pub fn action(root: &Path, p: &Fighter, won: bool, id: u16) -> Result<Option<Self>> {
+        let bank = catalog(root)?.get(p.pick.slot).context("Invalid fighter slot")?.bank;
         let tables = kumite_fs::read(&root.join("parts/actions.bin"))?;
         let mut records = vec![usize::from(bank)];
         records.extend(roster::victory(p.pick.slot).filter(|_| won));

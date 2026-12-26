@@ -7,9 +7,11 @@ use crate::rules::fight::{
 };
 use anyhow::Result;
 use glam::Vec3;
+use ok_pak_common::input::Pad;
 use ok_tobal2_converter::{
     roster,
     shots::{self, Shot, Shots, Stand},
+    sound,
 };
 use std::{collections::VecDeque, path::Path};
 
@@ -24,6 +26,8 @@ const CHOICE: usize = 959;
 const OVER: usize = 192;
 /// Of these ticks one is counted down.
 const COUNT: usize = 96;
+/// Ticks a winner dances (0x80018b18).
+const DANCE: usize = 1600;
 /// In the last ticks of a shot the camera turns to the winner's head.
 const TURNS: usize = 128;
 /// It does not come nearer to a body without a finer mesh, on the ground.
@@ -49,6 +53,13 @@ impl Asks {
         ticks / COUNT
     }
 }
+/// What a winner does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Win {
+    Pose(usize),
+    /// The ten have one.
+    Dance,
+}
 enum Scene {
     Replay {
         tick: usize,
@@ -60,7 +71,40 @@ enum Scene {
         /// Its mesh is the finer one.
         fine: bool,
         tick: usize,
+        dance: Option<Dance>,
     },
+}
+/// Around a winner who dances the camera goes where the pad says (0x8005b430).
+struct Dance {
+    song: usize,
+    /// How far from the winner, from which side and from how high above.
+    away: i32,
+    yaw: i32,
+    pitch: i32,
+}
+impl Dance {
+    /// How high the middle of the picture is.
+    const MIDDLE: f32 = 1024.;
+
+    fn new(song: usize) -> Self {
+        Self { song, away: 3072, yaw: 2048, pitch: 0 }
+    }
+    /// What L1 and R1 do there, high and low do here.
+    fn turn(&mut self, pad: Pad) {
+        let step = |more: bool, less: bool| i32::from(more) - i32::from(less);
+        self.pitch = (self.pitch + 16 * step(pad.up, pad.down)).clamp(0, 768);
+        self.yaw += 16 * step(pad.right, pad.left);
+        self.away = (self.away + 128 * step(pad.buttons & 2 != 0, pad.buttons & 4 != 0)).clamp(3072, 7168);
+    }
+    /// It is behind what the pad says, and what it looks at too.
+    fn seen(&self, base: Vec3, last: Option<Stand>) -> [Vec3; 2] {
+        let [yaw, pitch] = [self.yaw, self.pitch].map(|a| a as f32 * std::f32::consts::TAU / 4096.);
+        let target = base.with_y(Self::MIDDLE);
+        let eye = target + self.away as f32 * Vec3::new(pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos());
+        let from = last.map_or([eye, target], |s| [s.eye, s.target].map(|p| Vec3::from_array(p.map(f32::from))));
+        // (an eighth of the way in each tick, rounded down)
+        [0, 1].map(|i| from[i] + (([eye, target][i] - from[i]) / 8.).floor())
+    }
 }
 
 #[derive(Default)]
@@ -107,6 +151,13 @@ impl Ending {
     /// Whether one is alone who has won.
     pub fn won(&self) -> bool {
         matches!(self.scene, Some(Scene::Alone { won: true, .. }))
+    }
+    /// The song of a dance.
+    pub fn dance(&self) -> Option<usize> {
+        match &self.scene {
+            Some(Scene::Alone { dance: Some(dance), .. }) => Some(dance.song),
+            _ => None,
+        }
     }
     pub fn asks(&self) -> Option<Asks> {
         self.asks
@@ -194,7 +245,7 @@ impl Ending {
         self.look(f);
     }
     /// One is alone from now on: `which` is the pose of a winner.
-    pub fn alone(&mut self, root: &Path, f: &mut Fight, who: usize, won: bool, which: usize) -> Result<()> {
+    pub fn alone(&mut self, root: &Path, f: &mut Fight, who: usize, won: bool, which: Win) -> Result<()> {
         if won {
             self.turn(1, self.shots.winner.len());
         } else {
@@ -203,17 +254,23 @@ impl Ending {
         }
         let p = &mut f.players[who];
         p.pose();
-        let mut posture = Posture::load(root, p, won, if won { which } else { self.turns[3] })?;
+        let dance = sound::dance(p.pick.slot).filter(|_| won && which == Win::Dance);
+        let mut posture = match (dance, which) {
+            (Some((action, _)), _) => Posture::action(root, p, true, action)?,
+            (None, Win::Pose(which)) if won => Posture::load(root, p, true, which)?,
+            _ => Posture::load(root, p, won, self.turns[3])?,
+        };
         if let Some(posture) = &mut posture {
             posture.step(p);
         }
         let fine = finer(root, p.model).is_some();
-        self.scene = Some(Scene::Alone { who, won, posture, fine, tick: 0 });
+        self.scene = Some(Scene::Alone { who, won, posture, fine, tick: 0, dance: dance.map(|d| Dance::new(d.1)) });
+        self.stand = None;
         self.look(f);
         Ok(())
     }
     /// One tick. False if it is over.
-    pub fn step(&mut self, f: &mut Fight) -> bool {
+    pub fn step(&mut self, f: &mut Fight, pad: Pad) -> bool {
         let shot = self.around(true).map_or(0, Vec::len);
         match &mut self.scene {
             None => return false,
@@ -223,9 +280,17 @@ impl Ending {
                     return false;
                 }
             }
-            Some(Scene::Alone { won, tick, .. }) => {
-                if *tick + 1 >= if *won && shot > 0 { shot + REST } else { LOST } {
+            Some(Scene::Alone { won, tick, dance, .. }) => {
+                let ticks = match dance {
+                    Some(_) => DANCE,
+                    None if *won && shot > 0 => shot + REST,
+                    None => LOST,
+                };
+                if *tick + 1 >= ticks {
                     return false;
+                }
+                if let Some(dance) = dance {
+                    dance.turn(pad);
                 }
                 self.go_on(f);
             }
@@ -261,6 +326,7 @@ impl Ending {
                     [back_off(shot, last, f.players.each_ref().map(|p| p.middle())), shot[1]]
                 })
             }
+            Some(Scene::Alone { who, dance: Some(dance), .. }) => Some(dance.seen(over(f.players[*who].base()), self.stand)),
             Some(Scene::Alone { who, won, fine, tick, .. }) => {
                 let (shot, p) = (self.around(*won), &f.players[*who]);
                 // (around one who has lost it goes on and on: 0x8005bcec)
@@ -294,7 +360,6 @@ mod tests {
     use super::*;
     use crate::rules::fight::Pick;
     use anyhow::Context;
-    use ok_pak_common::input::Pad;
 
     fn fight(root: &Path) -> Result<Fight> {
         Fight::matchup(root, [Pick::first(0), Pick::first(1)])
@@ -318,7 +383,7 @@ mod tests {
         e.replay(&mut f);
         let mut again = vec![f.players[0].pos];
         assert_eq!(e.view(), View::Replay);
-        while e.step(&mut f) {
+        while e.step(&mut f, Pad::default()) {
             again.push(f.players[0].pos);
             let s = e.stand().context("no camera")?;
             assert!(s.eye[1] > 0 && s.eye != s.target);
@@ -329,7 +394,7 @@ mod tests {
         assert_eq!((e.view(), e.stand()), (View::Fight, None));
         (0..100).for_each(|_| e.record(&f));
         e.replay(&mut f);
-        assert_eq!((0..).take_while(|_| e.step(&mut f)).count(), 99);
+        assert_eq!((0..).take_while(|_| e.step(&mut f, Pad::default())).count(), 99);
         Ok(())
     }
     #[test]
@@ -375,17 +440,17 @@ mod tests {
         let mut f = fight(&root)?;
         let mut e = Ending::load(&root)?;
         for shot in 0..e.shots.winner.len() {
-            e.alone(&root, &mut f, 1, true, shot % 4)?;
+            e.alone(&root, &mut f, 1, true, Win::Pose(shot % 4))?;
             let mut ticks = 1;
-            while e.step(&mut f) {
+            while e.step(&mut f, Pad::default()) {
                 ticks += 1;
             }
             assert_eq!((e.view(), ticks), (View::Alone(1), 240 + REST));
             let target = Vec3::from_array(e.stand().context("no camera")?.target.map(f32::from));
             assert!(target.distance(f.players[1].head()) < 40., "{target}");
         }
-        e.alone(&root, &mut f, 0, false, 0)?;
-        assert_eq!((0..).take_while(|_| e.step(&mut f)).count(), LOST - 1);
+        e.alone(&root, &mut f, 0, false, Win::Pose(0))?;
+        assert_eq!((0..).take_while(|_| e.step(&mut f, Pad::default())).count(), LOST - 1);
         // One who has lost stays in the picture.
         let s = e.stand().context("no camera")?;
         let target = Vec3::from_array(s.target.map(f32::from));
@@ -404,6 +469,45 @@ mod tests {
         assert_eq!((0..).take_while(|_| e.count(&mut f).is_some()).count(), OVER);
         e.clear();
         assert_eq!(e.asks(), None);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_ten_dance_and_the_pad_turns_the_camera() -> Result<()> {
+        let root = root()?;
+        let away = |e: &Ending| -> Result<Vec3> {
+            let s = e.stand().context("no camera")?;
+            Ok(Vec3::from_array(s.eye.map(f32::from)) - Vec3::from_array(s.target.map(f32::from)))
+        };
+        for slot in 0..10 {
+            let mut f = Fight::matchup(&root, [Pick::first(slot), Pick::first(1)])?;
+            let mut e = Ending::load(&root)?;
+            e.alone(&root, &mut f, 0, true, Win::Dance)?;
+            assert!(e.dance().is_some_and(|song| (20..=22).contains(&song)), "{slot}");
+            // It begins in front of the winner.
+            assert!(away(&e)?.distance(Vec3::NEG_Z * 3072.) < 2., "{slot} {}", away(&e)?);
+            let (mut ticks, mut poses) = (1, vec![]);
+            let pad = Pad { up: true, right: true, buttons: 2, ..Pad::default() };
+            while e.step(&mut f, if ticks < 200 { pad } else { Pad::default() }) {
+                ticks += 1;
+                poses.push(f.players[0].pose.points[2]);
+                assert!(e.stand().is_some_and(|s| s.eye[1] >= s.target[1]));
+                if ticks == 300 {
+                    let away = away(&e)?;
+                    assert!((away.length() - 7168.).abs() < 16., "{slot} {away}");
+                    assert!((away.y / away.length() - (768. / 4096. * std::f32::consts::TAU).sin()).abs() < 0.01, "{slot} {away}");
+                }
+            }
+            assert_eq!(ticks, DANCE, "{slot}");
+            // Five clips or six, and then the last pose stays.
+            let last = poses.windows(2).rposition(|p| p[0].distance(p[1]) > 4.).context("no dance")?;
+            assert!((1100..1500).contains(&last), "{slot} {last}");
+        }
+        // Mufu, who is a boss, does not.
+        let mut f = Fight::matchup(&root, [Pick::first(10), Pick::first(1)])?;
+        let mut e = Ending::load(&root)?;
+        e.alone(&root, &mut f, 0, true, Win::Dance)?;
+        assert_eq!(e.dance(), None);
         Ok(())
     }
 }

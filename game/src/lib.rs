@@ -20,7 +20,7 @@ use crate::rules::{
     quest::eye,
 };
 use anyhow::{Context, Result};
-use ending::{Asks, View};
+use ending::{Asks, View, Win};
 use kumite_sdk::{button, Game, Input, Key};
 use menu::{adventure::Panel, Action, Menu, Mode, Screen};
 use ok_pak_common::input::Pad;
@@ -155,6 +155,7 @@ impl Play {
                 Some(Asks::Over(_)) => Song::Notes(score::GAME_OVER),
                 _ => Song::Notes(score::CONTINUE),
             },
+            Screen::Battle if self.ending.dance().is_some() => Song::Disc(self.ending.dance().unwrap_or(0)),
             Screen::Battle if matches!(self.ending.view(), View::Alone(_)) => Song::Notes(if self.ending.won() { score::WIN } else { score::LOSE }),
             Screen::Battle if self.menu.mode != Mode::Quest => self.sound.arena_song(self.menu.arena, self.menu.picks.map(|p| p.slot)),
             Screen::Battle | Screen::Explore => sound::QUEST_SONG,
@@ -397,9 +398,13 @@ impl Play {
         let pad = self.held[who];
         let way = [pad.left, pad.down, pad.right, pad.up].iter().position(|on| *on).map(|i| 3 - i);
         let which = way.unwrap_or((self.tick.wrapping_mul(1664525) >> 16) as usize & 3);
-        self.ending.alone(root, &mut self.fight, who, won, which)?;
-        self.scene.star(root, &self.fight.players[who], won.then_some(which))?;
-        self.boast = won.then_some((self.fight.players[who].pick.slot, which));
+        // (L2 with up and right there: 0x80018880)
+        let dances = won && pad.up && pad.right && !pad.left && !pad.down && pad.buttons == 8;
+        self.ending.alone(root, &mut self.fight, who, won, if dances { Win::Dance } else { Win::Pose(which) })?;
+        // Whoever dances says nothing.
+        let which = (won && self.ending.dance().is_none()).then_some(which);
+        self.scene.star(root, &self.fight.players[who], which)?;
+        self.boast = which.map(|which| (self.fight.players[who].pick.slot, which));
         self.fade = Some(0);
         Ok(())
     }
@@ -570,7 +575,10 @@ impl Play {
             return Ok(());
         }
         if self.ending.view() != View::Fight {
-            if self.ending.step(&mut self.fight) {
+            let [a, b] = [pads[0], pads[1]];
+            // (both pads turn the camera of a dance)
+            let both = Pad { up: a.up || b.up, down: a.down || b.down, left: a.left || b.left, right: a.right || b.right, buttons: a.buttons | b.buttons, start: false };
+            if self.ending.step(&mut self.fight, both) {
                 self.voices();
             } else {
                 self.go_on()?;
