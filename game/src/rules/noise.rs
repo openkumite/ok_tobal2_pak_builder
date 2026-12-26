@@ -11,6 +11,11 @@ pub enum Noise {
     Step,
     /// Nothing to hear: dust rises.
     Dust,
+    /// Sparks fly from a bone as from a blow, or it glows as a guard does (0x80099bd4).
+    Sparks {
+        bone: u8,
+        glow: bool,
+    },
     Contact {
         kind: u8,
         damage: i32,
@@ -27,13 +32,21 @@ pub struct Heard {
 
 /// The event of a footstep, whose effect depends on the ground.
 const STEP: u8 = 21;
-/// The command that lets dust rise.
+/// The command that lets dust rise, and the one for sparks at a bone.
 const DUST: u8 = 0x9c;
+const SPARKS: u8 = 0x99;
 
 /// The noises of a move, each with its frame.
 pub fn script(tables: Option<&Tables>, script: &[u8]) -> Vec<(u8, Noise)> {
     let cues = tables.map(|t| t.cues(script)).unwrap_or_default();
-    let dust = tables.into_iter().flat_map(|t| t.lines(script)).filter(|line| line[0] == DUST).map(|line| (line[2].max(1), Noise::Dust));
+    let dust = tables.into_iter().flat_map(|t| t.lines(script)).filter_map(|line| {
+        let effect = match *line {
+            [DUST, ..] => Noise::Dust,
+            [SPARKS, kind @ (1 | 2), _, _, bone, ..] => Noise::Sparks { bone, glow: kind == 2 },
+            _ => return None,
+        };
+        Some((line[2].max(1), effect))
+    });
     cues.into_iter()
         .map(|(frame, cue)| {
             let noise = match cue {

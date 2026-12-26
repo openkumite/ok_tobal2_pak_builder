@@ -109,7 +109,7 @@ impl Group {
         // (one who is out does not move any more)
         self.players.iter_mut().for_each(|p| p.heard.clear());
         Burst::go_on(&mut self.bursts);
-        self.bursts.extend(self.players.iter().filter_map(|p| p.dust(self.ticks)));
+        self.bursts.extend(self.players.iter().flat_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
             self.ended = self.ended.saturating_add(1);
             return;

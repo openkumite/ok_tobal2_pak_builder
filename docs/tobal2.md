@@ -510,7 +510,7 @@ What comes from the disc:
 - The echo of the sound chip, with the strength that each map has. It is on effects, voices and those pieces, not on
   songs and movies. The pieces of the title and of character selection keep the echo that they were first played with. An effect
   that is heard for the first time in a place has none yet: it is worked out from then on, a little in each tick.
-- [Sparks](../game/src/rules/burst.rs) of a hit, the glow of a guard and the dust of a fall. Only the directions they
+- [Sparks](../game/src/rules/burst.rs) of a hit, the glow of a guard and the dust of a fall. Some moves throw such sparks from a bone too, as where a body meets the floor (command 0x99). Only the directions they
   fly in are drawn by lot here as there, and so differ.
 - The three lights of each arena, and shadows: a coarse mesh of the fighter, black and flattened straight down.
 - [How the computer fights](../game/src/rules/fight/mind.rs): its plans, its odds for each opponent and level, and
