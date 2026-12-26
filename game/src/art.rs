@@ -28,6 +28,9 @@ impl Art {
         }
         Ok(Self { logo, title: MenuStage::load(root, 635)?, select: MenuStage::load(root, 636)? })
     }
+    pub fn title_stage(&mut self, out: &mut Frame) {
+        self.title.draw(out);
+    }
     pub fn selection_stage(&mut self, out: &mut Frame) {
         self.select.draw(out);
     }

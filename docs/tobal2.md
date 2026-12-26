@@ -419,8 +419,12 @@ its own (it is L2 with up and right on the PS1). The directional pad turns the c
 (L1 and R1 there), and Start ends it.
 
 After the last match of a tournament the names of those who made the game go up the screen, for three minutes to song 19
-(records 11 and 8). Start ends it. A new Quest begins with a picture of the king's hall (record 1102). The CHAMPION screen
-after the names is ours: the original asks for three letters there if the time was good enough.
+(records 11 and 8). Start ends it. A new Quest begins with a picture of the king's hall (record 1102).
+
+The five best times of a whole tournament are kept with the progress. Whoever is among them signs with three letters after
+the names of the staff: left and right turn a letter, any strike sets it, and Guard goes back. The table is also seen after
+each demonstration. The times it begins with are the original's, 50 to 54 minutes. The original has code for such tables of
+the Quest's dungeons too, but never uses it. A pak without these records has a CHAMPION screen of ours instead.
 
 The [panorama reader](../game/src/backdrop.rs) places the sky
 tiles separately from the arena mesh. They turn with the camera by the disc's
