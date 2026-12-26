@@ -6,6 +6,7 @@ mod ending;
 pub mod frame;
 mod hud;
 mod menu;
+mod movie;
 mod opening;
 mod paint;
 mod party;
@@ -83,6 +84,7 @@ impl Play {
         menu.progress = kumite_sdk::saved(PROGRESS).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         // (the save is the player's file, edited or broken any way)
         menu.progress.sanitize();
+        menu.movies = movie::there(root);
         let fight = Fight::load(root)?;
         Ok(Self {
             scene: Scene::new(root, &fight)?,
@@ -95,7 +97,7 @@ impl Play {
             paused: false,
             opening: opening::Opening::load(root)?,
             ending: ending::Ending::load(root)?,
-            show: None,
+            show: show::Show::movie(root, movie::LOGO),
             sound: Sound::load(root)?,
             loaded: false,
             fade: None,
@@ -350,8 +352,15 @@ impl Play {
         }
         let place = self.place();
         self.play(input)?;
+        let movie = self.menu.movie.take().or_else(|| self.menu.progress.quest.as_mut()?.movie.take());
         if self.menu.screen == Screen::Champion && place.2 != Screen::Champion {
-            self.show = show::Show::staff(Path::new(ROOT))?;
+            // (one of the ten has a movie before it)
+            match movie::ending(self.menu.picks[0].slot) {
+                Some(ending) => self.watch(ending)?,
+                None => self.show = show::Show::staff(Path::new(ROOT))?,
+            }
+        } else if let Some(movie) = movie {
+            self.watch(movie)?;
         } else if std::mem::take(&mut self.menu.adventure.begun) {
             self.show = show::Show::prologue(Path::new(ROOT))?;
         }
@@ -363,11 +372,37 @@ impl Play {
         }
         Ok(())
     }
+    /// A movie, or what comes after it if the pak has none.
+    fn watch(&mut self, movie: usize) -> Result<()> {
+        self.show = show::Show::movie(Path::new(ROOT), movie);
+        if self.show.is_none() {
+            return self.watched(movie, true);
+        }
+        if self.menu.progress.movies >> movie & 1 == 0 {
+            self.menu.progress.movies |= 1 << movie;
+            self.menu.dirty = true;
+        }
+        Ok(())
+    }
+    /// What comes after a movie.
+    fn watched(&mut self, movie: usize, stopped: bool) -> Result<()> {
+        match movie {
+            _ if self.menu.screen == Screen::Movies => {}
+            movie::LOGO if !stopped => self.watch(movie::OPENING)?,
+            movie::QUEST | movie::ENDINGS.. => self.show = show::Show::staff(Path::new(ROOT))?,
+            _ => {}
+        }
+        Ok(())
+    }
     /// What was shown is over.
     fn seen(&mut self) -> Result<()> {
         kumite_sdk::release_keys();
-        match self.show.take().map(|s| s.kind()) {
-            Some(show::Kind::Staff) => {
+        let Some(show) = self.show.take() else { return Ok(()) };
+        match show.kind() {
+            show::Kind::Movie(movie) => self.watched(movie, show.stopped())?,
+            show::Kind::Prologue => self.watch(movie::TAGARO)?,
+            show::Kind::Staff if self.menu.mode == Mode::Quest => self.menu.home(),
+            show::Kind::Staff => {
                 let (ticks, slot) = (self.menu.time[0], self.menu.picks[0].slot);
                 // (a tournament without the bosses is a short one)
                 let row = if self.menu.full() { times::enter(&mut self.menu.progress.times, ticks, slot) } else { None };
@@ -377,8 +412,7 @@ impl Play {
                 }
                 self.menu.home();
             }
-            Some(show::Kind::Times) => self.menu.home(),
-            _ => {}
+            show::Kind::Times => self.menu.home(),
         }
         Ok(())
     }
@@ -392,7 +426,8 @@ impl Play {
             let keys: Vec<_> = input.keys.iter().map(|(_, key)| *key).collect();
             let pads = input.pads.map(pad);
             let way = if pads.iter().any(|p| p.right) { Some(Key::Right) } else { pads.iter().any(|p| p.left).then_some(Key::Left) };
-            let on = show.step(&keys, way, |id| self.sound.play(Path::new(ROOT), id));
+            let heard = self.sound.plays(show.song());
+            let on = show.step(&keys, way, heard, |id| self.sound.play(Path::new(ROOT), id));
             if let Some((row, name)) = show.signed()
                 && let Some(time) = self.menu.progress.times.get_mut(row)
                 && time.name != name

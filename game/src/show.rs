@@ -1,6 +1,7 @@
 //! What there is to see before a new Quest and after a tournament: a picture, who made the game, and the best times
 //! (0x8001b978, 0x8007cca4 and 0x80014954 of SLPM-86033).
 use crate::{
+    movie::Movie,
     raster::{Frame, Page, H},
     sound::{self, Song},
     times::{Noise, Table},
@@ -24,6 +25,7 @@ enum Scene {
     Prologue([Piece; 4]),
     Staff(Roll),
     Times(Table, Box<Big>),
+    Movie(Movie),
 }
 /// Which one it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +33,8 @@ pub enum Kind {
     Prologue,
     Staff,
     Times,
+    /// Its number.
+    Movie(usize),
 }
 pub struct Show {
     scene: Scene,
@@ -57,11 +61,20 @@ impl Show {
         let Some([steps, letters]) = files(root, [staff::TIMES_FILE.into(), raw(staff::TIMES)])? else { return Ok(None) };
         Ok(Some(Self::new(Scene::Times(table, Box::new(Big::read(&steps, &letters)?)), Vram::default())))
     }
+    /// None: the pak has no movies.
+    pub fn movie(root: &Path, number: usize) -> Option<Self> {
+        Some(Self::new(Scene::Movie(Movie::open(root, number)?), Vram::default()))
+    }
+    /// Whether a movie did not play to its end.
+    pub fn stopped(&self) -> bool {
+        matches!(&self.scene, Scene::Movie(m) if m.stopped)
+    }
     pub fn kind(&self) -> Kind {
-        match self.scene {
+        match &self.scene {
             Scene::Prologue(_) => Kind::Prologue,
             Scene::Staff(_) => Kind::Staff,
             Scene::Times(..) => Kind::Times,
+            Scene::Movie(m) => Kind::Movie(m.number),
         }
     }
     /// The row and the letters of the one who signs.
@@ -77,15 +90,18 @@ impl Show {
             Scene::Times(..) => sound::TITLE_SONG,
             Scene::Prologue(_) => Song::Disc(staff::PROLOGUE_SONG),
             Scene::Staff(_) => Song::Once(staff::SONG),
+            Scene::Movie(m) => Song::Movie(m.number),
         }
     }
-    /// One tick, with the keys pressed in it and the direction that is held. False if it is over.
-    pub fn step(&mut self, keys: &[Key], way: Option<Key>, mut play: impl FnMut(u16)) -> bool {
+    /// One tick, with the keys pressed in it and the direction that is held, and whether its song plays. False if it is
+    /// over.
+    pub fn step(&mut self, keys: &[Key], way: Option<Key>, heard: bool, mut play: impl FnMut(u16)) -> bool {
         self.tick += 1;
         let start = keys.contains(&Key::Start);
         match &mut self.scene {
             Scene::Prologue(_) => self.tick < PROLOGUE,
             Scene::Staff(roll) => self.tick < roll.len() && !start,
+            Scene::Movie(m) => m.step(heard, start || keys.contains(&Key::Back)),
             Scene::Times(table, _) => {
                 let mut said = |noise: Option<Noise>| match noise {
                     Some(Noise::Turn) => play(sound::CURSOR),
@@ -101,6 +117,9 @@ impl Show {
     }
     /// The times are before the room of the title.
     pub fn draw(&self, out: &mut Frame, room: impl FnOnce(&mut Frame)) {
+        if let Scene::Movie(m) = &self.scene {
+            return m.draw(out);
+        }
         if self.kind() == Kind::Times {
             room(out);
         } else {
@@ -118,7 +137,7 @@ impl Show {
                 parts.iter().filter(|_| light > 0).for_each(|p| put(*p, light));
             }
             Scene::Staff(roll) => roll.pieces(self.tick).for_each(|p| put(p, FULL)),
-            Scene::Times(..) => {}
+            Scene::Times(..) | Scene::Movie(_) => {}
         }
     }
 }
@@ -151,7 +170,7 @@ mod tests {
         loop {
             show.draw(&mut out, |_| {});
             seen.push(light(&out));
-            if !show.step(&[], None, |_| {}) {
+            if !show.step(&[], None, true, |_| {}) {
                 break;
             }
         }
@@ -169,7 +188,7 @@ mod tests {
         show.draw(&mut out, |_| {});
         assert_eq!(row(&out), Some(before - 10));
         let mut ticks = show.tick;
-        while show.step(&[], None, |_| {}) {
+        while show.step(&[], None, true, |_| {}) {
             ticks += 1;
         }
         assert!((10_000..12_000).contains(&ticks), "{ticks}");

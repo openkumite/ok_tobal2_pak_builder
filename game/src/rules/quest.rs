@@ -2,6 +2,7 @@
 //! bosses and 15..199 correspond to Quest numbers 1..185. Acquiring data,
 //! seeing an opponent and earning control are separate operations.
 use super::fight::{HEALTH, PLAYABLE, QUEST_START, SECOND, STARTERS};
+use crate::movie;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -49,6 +50,8 @@ pub struct Progress {
     pub replay: Option<Replay>,
     /// The best times of a tournament.
     pub times: Vec<crate::times::Time>,
+    /// The movies seen, a bit for each.
+    pub movies: u32,
 }
 impl Default for Progress {
     fn default() -> Self {
@@ -68,6 +71,7 @@ impl Default for Progress {
             monster_vs: false,
             replay: None,
             times: crate::times::first(),
+            movies: 0,
         }
     }
 }
@@ -259,6 +263,10 @@ impl Progress {
         }
         if q.phase + 1 < q.boss_count() {
             q.phase += 1;
+            // (0x8008dae0: it is the same one, who turns into something else)
+            if matches!((q.dungeon, q.phase), (6, 2) | (7, 1)) {
+                q.movie = Some(movie::CHANGE);
+            }
             return;
         }
         match q.dungeon {
@@ -281,6 +289,7 @@ impl Progress {
                 q.pack.keys |= 1 << 7;
                 q.reset();
                 q.dungeon = DUNGEONS.len();
+                q.movie = Some(movie::QUEST);
             }
             _ => {
                 q.defeated |= 1 << q.cell;
@@ -335,6 +344,9 @@ pub struct Quest {
     /// In the hole that leads down.
     #[serde(skip)]
     pub fell: bool,
+    /// A movie to show now.
+    #[serde(skip)]
+    pub movie: Option<usize>,
     /// How high above the floor, while falling to it.
     #[serde(skip)]
     pub drop: i32,
@@ -389,6 +401,7 @@ impl Quest {
             pushes: [0; 2],
             passed: false,
             fell: false,
+            movie: None,
             drop: 0,
             found: None,
             worn: [None; 5],
@@ -605,6 +618,8 @@ mod tests {
                     p.victory(enemy, 100, None);
                     // (some change their shape)
                     let q = p.quest.as_ref().context("Quest")?;
+                    let turns = last && matches!((q.dungeon, phase), (6, 1) | (7, 0));
+                    assert_eq!(q.movie == Some(movie::CHANGE), turns);
                     if last && q.phase == phase || q.finished() {
                         break;
                     }
@@ -687,12 +702,14 @@ mod tests {
         let (_, _, _, home) = world::doors(37, 0, &[])[0];
         assert_eq!((home.place, q.gate(&home)), (Place::Town, Gate::Ask("Use\nBarrier?".into())));
         q.travel(home);
+        assert_eq!(q.movie.take(), Some(movie::SEAL));
         shut(q, Place::Land(9), dungeon(6));
         q.pack.levels = [9; 8];
         open(q, Place::Town, dungeon(7));
         assert_eq!(q.pack.levels, [1; 8]);
         beat(&mut p, town)?;
-        assert!(p.quest.context("Quest")?.finished());
+        let q = p.quest.context("Quest")?;
+        assert!(q.finished() && q.movie == Some(movie::QUEST));
         assert!(p.controlled.is_superset(&[13, 14, monster(1), monster(10)].into_iter().collect()));
         Ok(())
     }

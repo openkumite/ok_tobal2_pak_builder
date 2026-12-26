@@ -2,6 +2,7 @@
 use super::field::{distance, Event, Place, Point, Villager};
 use super::items::{self, Item, SHELF};
 use super::{board, ground, Quest, DUNGEONS};
+use crate::movie;
 use ok_tobal2_converter::{
     quest::{self, TILE},
     rules::Door,
@@ -230,6 +231,9 @@ impl Quest {
             self.pack.keys |= 1 << self.dungeon;
         }
         let keep = self.face;
+        if (self.place, way.place) == (Place::Land(BARRIER), Place::Town) {
+            self.movie = Some(movie::SEAL);
+        }
         self.visit(way.place);
         if way.place == Place::Dungeon {
             // (the shops have other things after it, 0x800958dc)
@@ -352,6 +356,8 @@ impl Quest {
         if let Some((relic, at)) = rock(self.dungeon)
             && !self.holds(relic)
         {
+            // (0x80096b60 shows none)
+            self.movie = (relic != 116).then_some(movie::ROCK);
             self.litter.push((Item::new(relic), at));
         }
     }

@@ -5,6 +5,7 @@ use super::{
     menu::{Menu, Screen, DUMMIES, TITLES},
     raster::{Frame, Page, W},
 };
+use crate::movie;
 use crate::rules::{
     fight::{QUEST_START, STARTERS},
     quest::{CLOCK, LEVELS},
@@ -307,6 +308,7 @@ fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
         Screen::Explore => return,
         Screen::Setup => "SETTING",
         Screen::Collection => "MONSTER LIST",
+        Screen::Movies => "MOVIE",
         _ => "OPTION MODE",
     };
     let x = (W - heading.len() * 17) / 2;
@@ -353,12 +355,14 @@ fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
             ("EXIT", String::new()),
         ],
         Screen::Quest => vec![("NEW GAME", String::new()), ("CONTINUE", String::new()), ("EXIT", String::new())],
+        Screen::Movies => vec![(movie::hero(m.film).map_or_else(|| movie::NAMES[m.film], |slot| m.name(slot)), String::new()), ("EXIT", String::new())],
         Screen::Replace => vec![("REPLACE QUEST", String::new()), ("CANCEL", String::new())],
         _ => vec![
             ("GAME SETUP", String::new()),
-            ("REPLAY", if p.replay.is_none() { none } else { "VS".into() }),
+            ("REPLAY", if p.replay.is_none() { none.clone() } else { "VS".into() }),
             ("MONSTER LIST", String::new()),
             ("TRAINING", DUMMIES[m.dummy].to_owned()),
+            ("MOVIE", if m.movies { String::new() } else { none }),
             ("TITLE SCREEN", String::new()),
         ],
     };
@@ -366,7 +370,7 @@ fn panel(out: &mut Frame, mem: &Vram, m: &Menu) {
         let y = 134 + i * 34;
         let disabled = match m.screen {
             Screen::Quest => i < 2 && (!m.adventure.available || !m.full() || (i == 1 && p.quest.is_none())),
-            Screen::Options => i == 1 && p.replay.is_none(),
+            Screen::Options => (i == 1 && p.replay.is_none()) || (i == 4 && !m.movies),
             _ => false,
         };
         if m.cursor == i {
