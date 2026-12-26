@@ -381,6 +381,8 @@ struct Blow {
     stun: Option<u8>,
     /// The reaction is the strike's own, whatever becomes of the other one.
     own: bool,
+    /// Who falls by it stays where it lands.
+    stops: bool,
 }
 
 #[derive(Clone)]
@@ -687,7 +689,7 @@ impl Library {
             }
             clips.insert(key, clip.into());
         }
-        for key in [4, 6, 7, 58, 61, 264, 265, pair::STAGGER.0].into_iter().chain(STEPS.ids()).chain(STOP) {
+        for key in [4, 6, 7, 58, 61, 264, 265, pair::STAGGER.0].into_iter().chain(STEPS.ids()).chain(STOP).chain(Some(hop::TUCKED).filter(|id| shared.ids().contains(id))) {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?.into());
         }
         for id in Deed::ALL.map(Deed::clip).into_iter().chain([field::PULL, field::PUSH, field::CLIMB]).filter(|id| shared.ids().contains(id)) {
@@ -772,10 +774,14 @@ pub struct Fighter {
     /// Ticks that a counter adds, and whether the row of hits began with one or from behind.
     bonus: i32,
     opened: bool,
+    /// It slides no further, once it is on the ground.
+    stops: bool,
     /// It holds its guard: whether low.
     shield: Option<bool>,
     /// It pressed in time to break its fall, and it springs up: the ticks it waits after that.
     tuck: Option<tumble::Tuck>,
+    /// A low strike comes from near.
+    swept: bool,
     /// How it lies on the ground.
     down: Option<lying::Down>,
     springs: Option<usize>,
@@ -942,9 +948,11 @@ impl Fighter {
             regain: 0,
             bonus: 0,
             opened: false,
+            stops: false,
             shield: None,
             tuck: None,
             down: None,
+            swept: false,
             springs: None,
             taken: 0,
             air: None,
@@ -1142,7 +1150,7 @@ impl Fighter {
             self.source.swing(turn);
         }
         (self.offset, self.wheel) = (front, 0.);
-        (self.tuck, self.springs, self.down) = (None, None, None);
+        (self.tuck, self.springs, self.down, self.stops) = (None, None, None, false);
         self.blend = if state == State::Hit { 2 } else { 4 };
         self.state = state;
         self.id = id;
@@ -1344,6 +1352,7 @@ impl Fighter {
         }
         let taken = match self.fallen() {
             Some(false) => return,
+            Some(true) if self.stops => STANDING,
             Some(true) if self.beyond(EDGE - BRINK) => EDGED,
             Some(true) => LYING,
             None => STANDING,
@@ -1700,7 +1709,7 @@ impl Fighter {
         };
         let juggled = enemy.air.is_some();
         // (one who is hit with a foot in the air during its startup falls, 0x8004eb84)
-        let trips = melee && counter && !juggled && !hit.guarded && !self.chain && !impact.drops[1] && !enemy.stands();
+        let trips = melee && counter && !juggled && !hit.guarded && !self.chain && !impact.drops[1] && !motion.force.firm && !enemy.stands();
         let (row, back) = match (juggled, trips) {
             (true, _) => (impact.juggle.row, enemy.falls_forward()),
             (_, true) => (impact.trips.0, enemy.stoops()),
@@ -1740,6 +1749,7 @@ impl Fighter {
             extra: motion.force.extra,
             stun: motion.force.chained.filter(|_| melee && self.chain),
             own: answer.is_some(),
+            stops: melee && motion.force.stops,
         }
     }
     /// Is its strike over?
@@ -1802,6 +1812,7 @@ impl Fighter {
         let known = |id: &u16| self.library.clips.contains_key(id);
         let id = fall.or(shock).filter(known).or(b.reaction.filter(known)).unwrap_or(if last { 4 } else { 58 });
         self.begin(id, if self.hp == 0 { State::Down } else { State::Hit });
+        self.stops = b.stops;
         let clip = &self.library.clips[&id];
         let height = |p: &Pose| p.points[0].y;
         let floors = if falls { self.daze.floors(raw) } else { 0 };
@@ -2176,6 +2187,7 @@ impl Fight {
             let away = (self.players[i].pos - foe.pos).normalize_or(foe.chest()).dot(foe.chest()) < std::f32::consts::FRAC_1_SQRT_2;
             self.players[i].foe = (foe.hp > 0 && !foe.dazed(), away);
             self.players[i].prey = self.players[i].prey(&self.players[1 - i]);
+            self.players[i].swept = self.players[1 - i].sweeps(&self.players[i]);
             self.players[i].advance(pads[i], pos[1 - i]);
         }
         for i in 0..2 {

@@ -11,6 +11,9 @@ const LATE: [(usize, usize); 2] = [(21, 260), (31, 261)];
 const SMALL: [(usize, usize); 2] = [(6, 262), (16, 263)];
 /// Who guards just before it leaves the ground does this instead, by where the opponent is.
 const TWISTS: usize = 264;
+/// The same jump with the legs drawn up, over a low strike from so near (0x8003d8e8).
+pub(super) const TUCKED: u16 = 681;
+const NEAR: f32 = 2048.;
 /// Who lets go of the button before this frame jumps low, from the next one on.
 const TAPPED: usize = 9;
 const LOWERS: usize = 6;
@@ -111,6 +114,11 @@ impl Fighter {
         }
         Some((id, hop))
     }
+    /// It strikes low, and this one is near enough to draw its legs up in a jump.
+    pub(super) fn sweeps(&self, other: &Self) -> bool {
+        let clip = &self.library.clips[&self.id];
+        self.state == State::Strike && clip.damage > 0 && clip.height == 2 && self.pos.distance(other.pos) < NEAR
+    }
     /// Another clip in the same jump.
     fn within(&mut self, id: u16, state: State) {
         let (hop, air) = (self.hop, self.air);
@@ -171,6 +179,11 @@ impl Fighter {
                 (self.hop, self.air, self.state) = (None, None, State::Idle);
                 return false;
             }
+        }
+        if hop.flies && self.swept && self.state == State::Jump && self.id != TUCKED && button.is_none() && library.clips.contains_key(&TUCKED) {
+            self.within(TUCKED, State::Jump);
+            (self.frame, self.hop) = (now, Some(hop));
+            return true;
         }
         let side = self.sector((other - self.pos).normalize_or(self.face));
         if press & 8 != 0
@@ -269,6 +282,33 @@ mod tests {
         let far = way(&mut fight()?, run.into_iter().flatten().chain(hold(Pad { right: true, ..UP }, 20)).chain(hold(REST, 90)));
         println!("{far:?}");
         assert!(far.0 > high.0 + 100.);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn it_draws_its_legs_up_over_a_low_strike() -> Result<()> {
+        for tucks in [true, false] {
+            let mut f = fight()?;
+            (f.players[0].pos.x, f.players[1].pos.x) = (-600., 600.);
+            let (mut ids, mut last) = (vec![], f.players[0].pose.points[0]);
+            for t in 0..70 {
+                if t == 14 {
+                    let strikes = f.players[1].library.clips.iter().find(|(_, c)| c.damage > 0 && c.flags & 0x200 != 0 && (c.height == 2) == tucks && c.startup > 6 && c.arc.is_none());
+                    let id = *strikes.context("no strike")?.0;
+                    f.players[1].begin(id, State::Strike);
+                    assert_eq!(f.players[1].library.clips[&id].height == 2, tucks, "{id}");
+                }
+                f.step([if t < 12 { UP } else { REST }, Pad::default()]);
+                let p = &f.players[0];
+                assert!((p.pose.points[0].y - last.y).abs() < 220., "a leap at {t}, {}", p.id);
+                last = p.pose.points[0];
+                if ids.last() != Some(&p.id) {
+                    ids.push(p.id);
+                }
+            }
+            assert_eq!(ids.contains(&TUCKED), tucks, "{ids:?}");
+            assert!(f.players[0].hop.is_none());
+        }
         Ok(())
     }
     #[test]

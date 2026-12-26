@@ -75,10 +75,10 @@ impl Fight {
     /// The strike of this one is caught before it does anything.
     pub(super) fn parry(&mut self, by: usize) -> bool {
         let [a, b] = [by, 1 - by].map(|i| &self.players[i]);
-        if !b.alert(a) {
+        let (strike, clip) = (&a.library.clips[&a.id], &b.library.clips[&b.id]);
+        if strike.force.sure || !b.alert(a) {
             return false;
         }
-        let (strike, clip) = (&a.library.clips[&a.id], &b.library.clips[&b.id]);
         let (kind, low) = (strike.kind, strike.height == 2);
         if clip.flags & PARRIES != 0
             && low == b.stoops()
@@ -110,7 +110,7 @@ impl Fight {
         let clip = &b.library.clips[&b.id];
         let (from, id, takes) = if strike.counter.seizes && a.sees(b) {
             (by, strike.pair.and_then(|p| p.next), true)
-        } else if clip.flags & COUNTERS != 0 && b.alert(a) && low == clip.counter.low {
+        } else if clip.flags & COUNTERS != 0 && !strike.force.sure && b.alert(a) && low == clip.counter.low {
             let id = if low { b.library.throw(TRIPPED[usize::from(strike.impact.angle & 4095 >= 2048)]) } else { b.library.answer(&COUNTERED, strike.kind) };
             // (a low one does nothing, 0x8004da2c)
             (1 - by, id.filter(|_| low || strike.height == 1 || matches!(strike.kind, 1 | 2)), !low)

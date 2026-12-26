@@ -41,6 +41,11 @@ pub struct Force {
     pub answers: Vec<Answer>,
     /// The stun of one that is struck out of a hold (0x8004f210, command 0x2f).
     pub chained: Option<u8>,
+    /// Nobody can catch it (0x8004d738), one with a foot in the air does not fall by it (0x8004eb98), and who falls by
+    /// it slides no further than one who stands (0x8004ee74): bits 19, 23 and 18 of the word at 44.
+    pub sure: bool,
+    pub firm: bool,
+    pub stops: bool,
 }
 impl Force {
     pub fn read<'a>(lines: impl Iterator<Item = &'a [u8]>) -> Self {
@@ -56,6 +61,9 @@ impl Force {
                         force.changes.push(Change::Far { beyond, damage: far.into() });
                     }
                 }
+                [0x14, 19, ..] => force.sure = true,
+                [0x14, 23, ..] => force.firm = true,
+                [0x14, 18, ..] => force.stops = true,
                 [0x8f, damage, from, ..] => force.changes.push(Change::Late { from: from.into(), damage: damage.into() }),
                 [0x25, guard, hit, regain, fall, counter, late, counters, ..] => {
                     let [guard, hit, regain, fall, counter, late, counters] = [guard, hit, regain, fall, counter, late, counters].map(|v| i32::from(v.cast_signed()));
@@ -157,6 +165,25 @@ mod tests {
         assert_eq!(force.extra, Extra { guard: 4, hit: -10, regain: 0, fall: 0, counter: [-6, -7], counters: 3 });
         assert_eq!(force.answers, [Answer { side: 3, up: 100, push: 30, id: 551, counter: false, throws: false }]);
         assert_eq!(force.chained, Some(0x23));
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn who_falls_by_some_strikes_slides_no_further() -> Result<()> {
+        let far = |stops: bool| -> Result<f32> {
+            let mut f = fight([0, 1])?;
+            let b = &mut f.players[1];
+            (b.pos, b.slide) = (Vec2::ZERO, Vec2::X * 60.);
+            b.begin(4, State::Hit);
+            (b.stun, b.stops) = (60, stops);
+            (0..120).for_each(|_| b.advance(Pad::default(), Vec2::X * -3000.));
+            Ok(b.pos.x)
+        };
+        let [slides, stops] = [far(false)?, far(true)?];
+        assert!(stops > 0. && slides > stops + 300., "{slides} {stops}");
+        let f = Fight::matchup(&std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("OK_TOBAL2_EXPORT")?), [5, 4].map(Pick::first))?;
+        let force = |slot: usize, id: u16| &f.players[slot].library.clips[&id].force;
+        assert!(force(0, 4115).stops && force(1, 3640).firm && !force(1, 3640).sure);
+        Ok(())
     }
     fn fight(slots: [usize; 2]) -> Result<Fight> {
         kumite_sdk::set_handler(|_| Some(vec![]));
