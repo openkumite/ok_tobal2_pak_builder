@@ -63,7 +63,15 @@ impl Fighter {
     /// The way out of this fall, and the ticks until it meets the ground.
     fn way_out(&self) -> Option<(Tumble, usize)> {
         let clip = &self.library.clips[&self.id];
-        let (lands, _) = clip.lands.filter(|_| self.state == State::Hit && self.hp > 0 && !self.dazed() && self.tuck.is_none())?;
+        // (a few throws let their victim do it too, 0x8002eec0)
+        let lands = match self.state {
+            State::Hit => clip.lands?.0,
+            State::Paired => clip.pair?.lands,
+            _ => return None,
+        };
+        if self.hp <= 0 || self.dazed() || self.tuck.is_some() {
+            return None;
+        }
         let out = *clip.tumbles.all.iter().rev().find(|t| t.from <= self.frame && self.library.clips.contains_key(&t.id))?;
         let left = lands.checked_sub(self.frame).filter(|&left| left > 0)?;
         match (self.air, clip.arc) {
@@ -75,14 +83,23 @@ impl Fighter {
     pub(super) fn due(&self) -> Option<usize> {
         self.way_out().map(|w| w.1)
     }
-    /// One tick of a fall. Whether it springs up now.
-    pub(super) fn tumbles(&mut self) -> bool {
+    /// It takes a press of now.
+    pub(super) fn tucks(&mut self) {
         if self.presses.both(PAUSE)
             && let Some((out, left)) = self.way_out()
         {
             let id = if out.id == ROLLS[0] && left < CLOSE && self.library.clips.contains_key(&ROLLS[1]) { ROLLS[1] } else { out.id };
             self.tuck = Some(Tuck { id, waits: if left < PROMPT { 0 } else { left }, height: out.height });
         }
+    }
+    /// It springs up now.
+    pub(super) fn springs_up(&mut self, tuck: Tuck) {
+        self.begin(tuck.id, State::Rise);
+        (self.springs, self.up, self.taken, self.stun) = (Some(tuck.waits), 1., 0, 0);
+    }
+    /// One tick of a fall. Whether it springs up now.
+    pub(super) fn tumbles(&mut self) -> bool {
+        self.tucks();
         let Some(tuck) = self.tuck.filter(|_| self.state == State::Hit) else {
             self.tuck = None;
             return false;
@@ -93,8 +110,7 @@ impl Fighter {
             None => clip.lands.is_some_and(|(at, _)| self.frame + 1 >= at),
         };
         if meets {
-            self.begin(tuck.id, State::Rise);
-            (self.springs, self.up, self.taken, self.stun) = (Some(tuck.waits), 1., 0, 0);
+            self.springs_up(tuck);
         }
         meets
     }
@@ -180,6 +196,29 @@ mod tests {
         let (_, early, _) = stands_after(4, Some(12), Pad::default())?;
         assert!(soon < early && early < long, "{soon} {early} {long}");
         assert_eq!(early - soon, 12);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn one_can_spring_up_out_of_some_throws() -> Result<()> {
+        // Two of Ill's, who hold for so long.
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("OK_TOBAL2_EXPORT")?);
+        for (throw, press, end) in [(4730, true, 555), (4732, true, 557), (4730, false, 0)] {
+            let mut f = Fight::matchup(&root, [6, 0].map(Pick::first))?;
+            f.training = false;
+            assert!(f.players[0].library.clips.contains_key(&throw), "no {throw}");
+            assert!(f.seize(0, throw));
+            let mut clips = vec![];
+            for _ in 0..150 {
+                let pad = if press && f.players[1].due() == Some(3) { BOTH } else { Pad::default() };
+                f.step([Pad::default(), pad]);
+                if clips.last() != Some(&f.players[1].id) {
+                    clips.push(f.players[1].id);
+                }
+            }
+            assert!(f.players[1].hp < HEALTH && f.pair.is_none(), "{clips:?}");
+            assert_eq!(clips.contains(&end), press, "{clips:?}");
+        }
         Ok(())
     }
     #[test]

@@ -113,6 +113,8 @@ fn angle(units: u16) -> f32 {
 /// The falls of one who is beaten (0x8005062c), by where the blow goes: on, to one side and to the other. In each:
 /// hit on the trunk, on a leg, on the head or an arm. Entries of the fighter's command block.
 const FALLS: [[usize; 3]; 3] = [[152, 150, 149], [142, 147, 148], [141, 145, 146]];
+/// Ticks in which one who stands up still strikes out of the crouch.
+const RISES_IN: u8 = 6;
 /// How it gets up from its back and from its face.
 const RISES: [usize; 2] = [72, 86];
 /// The deepest one falls beside the ring, and how much larger the fight's units are than a stage's.
@@ -649,7 +651,7 @@ impl Library {
             })
         });
         let holds = pair::HOLDS.map(entry);
-        let wrestling: BTreeMap<_, _> = pair::entries().map(|i| (i, entry(i))).filter(|(_, id)| known(id)).collect();
+        let wrestling: BTreeMap<_, _> = pair::entries().map(|i| (i, entry(i))).filter(|(i, id)| known(id) || pair::FOREIGN.contains(i)).collect();
         pending.extend(grabs.iter().flatten().chain(&holds).chain(wrestling.values()).filter(|id| known(id)));
         let lying = lying::Lying::read(entry, known);
         pending.extend(lying.ids().filter(known));
@@ -798,6 +800,8 @@ pub struct Fighter {
     /// How much bigger than usual it is: potions of Quest change that.
     pub grown: f32,
     pub low: bool,
+    /// So many ticks ago it crouched.
+    rose: u8,
     side: f32,
     prev: u8,
     /// The buttons it pressed in this tick.
@@ -933,6 +937,7 @@ impl Fighter {
             history: History::default(),
             connected: false,
             low: false,
+            rose: u8::MAX,
             stun: 0,
             regain: 0,
             bonus: 0,
@@ -1422,6 +1427,7 @@ impl Fighter {
         self.prev = p.buttons;
         self.tap = press;
         self.presses.note(p, self.history.held(), press);
+        self.rose = if self.low { 0 } else { self.rose.saturating_add(1) };
         self.calms();
         self.suffer(p);
         self.grip();
@@ -1554,13 +1560,15 @@ impl Fighter {
                 self.aim = dir;
             }
             self.low = p.down && p.buttons & 8 != 0;
+            // (right after it stood up it strikes as if it still crouched, 0x8003a3c4)
+            let stoops = self.low || self.rose <= RISES_IN;
             let mut wheel = 0.;
             let mut hop = if attack.is_none() && press & hop::JUMP != 0 && p.buttons & 8 == 0 { self.springs() } else { None };
             let (id, state) = if let Some((button, row)) = attack {
                 let side = self.sector(self.aim);
                 let guarded = p.buttons & 8 != 0;
                 self.pounces = button == 1 && guarded && self.history.taps()[1] & combo::AHEAD != 0 && self.prey.is_some();
-                let row = self.library.attacks[usize::from(self.low)][row + usize::from(guarded && row != 2)];
+                let row = self.library.attacks[usize::from(stoops)][row + usize::from(guarded && row != 2)];
                 let ordinary = row[side];
                 let low = usize::from(self.low);
                 let running = self.runs_ahead() && side == 0;
@@ -1988,7 +1996,8 @@ impl Fight {
             let clips = &players[i].library.clips;
             let mates = clips.values().filter_map(|m| m.pair).map(|p| p.mate).filter(|id| clips.contains_key(id));
             let thrown = clips.values().filter(|m| m.flags & timing::THROWN != 0).flat_map(|m| m.moments.clips());
-            let mates = mates.chain(thrown).chain(clips.values().flat_map(|m| m.counter.others())).filter(|id| !players[j].library.clips.contains_key(id));
+            let foreign = pair::FOREIGN.iter().filter_map(|entry| players[i].library.wrestling.get(entry).copied()).filter(|id| clips.contains_key(id));
+            let mates = mates.chain(foreign).chain(thrown).chain(clips.values().flat_map(|m| m.counter.others())).filter(|id| !players[j].library.clips.contains_key(id));
             let mates = mates.collect::<std::collections::BTreeSet<_>>();
             let shape = players[j].shape.clone();
             let bank = entries[picks[i].slot].bank;
@@ -3219,6 +3228,22 @@ mod roster_tests {
             }
         }
         assert!(missed.is_empty(), "{missed:?}");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn one_who_just_stood_up_strikes_out_of_the_crouch() -> Result<()> {
+        let strike = |wait: usize| -> Result<u16> {
+            let mut f = tests::exported()?;
+            let a = &mut f.players[0];
+            let far = Vec2::X * 5000.;
+            (0..20).for_each(|_| a.advance(Pad { down: true, buttons: 8, ..Pad::default() }, far));
+            assert!(a.low);
+            (0..wait).for_each(|_| a.advance(Pad::default(), far));
+            a.advance(Pad { buttons: 1, ..Pad::default() }, far);
+            Ok(a.id)
+        };
+        assert_eq!([0, 5, 6, 7, 20].map(|n| strike(n).unwrap_or(0)), [1082, 1082, 1082, 1112, 1112]);
         Ok(())
     }
     #[test]
