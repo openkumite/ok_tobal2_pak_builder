@@ -385,7 +385,7 @@ impl MatchScene {
         // The line of text leaves the corner of the map free.
         let bar = |out: &mut Frame, s: &str| if chart.is_some() { bar_in(out, 306, s) } else { bar(out, s) };
         if let Some(plots) = &chart {
-            map(out, &self.hud, plots, field.width, q, tick);
+            map(out, &self.hud, plots, field.width, [352, 336], &[(q, None)], tick);
         }
         out.rect([10, 65, 196, 17], [165, 170, 186]);
         out.rect([12, 67, 192, 13], [23, 16, 23]);
@@ -564,12 +564,11 @@ fn bar_in(out: &mut Frame, width: usize, s: &str) {
     window(out, 34, 411, width, 37);
     text(out, 34 + width / 2 - 17 * s.len().min(width / 17 - 2) / 2, 422, s, WHITE);
 }
-/// The map of a floor, and on it the hero as an arrow (0x8006ac04).
-fn map(out: &mut Frame, mem: &Vram, plots: &[Plot], width: usize, q: &Quest, tick: u32) {
-    const AT: [i32; 2] = [352, 336];
+/// The map of a floor, and on it the hero as an arrow (0x8006ac04). Those of a party have a color of their own.
+fn map(out: &mut Frame, mem: &Vram, plots: &[Plot], width: usize, from: [i32; 2], heroes: &[(&Quest, Option<[u8; 3]>)], tick: u32) {
     let size = if width < 17 { 8 } else { 5 };
     for plot in plots {
-        let [x, y] = [0, 1].map(|i| AT[i] + plot.at[i] * size);
+        let [x, y] = [0, 1].map(|i| from[i] + plot.at[i] * size);
         out.block([x, y], [size; 2], if plot.shaft { [255, 0, 0] } else { [0, 0, 80] });
         let far = size - 1;
         let lines = [([x, y], [size, 1]), ([x, y], [1, size]), ([x, y + far], [size, 1]), ([x + far, y], [1, size])];
@@ -581,16 +580,19 @@ fn map(out: &mut Frame, mem: &Vram, plots: &[Plot], width: usize, q: &Quest, tic
             }
         }
     }
-    let middle = Vec2::from_array([0, 1].map(|i| (AT[i] + size / 2 + (q.pos[i] * size).div_euclid(TILE)) as f32));
-    let ahead = coords(q.face).normalize_or(Vec2::NEG_Y);
     let pulse = (tick << 3 & 255) as f32;
-    let corner = |by: Vec2, color| {
-        let at = middle + by;
-        raster::Vertex { pos: Vec3::new(at.x, at.y, 1.), uv: Vec2::ZERO, color }
-    };
-    let back = Vec3::new(255., pulse, pulse);
     out.clear_depth();
-    out.triangle(mem, None, [corner(ahead * 9., Vec3::new(pulse, 255., 255.)), corner((-ahead + ahead.perp()) * 5., back), corner((-ahead - ahead.perp()) * 5., back)]);
+    for (q, color) in heroes {
+        let middle = Vec2::from_array([0, 1].map(|i| (from[i] + size / 2 + (q.pos[i] * size).div_euclid(TILE)) as f32));
+        let ahead = coords(q.face).normalize_or(Vec2::NEG_Y);
+        let corner = |by: Vec2, color| {
+            let at = middle + by;
+            raster::Vertex { pos: Vec3::new(at.x, at.y, 1.), uv: Vec2::ZERO, color }
+        };
+        let own = color.map(|c| Vec3::from_array(c.map(f32::from)));
+        let (tip, back) = (own.unwrap_or(Vec3::new(pulse, 255., 255.)), own.unwrap_or(Vec3::new(255., pulse, pulse)));
+        out.triangle(mem, None, [corner(ahead * 9., tip), corner((-ahead + ahead.perp()) * 5., back), corner((-ahead - ahead.perp()) * 5., back)]);
+    }
 }
 /// The corners of a window: at the top on the left and on the right, then below (0x800f8ea6, 0x800a2d34).
 const BLUES: [[u8; 3]; 4] = [[0, 0, 200], [0, 0, 159], [0, 0, 80], [0, 0, 68]];
@@ -665,6 +667,8 @@ fn list_with_width(out: &mut Frame, items: &[&str], active: usize, y: usize, wid
     }
 }
 
+/// The heroes of a party.
+const COLORS: [[u8; 3]; 4] = [GOLD, BLUE, [210, 250, 100], [255, 130, 200]];
 impl MatchScene {
     pub(crate) fn party_frame(&mut self, root: &Path, party: &crate::party::Party, art: &mut crate::art::Art) -> Result<&[Pixel]> {
         use crate::rules::fight::STARTERS;
@@ -746,9 +750,8 @@ impl MatchScene {
             if a.hp == 0 && g.ended == 0 {
                 continue;
             }
-            let shift = world(places[i] - a.pos);
             let quest = heroes.get(i).and_then(|m| m.progress.quest.as_ref());
-            let shift = shift + Vec3::Y * quest.filter(|_| walking).map_or(0., |q| q.drop as f32);
+            let shift = world(places[i] - a.pos) + Vec3::Y * quest.filter(|_| walking).map_or(0., |q| (q.height + q.drop) as f32 - ground);
             body.hidden = quest.is_some_and(|q| q.pack.status.hidden > 0);
             body.draw_pose(out, a, &self.stage.lights, |v| project(v + shift));
         }
@@ -769,10 +772,29 @@ impl MatchScene {
             let tag = project(a.target(3) + shift + Vec3::Y * if walking { 870. } else { 480. });
             if tag.z > 1. && (14.0..490.).contains(&tag.x) && (52.0..450.).contains(&tag.y) {
                 let name = if !heroes.is_empty() && i == heroes.len() { "CPU".into() } else { format!("P{}", i + 1) };
-                small(out, tag.x as usize - 8, tag.y as usize, &name, [GOLD, BLUE, [210, 250, 100], [255, 130, 200], WHITE][i]);
+                small(out, tag.x as usize - 8, tag.y as usize, &name, COLORS.get(i).copied().unwrap_or(WHITE));
             }
         }
         self.blade.blades(out, &self.stage.lights, &g.missiles, project);
+        for ((m, cast), a) in heroes.iter().zip(party.casts()).zip(&g.players) {
+            let (Some(q), Some(field), Some(room)) = (&m.progress.quest, &m.adventure.field, &mut self.room) else { continue };
+            room.litter(out, q, field, &self.stage.lights, &view);
+            let here = raised(q.pos, (q.height + q.drop) as f32);
+            room.missiles(out, &self.hud, cast, std::iter::once(a), &self.stage.lights, |p| view.over(here + p));
+            for (at, thing) in m.adventure.air.iter().filter_map(|p| Some((p.pos + Vec3::Y * field.height(p.lies()?.1) as f32, p.thing?))) {
+                if let Some(mesh) = room.things.get_mut(usize::from(thing.kind)) {
+                    mesh.lay(out, &self.stage.lights, |p| view.over(at + p));
+                }
+            }
+            if let (Some((at, high, turn)), Some(mesh)) = (m.adventure.relic(), room.things.get_mut(RELIC)) {
+                let turn = glam::Quat::from_rotation_y(turn as f32 * std::f32::consts::TAU / 4096.);
+                mesh.lay(out, &self.stage.lights, |p| view.over(raised(at, high as f32) + turn * p));
+            }
+        }
+        if walking && let Some((field, plots)) = heroes[0].adventure.field.as_ref().and_then(|f| Some((f, f.chart()?))) {
+            let arrows: Vec<_> = heroes.iter().zip(COLORS).filter_map(|(m, color)| Some((m.progress.quest.as_ref()?, Some(color)))).collect();
+            map(out, &self.hud, &plots, field.width, [332, 62], &arrows, tick);
+        }
         match &mut self.room {
             Some(room) if !heroes.is_empty() => room.missiles(out, &self.hud, &g.missiles, g.players.iter(), &self.stage.lights, project),
             _ => {

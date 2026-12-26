@@ -1,6 +1,7 @@
 //! Controller-driven field interaction and inventory screens.
 use super::{shift, Action, Key, Menu, Screen};
 use crate::rules::fight::{
+    hop::JUMP,
     missile::{self, Deed, Missiles, Projectile},
     Fighter,
 };
@@ -16,7 +17,7 @@ use crate::rules::{
         Quest,
     },
 };
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use ok_pak_common::input::Pad;
 use std::path::{Path, PathBuf};
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -83,6 +84,30 @@ impl Adventure {
     /// The relic that flies to the barrier: where, how high, and how far it has turned.
     pub fn relic(&self) -> Option<([i32; 2], i32, i32)> {
         world::relic(self.sealing?.0)
+    }
+    /// The walls of the room of a fight push one who has moved, or keep him where he was (0x8009e898).
+    pub fn confine(&self, actor: &mut Fighter, old: Vec2) {
+        let Some(field) = &self.field else { return };
+        let origin = Vec2::from_array(self.anchor.map(|v| v as f32));
+        let ground = field.height(self.anchor);
+        let free = |v: Vec2| {
+            let at = (origin + v).to_array().map(|x| x.round() as i32);
+            let (to, _) = field.settle(at, ground)?;
+            Some(if to == at { v } else { Vec2::from_array(to.map(|v| v as f32)) - origin })
+        };
+        let pos = actor.pos;
+        actor.pos = [pos, Vec2::new(pos.x, old.y), Vec2::new(old.x, pos.y)].into_iter().find_map(free).unwrap_or(old);
+    }
+    /// The same for what flies: it was there before.
+    pub fn bound(&self, missiles: &mut Missiles, flown: &[Vec3]) {
+        let Some(field) = &self.field else { return };
+        let origin = self.anchor.map(|v| v as f32);
+        // (a missile that is new or has changed its list is at most a step from a place in the room)
+        if flown.len() == missiles.all().count() {
+            for (p, old) in missiles.all_mut().zip(flown) {
+                p.collide(*old, |x, z| field.valid([origin[0] + x, origin[1] + z].map(|v| v.round() as i32)));
+            }
+        }
     }
     /// What is still in the air stays where the hero leaves.
     fn gather(&mut self, q: &mut Quest) {
@@ -254,7 +279,8 @@ impl Menu {
             }
         }
     }
-    /// One tick of a hero whose pad says where to go on the picture, as in a party.
+    /// One tick of a hero whose pad says where to go on the picture.
+    #[cfg(test)]
     pub fn field_tick(&mut self, pad: Pad) -> Action {
         self.field_go(|q, field| q.walk(field, i32::from(pad.right) - i32::from(pad.left), i32::from(pad.down) - i32::from(pad.up)))
     }
@@ -292,6 +318,42 @@ impl Menu {
                 hero.stay(rise as f32);
             }
         })
+    }
+    /// One tick of a hero where nobody fights, with the pad as seen from a camera with this heading.
+    pub fn roam(&mut self, hero: &mut Fighter, missiles: &mut Missiles, mut pad: Pad, yaw: i32) -> Action {
+        self.open_door(hero);
+        let at_door = self.at_door();
+        let mut from = [0; 2];
+        if let Some(q) = self.progress.quest.as_mut() {
+            if at_door {
+                q.face = (hero.face * eye::ROUND as f32).round().to_array().map(|v| v as i32);
+            }
+            from = q.pos;
+            hero.hp = q.hp.into();
+            hero.handle(&q.pack, &mut pad, q.roomy());
+            hero.grow(q.pack.status.bulk());
+            hero.face = glam::Vec2::from_array(q.face.map(|v| v as f32)).normalize_or(glam::Vec2::NEG_Y);
+        }
+        if let (Some(q), Some(field)) = (&self.progress.quest, &self.adventure.field) {
+            hero.ledge = pad.buttons & JUMP != 0 && field.ledge(q.pos, q.height, hero.face.to_array());
+        }
+        let by = hero.stroll(pad, yaw);
+        if let Some(q) = &mut self.progress.quest {
+            // (a spell costs health here too)
+            q.hp = hero.hp as u16;
+        }
+        self.handle(hero, missiles);
+        let whole = |v: glam::Vec2| v.round().to_array().map(|v| v as i32);
+        let action = self.field_stride(whole(by), whole(hero.face * eye::ROUND as f32), hero);
+        // (the hero is on the next map then)
+        if at_door && !self.at_door() {
+            hero.stand();
+        }
+        if let (Some(q), Some(field)) = (&self.progress.quest, &self.adventure.field) {
+            let by = Vec3::new((q.pos[0] - from[0]) as f32, 0., (q.pos[1] - from[1]) as f32);
+            missiles.roam(by, |x, z| field.valid([q.pos[0] + x as i32, q.pos[1] + z as i32]));
+        }
+        action
     }
     /// One tick of the hero's hands where nobody fights, and of what they let go.
     pub fn handle(&mut self, hero: &mut Fighter, missiles: &mut Missiles) {

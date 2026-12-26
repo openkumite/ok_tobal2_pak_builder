@@ -154,3 +154,96 @@ fn a_party_meets_those_who_live_in_the_village() -> Result<()> {
     }
     Ok(())
 }
+
+/// Four heroes in a dungeon, or somewhere else.
+fn there(root: &Path, place: Place) -> Result<Party> {
+    let mut party = Party::new("");
+    party.rule = Rule::Quest;
+    let heroes = (0..4).map(|hero| {
+        let mut quest = Quest::new(hero, 1);
+        quest.visit(place);
+        Progress { quest: Some(quest), ..Default::default() }
+    });
+    party.resume(root, heroes.collect())?;
+    Ok(party)
+}
+#[test]
+#[ignore = "requires OK_TOBAL2_EXPORT"]
+fn heroes_of_a_party_run_jump_and_strike_each_for_himself() -> Result<()> {
+    kumite_sdk::set_handler(|_| Some(vec![]));
+    let root = PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+    let menu = menu(&root)?;
+    let mut p = there(&root, Place::Town)?;
+    let quest = |p: &Party, i: usize| p.heroes[i].progress.quest.clone().unwrap();
+    let from = [0, 1, 2, 3].map(|i| quest(&p, i));
+    let (mut rose, mut strikes) = ([false; 4], [false; 4]);
+    for tick in 0..90 {
+        let jump = Pad { buttons: JUMP, ..Default::default() };
+        let strike = Pad { buttons: u8::from(tick % 30 == 10) * 2, ..Default::default() };
+        let ways = [Pad { left: true, ..Default::default() }, Pad { right: true, ..Default::default() }];
+        let pads = [ways[tick / 20 % 2], if (1..20).contains(&tick) { jump } else { Default::default() }, strike, Default::default()];
+        p.step(&root, &menu, pads, 0)?;
+        assert_eq!(p.phase, Phase::Field, "{}", p.note);
+        for i in 0..4 {
+            rose[i] |= quest(&p, i).over != Over::Ground;
+            strikes[i] |= p.battle.as_ref().unwrap().players[i].hits_out();
+        }
+    }
+    assert_eq!((rose, strikes), ([false, true, false, false], [false, false, true, false]));
+    let went = [0, 1, 2, 3].map(|i| from[i].pos != quest(&p, i).pos);
+    assert!(went[0] && !went[3], "{went:?}");
+    Ok(())
+}
+#[test]
+#[ignore = "requires OK_TOBAL2_EXPORT"]
+fn a_party_has_one_map_and_fights_between_walls() -> Result<()> {
+    kumite_sdk::set_handler(|_| Some(vec![]));
+    let root = PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+    let menu = menu(&root)?;
+    let mut p = there(&root, Place::Dungeon)?;
+    p.step(&root, &menu, Default::default(), 0)?;
+    let charts = |p: &Party| p.heroes.iter().map(|m| m.adventure.field.as_ref().unwrap().chart().unwrap().len()).collect::<Vec<_>>();
+    let before = charts(&p);
+    let sites = p.heroes[0].adventure.field.as_ref().unwrap().sites.clone();
+    let stairs = sites.iter().find(|s| s.event == Event::Stairs).context("stairs")?;
+    p.heroes[2].adventure.field.as_mut().unwrap().step(stairs.at);
+    p.step(&root, &menu, Default::default(), 0)?;
+    let after = charts(&p);
+    assert!(after[0] > before[0] && after.iter().all(|n| *n == after[0]), "{before:?} {after:?}");
+    let mut p = there(&root, Place::Dungeon)?;
+    let monster = sites.iter().find(|s| matches!(s.event, Event::Encounter(_))).context("encounter")?;
+    p.heroes[3].progress.quest.as_mut().unwrap().pos = monster.at;
+    p.explore(&root, Default::default(), [0, 0, 0, 1])?;
+    assert_eq!(p.phase, Phase::Battle);
+    let mut spots = std::collections::BTreeSet::new();
+    for tick in 0..600 {
+        let way = Pad { left: tick % 120 < 60, right: tick % 120 >= 60, up: tick % 90 < 30, ..Default::default() };
+        p.step(&root, &menu, [way; 4], 0)?;
+        let Some(g) = p.battle.as_ref().filter(|_| p.phase == Phase::Battle) else { break };
+        let a = &p.heroes[0].adventure;
+        for f in &g.players {
+            let at = [0, 1].map(|i| a.anchor[i] + f.pos[i].round() as i32);
+            assert!(a.field.as_ref().unwrap().valid(at), "{tick}: {at:?}");
+            spots.insert(at.map(|v| v / 100));
+        }
+    }
+    assert!(spots.len() > 10);
+    Ok(())
+}
+#[test]
+#[ignore = "requires OK_TOBAL2_EXPORT"]
+fn a_party_sees_the_prologue_and_movies_but_not_online() -> Result<()> {
+    kumite_sdk::set_handler(|_| Some(vec![]));
+    let root = PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+    let m = menu(&root)?;
+    let mut p = select(&root, &m, Rule::Quest)?;
+    assert_eq!(p.film(), (true, None));
+    assert_eq!(p.film(), (false, None));
+    for (online, film) in [(false, Some(5)), (true, None)] {
+        p.heroes[2].progress.quest.as_mut().unwrap().movie = Some(5);
+        p.field(&root)?;
+        p.room = online.then_some(Online { host: true, connected: 4, seat: Some(0) });
+        assert_eq!(p.film(), (false, film));
+    }
+    Ok(())
+}

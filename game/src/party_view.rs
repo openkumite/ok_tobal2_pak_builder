@@ -17,6 +17,7 @@ fn panel(m: &Menu) -> String {
         return line.to_owned();
     }
     let desc = match a.panel {
+        Panel::Walk if q.at_feet().is_some() => return q.at_feet().map_or(String::new(), |(_, item)| format!("TAKE {}", bag.name(item))),
         Panel::Walk => return a.field.as_ref().and_then(|f| f.near(q)).map_or(q.place.name().to_owned(), |(_, e)| e.label().to_owned()),
         Panel::Talk => return a.lines.get(a.line).cloned().unwrap_or_default(),
         Panel::Ask(_) | Panel::Deal(_) => format!("{} {}", a.lines.first().map_or(String::new(), |l| l.replace('\n', " ")), ["YES", "NO"][n]),
@@ -134,6 +135,7 @@ impl Party {
                         let Some(q) = m.progress.quest.as_ref() else { continue };
                         rect(x, y, 306., 41., dark);
                         label(x + 6., y + 10., &format!("P{}    HP {}    FOOD {}    {} Mol", i + 1, q.hp, q.pack.stamina.div_ceil(4), q.pack.gold), 12., COLORS[i]);
+                        label(x + 206., y + 10., &q.pack.status.labels(), 12., GOLD);
                         let msg = panel(m);
                         if m.adventure.panel == Panel::Talk {
                             rect(x, 66. + (i / 2) as f32 * 137., 306., 126., dark);

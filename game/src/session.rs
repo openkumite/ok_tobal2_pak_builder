@@ -311,24 +311,13 @@ fn advance(f: &mut Fight, m: &Menu, input: [Pad; 2]) {
     let before = f.players.each_ref().map(|p| p.pos);
     let flown: Vec<_> = f.missiles.all().map(|p| p.pos).collect();
     f.step(input);
-    let Some(field) = m.adventure.field.as_ref().filter(|_| m.mode == Mode::Quest) else { return };
-    let origin = glam::Vec2::from_array(m.adventure.anchor.map(|v| v as f32));
-    let ground = field.height(m.adventure.anchor);
+    if m.mode != Mode::Quest {
+        return;
+    }
     for (actor, old) in f.players.iter_mut().zip(before) {
-        let free = |v: glam::Vec2| {
-            let at = (origin + v).to_array().map(|x| x.round() as i32);
-            let (to, _) = field.settle(at, ground)?;
-            Some(if to == at { v } else { glam::Vec2::from_array(to.map(|v| v as f32)) - origin })
-        };
-        let pos = actor.pos;
-        actor.pos = [pos, glam::Vec2::new(pos.x, old.y), glam::Vec2::new(old.x, pos.y)].into_iter().find_map(free).unwrap_or(old);
+        m.adventure.confine(actor, old);
     }
-    // (a missile that is new or has changed its list is at most a step from a place in the room)
-    if flown.len() == f.missiles.all().count() {
-        for (p, old) in f.missiles.all_mut().zip(flown) {
-            p.collide(old, |x, z| field.valid([origin.x + x, origin.y + z].map(|v| v.round() as i32)));
-        }
-    }
+    m.adventure.bound(&mut f.missiles, &flown);
 }
 
 #[cfg(test)]

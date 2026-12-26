@@ -1038,6 +1038,11 @@ impl Fighter {
         self.advance(pad, self.face * NEAR);
         std::mem::take(&mut self.pos)
     }
+    /// Whether it strikes.
+    #[cfg(test)]
+    pub fn hits_out(&self) -> bool {
+        self.state == State::Strike && self.hop.is_none()
+    }
     /// It opens a door and goes through. False if it has no clip for that.
     pub fn open_door(&mut self, clip: u16) -> bool {
         let can = self.library.clips.contains_key(&clip);

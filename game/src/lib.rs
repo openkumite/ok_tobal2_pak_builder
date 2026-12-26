@@ -19,10 +19,7 @@ mod times;
 mod view;
 use crate::rules::fight::hop::JUMP;
 use crate::rules::fight::missile::Deed;
-use crate::rules::{
-    fight::{self, catalog, Fight},
-    quest::eye,
-};
+use crate::rules::fight::{self, catalog, Fight};
 use anyhow::{Context, Result};
 use ending::{Asks, View, Win};
 use kumite_sdk::{button, Game, Input, Key, TouchButton, TouchPlace};
@@ -367,6 +364,13 @@ impl Play {
         }
         let place = self.place();
         self.play(input)?;
+        if let Some((begun, movie)) = self.party.as_mut().map(|p| p.film()) {
+            if let Some(movie) = movie {
+                self.watch(movie)?;
+            } else if begun {
+                self.show = show::Show::prologue(Path::new(ROOT))?;
+            }
+        }
         let movie = self.menu.movie.take().or_else(|| self.menu.progress.quest.as_mut()?.movie.take());
         if self.menu.screen == Screen::Champion && place.2 != Screen::Champion {
             // (one of the ten has a movie before it)
@@ -416,6 +420,7 @@ impl Play {
         match show.kind() {
             show::Kind::Movie(movie) => self.watched(movie, show.stopped())?,
             show::Kind::Prologue => self.watch(movie::TAGARO)?,
+            show::Kind::Staff if self.party.is_some() => {}
             show::Kind::Staff if self.menu.mode == Mode::Quest => self.menu.home(),
             show::Kind::Staff => {
                 let (ticks, slot) = (self.menu.time[0], self.menu.picks[0].slot);
@@ -559,6 +564,9 @@ impl Play {
                     self.sound.heard(Path::new(ROOT), arena, who, &p.heard);
                 }
             }
+            for (who, p) in (0..).zip(party.steps()) {
+                self.sound.heard(Path::new(ROOT), 0, who, &p.heard);
+            }
             if party.exit {
                 self.party = None;
                 kumite_sdk::release_keys();
@@ -589,38 +597,8 @@ impl Play {
             };
             self.spent &= pads[0].buttons;
             pad.buttons &= !self.spent;
-            let mut from = [0; 2];
-            self.menu.open_door(hero);
-            let at_door = self.menu.at_door();
-            if let Some(q) = self.menu.progress.quest.as_mut() {
-                if at_door {
-                    q.face = (hero.face * eye::ROUND as f32).round().to_array().map(|v| v as i32);
-                }
-                from = q.pos;
-                hero.hp = q.hp.into();
-                hero.handle(&q.pack, &mut pad, q.roomy());
-                hero.grow(q.pack.status.bulk());
-                hero.face = glam::Vec2::from_array(q.face.map(|v| v as f32)).normalize_or(glam::Vec2::NEG_Y);
-            }
-            if let (Some(q), Some(field)) = (&self.menu.progress.quest, &self.menu.adventure.field) {
-                hero.ledge = pad.buttons & JUMP != 0 && field.ledge(q.pos, q.height, hero.face.to_array());
-            }
-            let by = hero.stroll(pad, self.menu.adventure.eye.yaw);
-            if let Some(q) = &mut self.menu.progress.quest {
-                // (a spell costs health here too)
-                q.hp = hero.hp as u16;
-            }
-            self.menu.handle(hero, &mut self.fight.missiles);
-            let whole = |v: glam::Vec2| v.round().to_array().map(|v| v as i32);
-            let action = self.menu.field_stride(whole(by), whole(hero.face * eye::ROUND as f32), hero);
-            // (he is on the next map then)
-            if at_door && !self.menu.at_door() {
-                hero.stand();
-            }
-            if let (Some(q), Some(field)) = (&self.menu.progress.quest, &self.menu.adventure.field) {
-                let by = glam::Vec3::new((q.pos[0] - from[0]) as f32, 0., (q.pos[1] - from[1]) as f32);
-                self.fight.missiles.roam(by, |x, z| field.valid([q.pos[0] + x as i32, q.pos[1] + z as i32]));
-            }
+            let yaw = self.menu.adventure.eye.yaw;
+            let action = self.menu.roam(hero, &mut self.fight.missiles, pad, yaw);
             self.sound.heard(Path::new(ROOT), self.menu.arena, 0, &hero.heard);
             if self.menu.adventure.panel == Panel::Over && self.menu.adventure.timer == menu::adventure::GAME_OVER {
                 self.sound.play(Path::new(ROOT), sound::OVER);
