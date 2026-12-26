@@ -418,6 +418,10 @@ Hold Guard with up and right as this begins, and a winner of the ten dances inst
 its own (it is L2 with up and right on the PS1). The directional pad turns the camera, High moves it away and Low nearer
 (L1 and R1 there), and Start ends it.
 
+After the last match of a tournament the names of those who made the game go up the screen, for three minutes to song 19
+(records 11 and 8). Start ends it. A new Quest begins with a picture of the king's hall (record 1102). The CHAMPION screen
+after the names is ours: the original asks for three letters there if the time was good enough.
+
 The [panorama reader](../game/src/backdrop.rs) places the sky
 tiles separately from the arena mesh. They turn with the camera by the disc's
 own angles and repeat around the ring.

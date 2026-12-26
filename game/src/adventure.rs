@@ -52,6 +52,8 @@ const LESSON: std::ops::Range<usize> = 8..15;
 pub const GAME_OVER: u16 = 320;
 #[derive(Default)]
 pub struct Adventure {
+    /// A new Quest was begun in this tick.
+    pub begun: bool,
     root: PathBuf,
     pub available: bool,
     pub field: Option<Field>,
