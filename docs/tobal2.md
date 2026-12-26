@@ -414,6 +414,10 @@ other buttons make the time run faster. After it the game is over. The
 ten fighters move their faces to what they say, 30 times a second (records 512 to 599). A pak from before has no faces:
 build it again from the disc.
 
+Hold Guard with up and right as this begins, and a winner of the ten dances instead, for up to 27 seconds and to a song of
+its own (it is L2 with up and right on the PS1). The directional pad turns the camera, High moves it away and Low nearer
+(L1 and R1 there), and Start ends it.
+
 The [panorama reader](../game/src/backdrop.rs) places the sky
 tiles separately from the arena mesh. They turn with the camera by the disc's
 own angles and repeat around the ring.
@@ -481,7 +485,6 @@ What is our own and may differ from the PS1 game:
 - Polygon order (a depth buffer is used).
 - The effects of single moves (four clips have one), and where the sparks of a spell go by chance.
 - The place of the camera behind the character selection.
-- The longer dance some fighters have after a match is left out.
 - The camera and the walk of a party in Quest.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.
