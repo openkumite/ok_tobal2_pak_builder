@@ -15,7 +15,7 @@ pub const GAME: Game = Game {
     name: "Tobal 2",
     // (the builder's: OpenKumite offers a pak its new logic only when they differ)
     version: env!("CARGO_PKG_VERSION"),
-    data: 3,
+    data: 4,
     stage: Some("ALPHA"),
     inputs: &[Input {
         id: "tobal2",

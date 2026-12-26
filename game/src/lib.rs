@@ -148,6 +148,17 @@ impl Play {
         };
         (self.show.as_ref().map(show::Show::kind), self.party.is_some(), screen)
     }
+    /// The arena one is in, or the map of the Quest.
+    fn whereabouts(&self) -> (usize, Option<usize>) {
+        let room = |m: &Menu| m.adventure.field.as_ref().map(|f| f.room);
+        match &self.party {
+            Some(party) => {
+                let (_, heroes, arena, field, _) = party.drawing();
+                (arena, heroes.first().filter(|_| field).and_then(room))
+            }
+            None => (self.menu.arena, Some(&self.menu).filter(|m| m.mode == Mode::Quest && matches!(m.screen, Screen::Explore | Screen::Battle)).and_then(room)),
+        }
+    }
     /// The song of what is on the screen.
     fn song(&self) -> Song {
         if let Some(show) = &self.show {
@@ -422,6 +433,9 @@ impl Play {
         Ok(())
     }
     fn play(&mut self, input: &Input) -> Result<()> {
+        let (arena, room) = self.whereabouts();
+        self.sound.enter(arena, room);
+        self.sound.work(Path::new(ROOT));
         if let Some(show) = &mut self.show {
             let keys: Vec<_> = input.keys.iter().map(|(_, key)| *key).collect();
             let pads = input.pads.map(pad);
