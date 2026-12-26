@@ -63,6 +63,7 @@ mod pair;
 mod pounce;
 mod quit;
 mod timing;
+mod tumble;
 
 pub fn catalog(root: &Path) -> Result<Vec<Character>> {
     let path = root.join(CATALOG_FILE);
@@ -387,6 +388,7 @@ struct Motion {
     impact: Impact,
     /// What only it does to one it hits.
     force: force::Force,
+    tumbles: tumble::Tumbles,
     cast: Option<Cast>,
     frames: Vec<Pose>,
     links: Links,
@@ -483,7 +485,9 @@ impl Motion {
         let grips = disc.sounds.map(|t| t.lines(script).filter_map(hands::Grip::read).collect()).unwrap_or_default();
         let arc = Arc::read(script);
         let leap = disc.sounds.and_then(|t| t.lines(script).find_map(|line| if let [0x0c, from, to, ..] = *line { Some((from, to)) } else { None }));
-        let arc = arc.or_else(|| leap.and(disc.sounds)?.lines(script).find_map(Arc::read));
+        let tumbles = disc.sounds.map(|t| tumble::Tumbles::read(t.lines(script))).unwrap_or_default();
+        // (one that the pad moves in the air flies, too)
+        let arc = arc.or_else(|| disc.sounds.filter(|_| leap.is_some() || tumbles.moves())?.lines(script).find_map(Arc::read));
         let height = |p: &Pose| p.points[0].y;
         let ground = height(&frames[0]) * 0.35;
         let lands = (arc.is_some() || height(&frames[frames.len() - 1]) < ground).then(|| {
@@ -495,6 +499,7 @@ impl Motion {
         });
         Ok(Self {
             impact: Impact::read(play.action().script),
+            tumbles,
             force: disc.sounds.map(|t| force::Force::read(t.lines(script))).unwrap_or_default(),
             arc,
             leap,
@@ -759,6 +764,9 @@ pub struct Fighter {
     opened: bool,
     /// It holds its guard: whether low.
     shield: Option<bool>,
+    /// It pressed in time to break its fall, and it springs up: the ticks it waits after that.
+    tuck: Option<tumble::Tuck>,
+    springs: Option<usize>,
     /// Hits it took in a row.
     pub taken: u8,
     /// How high its middle is in the air, and how fast it goes up.
@@ -920,6 +928,8 @@ impl Fighter {
             bonus: 0,
             opened: false,
             shield: None,
+            tuck: None,
+            springs: None,
             taken: 0,
             air: None,
             hop: None,
@@ -1116,6 +1126,7 @@ impl Fighter {
             self.source.swing(turn);
         }
         (self.offset, self.wheel) = (front, 0.);
+        (self.tuck, self.springs) = (None, None);
         self.blend = if state == State::Hit { 2 } else { 4 };
         self.state = state;
         self.id = id;
@@ -1212,7 +1223,7 @@ impl Fighter {
     }
     /// Nothing hits one who lies or gets up.
     fn safe(&self) -> bool {
-        matches!(self.state, State::Down | State::Rise | State::Falling | State::Paired) || self.fallen() == Some(true)
+        matches!(self.state, State::Down | State::Falling | State::Paired) || self.state == State::Rise && self.springs.is_none() || self.fallen() == Some(true)
     }
     /// Turn to its aim, or first take a new one: this way. The opponent is that way.
     fn turn(&mut self, new: Option<Vec2>, dir: Vec2) {
@@ -1261,7 +1272,7 @@ impl Fighter {
     fn fly(&mut self) -> usize {
         let (now, clip) = (self.frame, &self.library.clips[&self.id]);
         let hops = self.hop.is_some_and(|h| h.aloft);
-        let Some(arc) = clip.arc.filter(|a| now < a.lands && (hops || matches!(self.state, State::Hit | State::Down) && now + 1 >= a.leaves)) else {
+        let Some(arc) = clip.arc.filter(|a| now < a.lands && (hops || self.springs.is_some() || matches!(self.state, State::Hit | State::Down) && now + 1 >= a.leaves)) else {
             self.air = None;
             return now;
         };
@@ -1285,7 +1296,7 @@ impl Fighter {
         if v <= 0. && over < 0. && (!hops || now >= arc.leaves) {
             self.air = None;
             // (it knocks out only after many hits in a row, and there is nothing to hit beside the ring)
-            if !hops && self.hp > 0 && !self.beyond(OUT) {
+            if !hops && self.springs.is_none() && self.hp > 0 && !self.beyond(OUT) {
                 self.hp = (self.hp - self.thud).max(i32::from(self.taken < BEATEN));
                 if self.hp == 0 {
                     self.state = State::Down;
@@ -1307,8 +1318,9 @@ impl Fighter {
         if matches!(self.state, State::Hit | State::Down) && self.library.clips[&self.id].arc.is_some_and(|a| self.frame < a.leaves) {
             return;
         }
+        let drives = self.drives();
         self.pos += self.slide;
-        if self.hop.is_some_and(|h| h.aloft) {
+        if drives || self.hop.is_some_and(|h| h.aloft) {
             return;
         }
         let taken = match self.fallen() {
@@ -1450,6 +1462,7 @@ impl Fighter {
                 return;
             }
         }
+        self.tumbles();
         let motion = &self.library.clips[&self.id];
         let last = self.frame >= motion.frames.len();
         if self.state == State::Strike {
@@ -1499,7 +1512,7 @@ impl Fighter {
                 Some(id) => self.begin(id, State::Rise),
                 None => self.state = State::Idle,
             }
-        } else if self.state == State::Rise && last {
+        } else if self.state == State::Rise && if self.springs.is_some() { self.sprung() } else { last } {
             self.state = State::Idle;
         }
         self.glide();
@@ -1980,6 +1993,14 @@ impl Fight {
                 if !library.clips.contains_key(&id) {
                     library.invite([(id, Motion::read(&shared, id, &shape.dimensions, disc)?)]);
                 }
+            }
+        }
+        for p in &mut players {
+            let shape = p.shape.clone();
+            let library = std::sync::Arc::get_mut(&mut p.library).context("clips already shared")?;
+            let ways = library.clips.values().flat_map(|c| c.tumbles.clips()).filter(|id| !library.clips.contains_key(id) && shared.ids().contains(id));
+            for id in ways.collect::<std::collections::BTreeSet<_>>() {
+                library.invite([(id, Motion::read(&shared, id, &shape.dimensions, disc)?)]);
             }
         }
         for p in &mut players {
@@ -2673,6 +2694,7 @@ mod tests {
                         leap: None,
                         impact: Impact { push: [30; 2], last: 30, ..Impact::default() },
                         force: Default::default(),
+                        tumbles: Default::default(),
                         cast: None,
                         frames: vec![pose; 4],
                         links: Links::read(&[], 4)?,

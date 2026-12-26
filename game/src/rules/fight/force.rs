@@ -114,7 +114,8 @@ impl Fighter {
     /// It holds its guard again in the last ticks of a stun, or against one who strikes on out of a hold. Whether it
     /// crouches (0x8004daf0).
     pub(super) fn shields(&self, enemy: &Self) -> Option<bool> {
-        self.shield.filter(|_| self.state == State::Hit && self.fallen().is_none() && !self.dazed() && (self.recovers() || enemy.chain))
+        let stunned = self.state == State::Hit && self.fallen().is_none() && !self.dazed() && (self.recovers() || enemy.chain);
+        self.shield.filter(|_| stunned || self.covers())
     }
     pub(super) fn recovers(&self) -> bool {
         self.stun < self.regain
