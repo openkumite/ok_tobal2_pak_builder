@@ -10,6 +10,8 @@ pub enum Kind {
     Dust,
     /// Of dynamite (0x80098e68).
     Blast,
+    /// One tick of what a strike called just in time leaves behind (0x80084b10).
+    Trail,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Burst {
@@ -42,6 +44,7 @@ impl Kind {
             Self::Hit | Self::Blast => (32, 57., 16),
             Self::Guard => (1, 0., 15),
             Self::Dust => (8, 64., 16),
+            Self::Trail => (1, 12., 32),
         }
     }
 }
@@ -78,6 +81,7 @@ impl Burst {
                 Kind::Guard => (Width::World(409. * left), (128. * left) as u8),
                 Kind::Dust => (Width::World(614. * left), 128),
                 Kind::Blast => (Width::World(921. * left), 128),
+                Kind::Trail => (Width::World(204. * left), 128),
             };
             Spark { at: at.with_y(at.y.max(0.)), width, light }
         })

@@ -19,6 +19,10 @@ const RUNS: [(u8, u16); 3] = [(79, 51), (78, 31), (77, 16)];
 pub const fn follows(slot: u8) -> bool {
     matches!(slot, 0..=2 | 26..=72 | 77..=91 | 97..=99 | 108..=110)
 }
+/// Where a strike of each kind trails sparks if it was called just in time (0x800c9a3c), and for how many ticks.
+pub const TRAILS: [u8; 26] = [0, 14, 17, 13, 16, 3, 7, 3, 7, 11, 10, 14, 14, 1, 4, 4, 8, 4, 14, 17, 14, 3, 16, 14, 17, 17];
+pub const TRAIL: u8 = 40;
+
 /// All that a pad says in one tick.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -37,7 +41,7 @@ pub struct Input {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Next {
     pub follow: FollowUp,
-    /// It was pressed just in time.
+    /// It was pressed just in time, and that shows.
     pub timed: bool,
     /// The attack button that has called it alone.
     pub plain: Option<usize>,
@@ -49,7 +53,7 @@ impl Input {
         let next = |follow| Next { follow, timed: false, plain: None };
         let now = |slot: u8, on: bool| links.follow_up(slot, frame).filter(|_| on).map(next);
         let held = |slot: u8, on: bool| links.open(slot, frame).filter(|_| on).map(|id| next(FollowUp::Start(id)));
-        let clean = |slot: u8, on: bool| links.timed(slot, frame).filter(|_| on).map(|follow| Next { timed: true, ..next(follow) });
+        let clean = |slot: u8, on: bool| links.timed(slot, frame).filter(|_| on).map(|follow| Next { timed: links.shows(slot), ..next(follow) });
         let attack = |row: u8| ATTACKS.into_iter().zip(row..).find_map(|(button, slot)| now(slot, self.press & button != 0));
         let prompt = |row: u8| ATTACKS.into_iter().zip(row..).find_map(|(button, slot)| clean(slot, self.clean & button != 0));
         // Only one way counts of several, and two taps before one.

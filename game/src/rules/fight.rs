@@ -441,6 +441,8 @@ impl Motion {
             _ => (1, 0, 1),
         };
         let script = play.action().script;
+        let mut links = play.links()?;
+        disc.sounds.into_iter().flat_map(|t| t.lines(script)).for_each(|line| links.change(line));
         let noises = noise::script(disc.sounds, script);
         let thin = disc.sounds.and_then(|t| t.lines(script).find_map(thin));
         let strength = disc.sounds.and_then(|t| t.lines(script).find_map(|line| if let [0x2c, n, ..] = *line { Some(n) } else { None })).unwrap_or(0);
@@ -464,7 +466,7 @@ impl Motion {
             cast: Cast::read(play.action().script),
             startup: frames.iter().position(|p| p.phase == Phase::Active).unwrap_or(0),
             frames,
-            links: play.links()?,
+            links,
             height: level,
             strength,
             damage,
@@ -741,6 +743,9 @@ pub struct Fighter {
     queued: Option<(u16, usize)>,
     /// The attack button that called the move that waits, and for how many ticks a way still changes it.
     plain: Option<(usize, u8)>,
+    /// The move that waits was called just in time, and then a bone trails sparks for some ticks.
+    timed: bool,
+    glow: Option<(u8, u8)>,
     /// For how many ticks it has run (0x80036b2c).
     ran: u16,
     stats: Stats,
@@ -781,14 +786,17 @@ impl Blow {
 impl Fighter {
     /// The dust it raised in this tick, and the sparks.
     fn dust(&self, seed: u32) -> impl Iterator<Item = Burst> + '_ {
-        self.heard.iter().filter_map(move |h| match h.noise {
+        let place = |bone: u8| rig::skeleton(self, &self.shape.dimensions).get(usize::from(bone)).map(|m| Vec3::from(m.translation));
+        let trail = self.glow.and_then(|(n, _)| place(n)).map(|at| Burst::new(burst::Kind::Trail, at, seed));
+        let raised = self.heard.iter().filter_map(move |h| match h.noise {
             Noise::Dust => Some(Burst::new(burst::Kind::Dust, self.target(0), seed)),
             Noise::Sparks { bone, glow } => {
-                let at = rig::skeleton(self, &self.shape.dimensions).get(usize::from(bone))?.translation.into();
-                Some(Burst::new(if glow { burst::Kind::Guard } else { burst::Kind::Hit }, at, seed))
+                let kind = if glow { burst::Kind::Guard } else { burst::Kind::Hit };
+                place(bone).map(|at| Burst::new(kind, at, seed))
             }
             _ => None,
-        })
+        });
+        raised.chain(trail)
     }
     fn new(library: std::sync::Arc<Library>, shape: std::sync::Arc<Shape>, i: usize, pick: Pick) -> Self {
         let mut pose = library.clips[&library.idle].frames[0];
@@ -837,6 +845,8 @@ impl Fighter {
             source: pose,
             queued: None,
             plain: None,
+            timed: false,
+            glow: None,
             ran: 0,
             stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
             heard: Vec::new(),
@@ -1270,6 +1280,7 @@ impl Fighter {
         if self.state == State::Paired {
             return;
         }
+        self.glow = self.glow.and_then(|(bone, left)| (left > 1).then_some((bone, left - 1)));
         let flags = self.library.clips[&self.id].flags;
         if flags & 0x0100_0000 != 0 {
             self.ran = self.ran.saturating_add(1);
@@ -1319,6 +1330,7 @@ impl Fighter {
                 (false, None, _) => {
                     let next = input.next(&motion.links, frame);
                     self.plain = next.filter(|n| matches!(n.follow, FollowUp::Buffer { .. })).and_then(|n| n.plain).map(|button| (button, combo::LATE));
+                    self.timed = next.is_some_and(|n| n.timed);
                     next.map(|n| n.follow)
                 }
                 (false, Some(_), Some((button, left))) => {
@@ -1336,6 +1348,10 @@ impl Fighter {
                 .filter(|(id, _)| self.library.clips.contains_key(id));
             }
             if let Some((id, _)) = self.queued.filter(|(_, n)| *n <= self.frame) {
+                let next = &self.library.clips[&id];
+                if std::mem::take(&mut self.timed) && next.damage > 0 {
+                    self.glow = combo::TRAILS.get(usize::from(next.kind)).map(|&bone| (bone, combo::TRAIL));
+                }
                 self.begin(id, State::Strike);
             } else if last || self.spent() {
                 self.state = State::Idle
@@ -2123,6 +2139,35 @@ mod tests {
         // (a few give way to a link that comes first)
         assert!(found.values().all(|[all, right]| right * 10 >= all * 9), "{found:?}");
         assert!(found["timed"][0] > 60 && found["way"][0] > 20, "{found:?}");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_press_just_in_time_trails_sparks() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let fight = Fight::matchup(&root, [Pick::first(0), Pick::first(1)])?;
+        let play = |held: usize| {
+            let mut f = Fight { training: true, ..Fight::new(fight.players.clone()) };
+            (f.players[0].pos, f.players[1].pos) = (Vec2::new(-2500., 0.), Vec2::new(2500., 0.));
+            f.players[0].begin(1037, State::Strike);
+            f.players[0].frame = 31 - held;
+            for _ in 0..=held {
+                f.step([Pad { buttons: 1, ..Pad::default() }, Pad::default()]);
+            }
+            let next = f.players[0].id;
+            let trails = (0..100).filter(|_| {
+                f.step([Pad::default(); 2]);
+                f.bursts.iter().any(|b| b.kind == burst::Kind::Trail)
+            });
+            (next, trails.count())
+        };
+        let (next, trails) = play(0);
+        assert_eq!(next, 1082);
+        // (40 ticks, and what is left of the last one)
+        assert!((60..=72).contains(&trails), "{trails}");
+        // Too early a press leads to the plain move, and nothing shows.
+        assert_eq!(play(20), (1160, 0));
         Ok(())
     }
     #[test]

@@ -268,6 +268,7 @@ pub fn bursts(out: &mut Frame, mem: &Vram, bursts: &[Burst], unit: f32, project:
         let look = match burst.kind {
             Kind::Hit => raster::SPARK,
             Kind::Blast => raster::EMBER,
+            Kind::Trail => self::look(68),
             Kind::Guard | Kind::Dust => raster::GLOW,
         };
         for spark in burst.sparks() {
