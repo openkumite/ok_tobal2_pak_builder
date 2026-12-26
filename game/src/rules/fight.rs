@@ -55,6 +55,7 @@ pub mod hop;
 pub mod mind;
 pub mod missile;
 mod pair;
+mod quit;
 
 pub fn catalog(root: &Path) -> Result<Vec<Character>> {
     let path = root.join(CATALOG_FILE);
@@ -376,6 +377,8 @@ struct Motion {
     dazes: Option<(usize, i32)>,
     /// On these frames one who is thrown loses so much health (0x8003811c).
     tolls: Vec<(usize, i32)>,
+    /// On this frame its fighter is done for.
+    quits: Option<usize>,
     /// It catches instead of hitting.
     grab: bool,
     /// All flags of the disc.
@@ -460,6 +463,7 @@ impl Motion {
             lands,
             noises,
             grips,
+            quits: disc.sounds.and_then(|t| t.lines(script).find_map(quit::command)),
             tolls: disc.sounds.map(|t| t.lines(script).filter_map(pair::toll).collect()).unwrap_or_default(),
             dazes: disc.sounds.and_then(|t| t.lines(script).find_map(daze::command)),
             grab: play.action().flags & 0x40000 != 0,
@@ -504,6 +508,7 @@ struct Library {
     sway: u16,
     steps: Steps,
     jumps: hop::Jumps,
+    quits: Option<u16>,
     brain: Option<Brain>,
     frame: Frame,
 }
@@ -591,6 +596,8 @@ impl Library {
         pending.extend(charges.iter().filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
         let special = Some(entry(SPECIAL)).filter(|id| *id != 0 && known(id));
         pending.extend(special);
+        let quits = entry(quit::QUIT);
+        pending.extend(Some(quits).filter(known));
         let sway = entry(daze::SWAY);
         pending.extend(Self::swaying(sway).filter(known));
         while let Some(key) = pending.pop() {
@@ -623,7 +630,30 @@ impl Library {
         for id in Deed::ALL.map(Deed::clip).into_iter().chain([field::PULL, field::PUSH]).filter(|id| shared.ids().contains(id)) {
             clips.insert(id, Motion::read(shared, id, skeleton, disc)?.harmless().into());
         }
-        Ok(Self { idle, attacks: rows, directional, clips, guests: Vec::new(), falls, rises, grabs, holds, wrestling, charges, special, sway, steps, jumps, brain: None, frame: Frame::default() })
+        let quits = Some(quits).filter(|id| clips.get(id).is_some_and(|c: &std::sync::Arc<Motion>| c.quits.is_some()));
+        if let Some(next) = quits.and_then(|id| clips[&id].pair?.next).filter(|id| bank.ids().contains(id)) {
+            clips.insert(next, Motion::read(&bank, next, skeleton, disc)?.into());
+        }
+        Ok(Self {
+            quits,
+            idle,
+            attacks: rows,
+            directional,
+            clips,
+            guests: Vec::new(),
+            falls,
+            rises,
+            grabs,
+            holds,
+            wrestling,
+            charges,
+            special,
+            sway,
+            steps,
+            jumps,
+            brain: None,
+            frame: Frame::default(),
+        })
     }
 }
 
@@ -1219,6 +1249,13 @@ impl Fighter {
         let special = self.library.special.filter(|_| press & 3 != 0 && p.buttons & 15 == 3 && !self.low);
         if special.is_some() && self.state == State::Strike && self.frame <= CHORD && self.library.attacks[0].iter().flatten().any(|id| *id == self.id) {
             self.state = State::Idle;
+        }
+        if let Some(id) = self.quits(p, press) {
+            self.begin(id, State::Strike);
+        }
+        if self.powers_down() {
+            self.pace(false, again);
+            return;
         }
         if self.soar(p, press, other) {
             self.glide();
@@ -2058,6 +2095,7 @@ mod tests {
                         grips: vec![],
                         dazes: None,
                         tolls: vec![],
+                        quits: None,
                         grab: false,
                         held: false,
                         flags: 0,
@@ -2082,6 +2120,7 @@ mod tests {
                     special: None,
                     sway: 0,
                     jumps: hop::Jumps::default(),
+                    quits: None,
                     steps: STEPS,
                     brain: None,
                     frame: Frame::default(),
