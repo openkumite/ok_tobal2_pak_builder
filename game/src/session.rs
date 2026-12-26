@@ -1,6 +1,7 @@
 //! Rules which apply around a fight. Replay stores both players' actual
 //! inputs, including neutral and held frames.
 use super::menu::{adventure::Panel, Menu, Mode};
+use crate::rules::fight::hop::JUMP;
 use crate::rules::fight::SECOND;
 use crate::rules::fight::{
     mind::{Bout, Foe},
@@ -19,6 +20,10 @@ fn encode(p: Pad) -> u8 {
 fn decode(b: u8) -> Pad {
     Pad { buttons: b >> 4, left: b & 1 != 0, right: b & 2 != 0, up: b & 4 != 0, down: b & 8 != 0, start: false }
 }
+/// The jump buttons of both pads, a bit each.
+fn springs(pads: &[Pad; 2]) -> u8 {
+    pads.iter().enumerate().fold(0, |all, (i, p)| all | u8::from(p.buttons & JUMP != 0) << i)
+}
 fn demo_pad(word: u16) -> Pad {
     use ok_pak_common::input::console::*;
     let has = |bit: u16| u8::from(word & bit != 0);
@@ -28,13 +33,15 @@ fn demo_pad(word: u16) -> Pad {
         up: word & UP != 0,
         down: word & DOWN != 0,
         // (the two together are no spell there)
-        buttons: (has(SQUARE) & !has(TRIANGLE)) | has(TRIANGLE) << 1 | has(CROSS) << 2 | has(R1) << 3 | has(L1) << 4,
+        buttons: (has(SQUARE) & !has(TRIANGLE)) | has(TRIANGLE) << 1 | has(CROSS) << 2 | has(R1) << 3 | if has(L1) == 1 { JUMP } else { 0 },
         start: false,
     }
 }
 #[derive(Default)]
 pub struct Round {
     tape: Vec<u16>,
+    /// When the jump buttons of both changed, and which are down since.
+    jumps: Vec<(u32, u8)>,
     index: usize,
     pub captured: bool,
     pub combo: u16,
@@ -164,6 +171,10 @@ impl Round {
             }
             Mode::Vs => {
                 if self.tape.len() <= 36000 {
+                    let jumps = springs(&input);
+                    if self.jumps.last().map_or(0, |j| j.1) != jumps {
+                        self.jumps.push((self.tape.len() as u32, jumps));
+                    }
                     self.tape.push(u16::from_le_bytes(input.map(encode)));
                 }
             }
@@ -183,6 +194,10 @@ impl Round {
                     return;
                 };
                 input = word.to_le_bytes().map(decode);
+                let jumps = m.progress.replay.as_ref().and_then(|r| r.jumps.iter().rev().find(|j| j.0 as usize <= self.index)).map_or(0, |j| j.1);
+                for (i, p) in input.iter_mut().enumerate() {
+                    p.buttons |= (jumps >> i & 1) * JUMP;
+                }
                 self.index += 1;
             }
         }
@@ -258,6 +273,7 @@ impl Round {
                     slots: m.picks.map(|a| a.slot),
                     costumes: m.picks.map(|a| a.alternate),
                     frames: std::mem::take(&mut self.tape),
+                    jumps: std::mem::take(&mut self.jumps),
                     limit: f.limit,
                     health: m.starting_hp,
                     sudden: f.sudden,

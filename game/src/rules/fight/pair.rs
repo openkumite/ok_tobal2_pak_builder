@@ -295,7 +295,7 @@ impl Fighter {
     fn catches(&self, enemy: &Self) -> Option<usize> {
         let clip = &self.library.clips[&self.id];
         // (one for those who crouch catches nobody else, 0x8004d33c)
-        let stands = matches!(enemy.state, State::Idle | State::Walk | State::Guard | State::Strike) && enemy.low == clip.low();
+        let stands = matches!(enemy.state, State::Idle | State::Walk | State::Guard | State::Strike) && enemy.hop.is_none() && enemy.low == clip.low();
         if !clip.grab || self.state != State::Strike || self.connected || self.pose.phase != Phase::Active || !stands {
             return None;
         }

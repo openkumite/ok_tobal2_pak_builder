@@ -108,6 +108,7 @@ During a fight, Start skips what comes before a set (there is none in Quest), pa
 | Dash; hold the second tap to run | Tap twice | Tap twice |
 | Mid, high and low attack | F, G, V | Numpad 4, 5, 1 |
 | Guard | B | Numpad 2 |
+| Jump | H or L | Backslash or Numpad 6 |
 | Start | Enter or Space | Right Shift or Numpad Enter |
 
 The game uses OpenKumite's controller assignments. The four attack buttons
@@ -126,6 +127,14 @@ buttons with Guard are for what the hero has in the hand. Mid and high together,
 the touch pad, are the fighter's spell. Every one of the ten has one. Tap a
 direction once or twice and press an attack for a directional move. The single tap window lasts ten ticks
 including the initial press. Some attacks accept a follow-up during the move.
+
+Jump is the engine's fifth button: `JUMP` on the touch pad and R1 on a controller, unless you have set it to
+something else. The PS1 has it on L1. A tap jumps low and
+holding it, or up, jumps high. A direction jumps that way, back two thirds as far as forward, and further
+and higher out of a dash or a run. High, mid or low before the feet leave the ground, in the air, or just before the
+ground each make another strike, and low ends a jump forward shortly before it lands. After a jump up or forward
+one can act at once; after one back or to a side the landing is played to its end. Chuji can turn aside with Guard
+just before leaving the ground. The hero of a Quest jumps in fights only.
 
 Hard blows to the head, or many of them, leave a fighter dizzy: it sways for two seconds or more and cannot guard.
 Hammering any keys but the guard shortens that. Low blows to the same leg make it limp in the same way. Who hops

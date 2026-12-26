@@ -82,6 +82,9 @@ pub struct Replay {
     pub slots: [usize; 2],
     pub costumes: [bool; 2],
     pub frames: Vec<u16>,
+    /// From which frame on which of the two hold the jump button, a bit each.
+    #[serde(default)]
+    pub jumps: Vec<(u32, u8)>,
     pub limit: u32,
     pub health: [i32; 2],
     #[serde(default)]
@@ -800,7 +803,7 @@ mod tests {
 #[test]
 fn replay_unlocks_use_separate_post_increment_counters() {
     let mut p = Progress::default();
-    let replay = Replay { arena: 632, slots: [0, 1], costumes: [false; 2], frames: vec![1], limit: 3840, health: [100; 2], sudden: false };
+    let replay = Replay { arena: 632, slots: [0, 1], costumes: [false; 2], frames: vec![1], jumps: vec![(0, 2)], limit: 3840, health: [100; 2], sudden: false };
     p.play_replay();
     assert_eq!(p.watched, 0);
     for _ in 0..100 {
