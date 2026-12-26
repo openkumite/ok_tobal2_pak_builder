@@ -48,6 +48,7 @@ use ok_tobal2_converter::{
 pub mod after;
 pub mod camera;
 mod combo;
+mod counter;
 mod daze;
 pub mod group;
 pub mod guest;
@@ -380,6 +381,7 @@ struct Motion {
     noises: Vec<(u8, Noise)>,
     /// How it turns to the opponent, and which blows reach it.
     heeds: heed::Heeds,
+    counter: counter::Counter,
     /// What its fighter does with the hands.
     grips: Vec<hands::Grip>,
     /// On this frame it dazes its fighter, for so many ticks (0x8003395c).
@@ -482,6 +484,7 @@ impl Motion {
             noises,
             heeds: heed::Heeds::read(disc.sounds.into_iter().flat_map(|t| t.lines(script)), play.action().flags),
             grips,
+            counter: disc.sounds.map(|t| counter::Counter::read(t.lines(script))).unwrap_or_default(),
             quits: disc.sounds.and_then(|t| t.lines(script).find_map(quit::command)),
             tolls: disc.sounds.map(|t| t.lines(script).filter_map(pair::toll).collect()).unwrap_or_default(),
             dazes: disc.sounds.and_then(|t| t.lines(script).find_map(daze::command)),
@@ -630,7 +633,8 @@ impl Library {
             let source = if bank.ids().contains(&key) { &bank } else { monsters.as_ref().filter(|bank| bank.ids().contains(&key)).unwrap_or(shared) };
             let clip = Motion::read(source, key, skeleton, disc).with_context(|| format!("bank {id} action {key:#x}"))?;
             pending.extend(clip.links.targets().filter(|(slot, id)| (combo::results(*slot) || combo::follows(*slot) || combo::chains(*slot)) && known(id)).map(|(_, id)| id));
-            if (holds.contains(&key) || wrestling.values().any(|&id| id == key) || held.contains(&key))
+            pending.extend(clip.counter.own().filter(known));
+            if (holds.contains(&key) || wrestling.values().any(|&id| id == key) || held.contains(&key) || clip.counter.seizes())
                 && let Some(p) = clip.pair
             {
                 let more = p.others().filter(known);
@@ -760,6 +764,8 @@ pub struct Fighter {
     swaps: [Option<(u16, u16)>; 3],
     /// It struck out of a hold, and goes on striking.
     chain: bool,
+    /// Nothing follows this move.
+    barred: bool,
     /// Whether the opponent stands there with its wits, and whether it looks elsewhere.
     foe: (bool, bool),
     /// For how many ticks it has run (0x80036b2c).
@@ -869,6 +875,7 @@ impl Fighter {
             timed: false,
             swaps: [None; 3],
             chain: false,
+            barred: false,
             foe: (true, false),
             glow: None,
             ran: 0,
@@ -1043,6 +1050,7 @@ impl Fighter {
         self.hop = None;
         self.connected = false;
         self.swaps = [None; 3];
+        self.barred = false;
         self.chain &= state == State::Strike;
         (self.queued, self.plain) = (None, None);
         (self.charge, self.charged, self.cast) = (0, false, false);
@@ -1362,7 +1370,7 @@ impl Fighter {
             let input = self.input(p, press, (other - self.pos).length(), dir);
             let contact = self.queued.is_some_and(|(_, at)| at <= self.frame) && self.connected;
             let follow = match (contact, self.queued, self.plain) {
-                (false, None, _) => {
+                (false, None, _) if !self.barred => {
                     let next = input.next(&motion.links, frame);
                     self.plain = next.filter(|n| matches!(n.follow, FollowUp::Buffer { .. })).and_then(|n| n.plain).map(|button| (button, combo::LATE));
                     self.timed = next.is_some_and(|n| n.timed);
@@ -1812,7 +1820,8 @@ impl Fight {
         // Whoever is held plays a clip of the one who holds, with a body of its own.
         for (i, j) in pairs.clone() {
             let clips = &players[i].library.clips;
-            let mates = clips.values().filter_map(|m| m.pair).map(|p| p.mate).filter(|id| clips.contains_key(id) && !players[j].library.clips.contains_key(id));
+            let mates = clips.values().filter_map(|m| m.pair).map(|p| p.mate).filter(|id| clips.contains_key(id));
+            let mates = mates.chain(clips.values().flat_map(|m| m.counter.others())).filter(|id| !players[j].library.clips.contains_key(id));
             let mates = mates.collect::<std::collections::BTreeSet<_>>();
             let shape = players[j].shape.clone();
             let bank = entries[picks[i].slot].bank;
@@ -1996,6 +2005,11 @@ impl Fight {
         {
             contacts[1 - i] = None;
         }
+        for i in 0..2 {
+            if contacts[i].is_some() && self.parry(i) {
+                contacts = [None; 2];
+            }
+        }
         let mut melee = contacts.map(|h| h.is_some());
         let mut thrown = false;
         self.missiles.settle();
@@ -2060,6 +2074,12 @@ impl Fight {
                     b.damage = duel.damage(stats, part, b.damage);
                     duel.learn(stats, part, self.players[1 - i].harm(&b).1);
                 }
+            }
+            let harm = self.players[1 - i].harm(&b).1;
+            if melee[i] && !b.guarded && self.turn(i, harm) {
+                self.damage[i] = harm;
+                self.players[1 - i].say(Noise::Contact { kind: b.kind, damage: harm, guarded: false });
+                break;
             }
             self.bursts.push(b.burst(point, self.ticks));
             let damage = self.players[1 - i].take(&b);
@@ -2524,6 +2544,7 @@ mod tests {
                         thin: None,
                         lands: None,
                         noises: vec![(2, Noise::Voice(0))],
+                        counter: counter::Counter::default(),
                         heeds: heed::Heeds::default(),
                         grips: vec![],
                         dazes: None,

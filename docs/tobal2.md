@@ -114,7 +114,9 @@ During a fight, Start skips what comes before a set (there is none in Quest), pa
 The game uses OpenKumite's controller assignments. The four attack buttons
 map to mid, high, low and guard in that order. Hold down while guarding to
 block low. Guard plus high or low selects another opener. With forward or back held as
-well, guard plus an attack is another move for many fighters. Guard plus mid
+well, guard plus an attack is another move for many fighters. Some of those
+catch a strike in time: Epon, Fei and Chaco throw whoever strikes, Mary takes the blow and then
+holds on, and Oliems leans out of a high one. Guard plus mid
 grabs one who stands, even behind a guard; with down, one who crouches. It also works
 out of a run, with creatures, and in a fight of more than two. Keep Guard down to hold on: the hold lasts
 until you let go of it. In a hold, mid throws, and forward or back with it picks
@@ -500,6 +502,7 @@ What comes from the disc:
 - Falls: a body in the air goes up and down by its weight and the blow, its clip waits for the ground, and landing costs
   a little health, and the last of it only after 16 hits in a row. A hit in the air has a reaction, height and distance of its own.
 - A strike goes where the opponent was when it began. If the bodies touch, it follows an opponent who is not too far to the side. [Some](../game/src/rules/fight/heed.rs) go after one who steps aside, and some do not turn at all.
+- [Moves that catch a strike](../game/src/rules/fight/counter.rs), while they are in their middle, and the throw for its kind.
 - No guard stops the strikes that a clip marks so, and high or low ones miss a fighter whose clip ducks or hops at that moment.
 - Knockback: its force, the friction of one who stands or lies, falls by the side
   and the part that was hit, getting up, and less damage for hits in a row.

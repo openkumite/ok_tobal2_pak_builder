@@ -49,7 +49,7 @@ const STAYS: [u32; 2] = [0x1000_00f0, 0x440];
 /// All entries a clip of a hold may begin with.
 pub(super) fn entries() -> impl Iterator<Item = usize> {
     let singles = [FORWARD, BACK, PULLED_BACK, PUSH, AGAIN];
-    HOLDS.into_iter().chain(singles).chain(PULLED).chain(PULLS).chain(THROWS.into_iter().flatten()).chain(ESCAPES.into_iter().flatten())
+    HOLDS.into_iter().chain(singles).chain(PULLED).chain(PULLS).chain(THROWS.into_iter().flatten()).chain(ESCAPES.into_iter().flatten()).chain(super::counter::THROWS.into_iter().flatten())
 }
 
 /// What the script of a paired clip says.
@@ -343,6 +343,10 @@ pub(super) struct Couple<'a> {
 pub(super) type Scale<'a> = &'a mut dyn FnMut(&[&mut Fighter; 2], usize, i32) -> i32;
 
 impl Fighter {
+    /// It has a body that can be held.
+    pub(super) fn holdable(&self) -> bool {
+        self.library.holds[0] != 0
+    }
     /// It has a grab, and the other one a body that can be held.
     pub(super) fn wrestles(&self, other: &Self) -> bool {
         let library = &self.library;
@@ -384,6 +388,17 @@ impl Fight {
             damage[by] = n;
             hits[by] = hits[by].saturating_add(1);
         }
+    }
+    /// This one takes the other with a hold or throw at once.
+    pub(super) fn seize(&mut self, by: usize, id: u16) -> bool {
+        let [a, b] = &mut self.players;
+        let mut couple = Couple { players: [a, b], grip: None, done: None };
+        let done = couple.seize(by, id);
+        if done {
+            self.pair = couple.grip;
+            self.missiles.flying = vec![None; 2];
+        }
+        done
     }
     /// Does one of them catch the other in this tick?
     pub(super) fn catch(&mut self) {
@@ -433,8 +448,12 @@ impl Couple<'_> {
     /// Does this one catch the other in this tick?
     pub fn catch(&mut self, by: usize) -> bool {
         let Some(side) = self.players[by].catches(self.players[1 - by]) else { return false };
+        self.seize(by, self.players[by].library.holds[side])
+    }
+    /// This one holds or throws the other one from now on.
+    fn seize(&mut self, by: usize, id: u16) -> bool {
         let was = self.players.each_ref().map(|p| p.pos);
-        if !self.play(by, self.players[by].library.holds[side]) {
+        if !self.play(by, id) {
             return false;
         }
         let front = -self.players[1 - by].face;
