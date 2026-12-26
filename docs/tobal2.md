@@ -522,6 +522,9 @@ What comes from the disc:
 - [Throws that need no grab](../game/src/rules/fight/pounce.rs), by how the other one stands or lies.
 - [Moves that catch a strike](../game/src/rules/fight/counter.rs), while they are in their middle, and the throw for its kind.
 - No guard stops the strikes that a clip marks so, and high or low ones miss a fighter whose clip ducks or hops at that moment.
+- [What single strikes do in their own way](../game/src/rules/fight/force.rs): ticks more or less that they stun on a hit, a guard
+  or a counter, their strength from near and far, and reactions by the side they come from. One who is hit during a
+  startup with a foot in the air falls. In the last ticks of a stun the guard holds again.
 - Knockback: its force, the friction of one who stands or lies, falls by the side
   and the part that was hit, getting up, and less damage for hits in a row.
 - Of two strikes that meet in one tick, the stronger counts, then the earlier one.

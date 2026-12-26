@@ -137,6 +137,8 @@ struct Look {
     hold_strike: bool,
     /// It can get out of a throw now.
     slips: bool,
+    /// It may guard again before its stun is over.
+    regains: bool,
 }
 impl Look {
     fn at(p: &Fighter) -> Self {
@@ -164,7 +166,7 @@ impl Look {
         }
         let (pulled, hold_strike) = p.plight();
         let lands = clip.frames.iter().position(|f| f.phase == Phase::Active).unwrap_or(0) as i32 - p.frame as i32;
-        Self { flags, hp: p.hp, frame: p.frame, height: clip.height, lands, dazed: p.dazed(), pulled, hold_strike, slips: p.chance().is_some() }
+        Self { flags, hp: p.hp, frame: p.frame, height: clip.height, lands, dazed: p.dazed(), pulled, hold_strike, slips: p.chance().is_some(), regains: p.recovers() }
     }
     fn thrown(&self) -> bool {
         self.flags & THROWN == THROWN
@@ -488,8 +490,8 @@ impl Mind {
             }
             8 => self.reset(),
             9 if !me.is(HIT) => self.reset(),
-            // (after some hits in a row it holds its guard. How many is its own)
-            9 if him.is(STRIKES) && self.knows(v) => self.duck_or_guard(v),
+            // (0x80041f68)
+            9 if him.is(STRIKES) && me.regains => self.duck_or_guard(v),
             10 if him.is(STANDS) => {
                 if self.chance(v, 8) && v.faced {
                     self.reset();
