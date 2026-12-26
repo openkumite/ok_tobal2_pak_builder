@@ -473,7 +473,8 @@ What comes from the disc:
   A hit during startup deals one and a half times the damage, rounded down.
 - [Grabs, holds and throws](../game/src/rules/fight/pair.rs), with their paired clips.
 - Attacks and grabs at an opponent beside or behind the fighter, and how a clip turns the body.
-- [Music, voices and effects](../game/src/sound.rs), with the frames they are played on. The title, character
+- [Music, voices and effects](../game/src/sound.rs), with the frames they are played on. Each song of the
+  disc is as loud as the original plays it, those of the arenas the least and those of the dances the most. The title, character
   selection, the winner, the loser, CONTINUE and GAME OVER have the short pieces that the console plays from notes, without
   its echo.
 - [Sparks](../game/src/rules/burst.rs) of a hit, the glow of a guard and the dust of a fall. Only the directions they
