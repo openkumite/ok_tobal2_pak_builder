@@ -20,6 +20,8 @@ const GRABS: u32 = 0x4_0000;
 const HOLDS: u32 = 0x8_0000;
 const HELD: u32 = 0x10_0000;
 const DOWN: u32 = 0x1000_0000;
+/// It is thrown through the air.
+const THROWN: u32 = AIR | super::timing::THROWN;
 /// So near an edge of the ring it turns back (0x80037330).
 const BRINK: f32 = 1331.;
 /// What the disc says about how one fighter plays.
@@ -133,6 +135,8 @@ struct Look {
     /// In a hold: it is pulled along, and it strikes.
     pulled: bool,
     hold_strike: bool,
+    /// It can get out of a throw now.
+    slips: bool,
 }
 impl Look {
     fn at(p: &Fighter) -> Self {
@@ -160,7 +164,10 @@ impl Look {
         }
         let (pulled, hold_strike) = p.plight();
         let lands = clip.frames.iter().position(|f| f.phase == Phase::Active).unwrap_or(0) as i32 - p.frame as i32;
-        Self { flags, hp: p.hp, frame: p.frame, height: clip.height, lands, dazed: p.dazed(), pulled, hold_strike }
+        Self { flags, hp: p.hp, frame: p.frame, height: clip.height, lands, dazed: p.dazed(), pulled, hold_strike, slips: p.chance().is_some() }
+    }
+    fn thrown(&self) -> bool {
+        self.flags & THROWN == THROWN
     }
     fn is(&self, flags: u32) -> bool {
         self.flags & flags != 0
@@ -189,6 +196,11 @@ impl Mind {
     fn roll(&mut self) -> i32 {
         self.dice = self.dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         ((self.dice >> 16) & 255) as i32
+    }
+    /// One of 2048.
+    fn wide(&mut self) -> u16 {
+        self.roll();
+        (self.dice >> 16) as u16 & 2047
     }
     fn chance(&mut self, v: &View, odds: usize) -> bool {
         self.roll() <= v.odds[odds]
@@ -323,6 +335,8 @@ impl Mind {
             self.plan = 0x1c;
         } else if me.is(HIT) && busy {
             self.plan = 9;
+        } else if me.thrown() {
+            self.plan = 0x16;
         } else if me.is(DOWN | LIES) {
             self.stop();
             self.plan = 7;
@@ -547,6 +561,14 @@ impl Mind {
                 // (the way that leads farthest from the edge. Its own: the original takes the first)
                 let id = [(0, 27), (2, 25), (1, 29), (3, 31)].into_iter().find(|e| v.edges[e.0] && !v.edges[(e.0 + 2) % 4]);
                 self.play(v, id.map_or(25, |e| e.1));
+            }
+            0x16 if !me.thrown() => self.reset(),
+            // (0x80041214: the better it is and the worse it stands, the more often it gets out)
+            0x16 => {
+                let mut knows = || i32::from(self.wide()) <= v.odds[8];
+                if me.slips && (knows() || (knows() && me.hp < him.hp)) {
+                    self.play(v, 13);
+                }
             }
             0x1d => self.parry(v),
             0x1e => self.approach(v),

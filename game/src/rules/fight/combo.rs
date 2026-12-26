@@ -72,6 +72,8 @@ pub struct Input {
     pub chain: Option<Chain>,
     /// The opponent looks elsewhere.
     pub beside: bool,
+    /// It pressed guard, and only some moves can follow.
+    pub dropped: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Next {
@@ -86,9 +88,10 @@ impl Input {
     /// Which move follows in this frame. The first that fits is the one, in the order of the original.
     pub fn next(&self, links: &Links, frame: u8) -> Option<Next> {
         let next = |follow| Next { follow, timed: false, plain: None };
-        let now = |slot: u8, on: bool| links.follow_up(slot, frame).filter(|_| on).map(next);
-        let held = |slot: u8, on: bool| links.open(slot, frame).filter(|_| on).map(|id| next(FollowUp::Start(id)));
-        let clean = |slot: u8, on: bool| links.timed(slot, frame).filter(|_| on).map(|follow| Next { timed: links.shows(slot), ..next(follow) });
+        let open = |slot: u8| !self.dropped || super::timing::stays(slot);
+        let now = |slot: u8, on: bool| links.follow_up(slot, frame).filter(|_| on && open(slot)).map(next);
+        let held = |slot: u8, on: bool| links.open(slot, frame).filter(|_| on && open(slot)).map(|id| next(FollowUp::Start(id)));
+        let clean = |slot: u8, on: bool| links.timed(slot, frame).filter(|_| on && open(slot)).map(|follow| Next { timed: links.shows(slot), ..next(follow) });
         let attack = |row: u8| ATTACKS.into_iter().zip(row..).find_map(|(button, slot)| now(slot, self.press & button != 0));
         let prompt = |row: u8| ATTACKS.into_iter().zip(row..).find_map(|(button, slot)| clean(slot, self.clean & button != 0));
         // Only one way counts of several, and two taps before one.

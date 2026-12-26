@@ -59,6 +59,7 @@ pub mod mind;
 pub mod missile;
 mod pair;
 mod quit;
+mod timing;
 
 pub fn catalog(root: &Path) -> Result<Vec<Character>> {
     let path = root.join(CATALOG_FILE);
@@ -382,6 +383,7 @@ struct Motion {
     /// How it turns to the opponent, and which blows reach it.
     heeds: heed::Heeds,
     counter: counter::Counter,
+    moments: timing::Moments,
     /// What its fighter does with the hands.
     grips: Vec<hands::Grip>,
     /// On this frame it dazes its fighter, for so many ticks (0x8003395c).
@@ -485,6 +487,7 @@ impl Motion {
             heeds: heed::Heeds::read(disc.sounds.into_iter().flat_map(|t| t.lines(script)), play.action().flags),
             grips,
             counter: disc.sounds.map(|t| counter::Counter::read(t.lines(script))).unwrap_or_default(),
+            moments: disc.sounds.map(|t| timing::Moments::read(t.lines(script))).unwrap_or_default(),
             quits: disc.sounds.and_then(|t| t.lines(script).find_map(quit::command)),
             tolls: disc.sounds.map(|t| t.lines(script).filter_map(pair::toll).collect()).unwrap_or_default(),
             dazes: disc.sounds.and_then(|t| t.lines(script).find_map(daze::command)),
@@ -637,7 +640,7 @@ impl Library {
             if (holds.contains(&key) || wrestling.values().any(|&id| id == key) || held.contains(&key) || clip.counter.seizes())
                 && let Some(p) = clip.pair
             {
-                let more = p.others().filter(known);
+                let more = p.others().chain(clip.moments.clips()).filter(known);
                 let more: Vec<_> = more.collect();
                 held.extend(&more);
                 pending.extend(more);
@@ -766,6 +769,10 @@ pub struct Fighter {
     chain: bool,
     /// Nothing follows this move.
     barred: bool,
+    /// Guard was pressed in it, and it goes back to where it began.
+    dropped: bool,
+    returns: bool,
+    presses: timing::Presses,
     /// Whether the opponent stands there with its wits, and whether it looks elsewhere.
     foe: (bool, bool),
     /// For how many ticks it has run (0x80036b2c).
@@ -876,6 +883,9 @@ impl Fighter {
             swaps: [None; 3],
             chain: false,
             barred: false,
+            dropped: false,
+            returns: false,
+            presses: Default::default(),
             foe: (true, false),
             glow: None,
             ran: 0,
@@ -1051,6 +1061,8 @@ impl Fighter {
         self.connected = false;
         self.swaps = [None; 3];
         self.barred = false;
+        (self.dropped, self.returns) = (false, false);
+        self.presses.begin();
         self.chain &= state == State::Strike;
         (self.queued, self.plain) = (None, None);
         (self.charge, self.charged, self.cast) = (0, false, false);
@@ -1318,6 +1330,7 @@ impl Fighter {
         let press = p.buttons & !self.prev;
         self.prev = p.buttons;
         self.tap = press;
+        self.presses.note(p, self.history.held(), press);
         self.suffer(p);
         self.grip();
         if self.state == State::Paired {
@@ -1361,6 +1374,15 @@ impl Fighter {
             }
             self.pace(self.frame >= self.library.clips[&self.id].frames.len(), again);
             return;
+        }
+        if self.state == State::Strike {
+            self.feints(press);
+            if self.returns {
+                if self.rewind() {
+                    self.begin(self.library.idle, State::Idle);
+                }
+                return;
+            }
         }
         let motion = &self.library.clips[&self.id];
         let last = self.frame >= motion.frames.len();
@@ -1540,7 +1562,7 @@ impl Fighter {
             twice &= !(combo::AHEAD | combo::BACK);
         }
         let chain = self.chain.then_some(if self.foe.0 { combo::Chain::Open } else { combo::Chain::Sure });
-        combo::Input { held: pad.buttons, press, clean: self.history.clean(), way: self.history.held(), taps, twice, gap, ran: self.ran, chain, beside: self.foe.1 }
+        combo::Input { held: pad.buttons, press, clean: self.history.clean(), way: self.history.held(), taps, twice, gap, ran: self.ran, chain, beside: self.foe.1, dropped: self.dropped }
     }
     fn connect(&mut self, guarded: bool) {
         let motion = &self.library.clips[&self.id];
@@ -1821,7 +1843,8 @@ impl Fight {
         for (i, j) in pairs.clone() {
             let clips = &players[i].library.clips;
             let mates = clips.values().filter_map(|m| m.pair).map(|p| p.mate).filter(|id| clips.contains_key(id));
-            let mates = mates.chain(clips.values().flat_map(|m| m.counter.others())).filter(|id| !players[j].library.clips.contains_key(id));
+            let thrown = clips.values().filter(|m| m.flags & timing::THROWN != 0).flat_map(|m| m.moments.clips());
+            let mates = mates.chain(thrown).chain(clips.values().flat_map(|m| m.counter.others())).filter(|id| !players[j].library.clips.contains_key(id));
             let mates = mates.collect::<std::collections::BTreeSet<_>>();
             let shape = players[j].shape.clone();
             let bank = entries[picks[i].slot].bank;
@@ -2545,6 +2568,7 @@ mod tests {
                         lands: None,
                         noises: vec![(2, Noise::Voice(0))],
                         counter: counter::Counter::default(),
+                        moments: Default::default(),
                         heeds: heed::Heeds::default(),
                         grips: vec![],
                         dazes: None,
