@@ -57,6 +57,8 @@ pub struct Menu {
     pub adventure: adventure::Adventure,
     pub arena: usize,
     pub demo: Vec<[u16; 2]>,
+    /// The heading of its camera in each tick.
+    pub seen: Vec<u16>,
     recent: std::collections::VecDeque<usize>,
     pub screen: Screen,
     pub mode: Mode,
@@ -117,6 +119,7 @@ impl Menu {
             unlock_all: true,
             arena: 632,
             demo: Vec::new(),
+            seen: Vec::new(),
             recent: Default::default(),
             screen: if versus { Screen::Select } else { Screen::Title },
             mode: if versus { Mode::Vs } else { Mode::Tournament },
@@ -424,6 +427,7 @@ impl Menu {
         let demos = ok_tobal2_converter::replay::read(&data)?;
         let demo = demos[self.progress.demos as usize % demos.len()];
         self.demo = demo.pads()?;
+        self.seen = demo.headings()?;
         self.mode = Mode::Demo;
         self.picks = std::array::from_fn(|i| Pick { slot: demo.slots[i], alternate: demo.alternate[i] });
         self.arena = demo.arena;

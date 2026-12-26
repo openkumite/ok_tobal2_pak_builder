@@ -3,47 +3,46 @@
 //! checks for two runs separated by neutral (0x8003eb80).
 use ok_pak_common::input::Pad;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Direction {
-    Forward,
-    Back,
-    Up,
-    Down,
-}
+/// The ways of a pad, by eighths to the left of the right one.
+pub(super) const EIGHTHS: [u8; 8] = [1, 5, 4, 6, 2, 10, 8, 9];
 
 #[derive(Clone)]
 pub(super) struct History {
-    // The paired scan allows seventeen additional ticks after its two
-    // matching samples. The single scan needs one earlier neutral tick.
-    samples: [Option<Direction>; 20],
-    /// The same with diagonals: 1 forward, 2 back, 4 up, 8 down.
+    /// The pads as they were held: 1 right, 2 left, 4 up, 8 down.
     pads: [u8; 40],
+    /// How many eighths the fighter's own ways are from those of the pad now. What was held before is read by that too.
+    turn: usize,
     /// The buttons that were held.
     buttons: [u8; 13],
+    /// How many ticks ago the last command was given. What was tapped before that is over (0x800397b0).
+    since: usize,
 }
 impl Default for History {
     fn default() -> Self {
-        Self { samples: [None; 20], pads: [0; 40], buttons: [0; 13] }
+        Self { pads: [0; 40], turn: 0, buttons: [0; 13], since: usize::MAX }
     }
 }
 impl History {
-    pub fn record(&mut self, pad: Pad, reverse: bool) {
-        use Direction::*;
-        let direction = if pad.left != pad.right {
-            Some(if pad.right != reverse { Forward } else { Back })
-        } else if pad.up != pad.down {
-            Some(if pad.up != reverse { Up } else { Down })
-        } else {
-            None
-        };
-        self.samples.rotate_right(1);
-        self.samples[0] = direction;
-        let (forward, back) = if reverse { (pad.left, pad.right) } else { (pad.right, pad.left) };
-        let (up, down) = if reverse { (pad.down, pad.up) } else { (pad.up, pad.down) };
+    /// The pad of a tick, for a fighter whose front is so many eighths from the right of the pad.
+    pub fn record(&mut self, pad: Pad, turn: usize) {
+        self.turn = turn;
+        self.since = self.since.saturating_add(1);
+        // (guard alone ends it too, 0x80039218)
+        if self.buttons[0] & !self.buttons[1] & 15 == 8 {
+            self.since = self.since.min(2);
+        }
         self.buttons.rotate_right(1);
         self.buttons[0] = pad.buttons;
         self.pads.rotate_right(1);
-        self.pads[0] = u8::from(forward && !back) | u8::from(back && !forward) << 1 | u8::from(up && !down) << 2 | u8::from(down && !up) << 3;
+        self.pads[0] = u8::from(pad.right && !pad.left) | u8::from(pad.left && !pad.right) << 1 | u8::from(pad.up && !pad.down) << 2 | u8::from(pad.down && !pad.up) << 3;
+    }
+    /// This tick's pad has given a command.
+    pub fn spend(&mut self) {
+        self.since = 0;
+    }
+    /// A way of the pad as the fighter has it: 1 forward, 2 back, 4 up, 8 down.
+    fn own(&self, pad: u8) -> u8 {
+        EIGHTHS.iter().position(|&w| w == pad).map_or(0, |at| EIGHTHS[(at + self.turn) % 8])
     }
     /// The buttons that are pressed now and were not held for twelve ticks (0x8003e7b0).
     pub fn clean(&self) -> u8 {
@@ -57,11 +56,11 @@ impl History {
         let way = self.pads[latest];
         let first = self.pads[before..].iter().position(|&p| p == way).map(|n| before + n);
         let twice = first.and_then(|at| from(at, false)).is_some_and(|end| end <= 19);
-        [if before <= 10 { way } else { 0 }, if twice { way } else { 0 }]
+        [if before <= self.since.min(10) { self.own(way) } else { 0 }, if twice { self.own(way) } else { 0 }]
     }
     /// The way the pad is held in.
     pub fn held(&self) -> u8 {
-        self.pads[0]
+        self.own(self.pads[0])
     }
     /// Whether that way was tapped twice (0x8003e36c): held for up to 8 ticks, nothing for up to 16, held for up to
     /// 12, and nothing before. A diagonal may begin with one of its two ways.
@@ -82,21 +81,13 @@ impl History {
         };
         let Some(gap) = (way != 0).then(|| run(0, 8)).flatten() else { return false };
         let first = gap + self.pads[gap..].iter().take_while(|&&p| p == 0).count();
-        first - gap <= 16 && self.pads.get(first) == Some(&way) && run(first, 12).is_some_and(|end| end <= 31)
+        first - gap <= 16 && self.pads.get(first) == Some(&way) && run(first, 12).is_some_and(|end| end <= 31 && end < self.since)
     }
+    /// The row of [`Directional`] for what was tapped. A diagonal counts as ahead or back.
     pub fn row(&self) -> Option<usize> {
-        let latest = self.samples.iter().position(Option::is_some)?;
-        let direction = self.samples[latest]?;
-        let release = latest + self.samples[latest..].iter().position(Option::is_none)?;
-        // A held direction doesn't count as repeated taps.
-        let paired = self.samples[release + 1..].iter().position(|&v| v == Some(direction)).is_some_and(|offset| {
-            let first = release + 1 + offset;
-            self.samples[first..].contains(&None)
-        });
-        if !paired && release > 10 {
-            return None;
-        }
-        Some(2 * (direction as usize) + usize::from(paired))
+        let main = |way: u8| [1, 2, 4, 8].iter().position(|&w| way & w != 0);
+        let [once, twice] = self.taps();
+        main(twice).map(|row| 2 * row + 1).or(main(once).map(|row| 2 * row))
     }
 }
 
@@ -124,12 +115,12 @@ mod tests {
         let forward = Pad { right: true, ..Default::default() };
         for tail in [forward, Pad::default()] {
             let mut h = History::default();
-            h.record(forward, false);
+            h.record(forward, 0);
             for _ in 1..10 {
-                h.record(tail, false);
+                h.record(tail, 0);
                 assert_eq!(h.row(), Some(0));
             }
-            h.record(tail, false);
+            h.record(tail, 0);
             assert_eq!(h.row(), None);
         }
     }
@@ -142,7 +133,7 @@ mod tests {
         let twice = |pads: &[(Pad, usize)]| {
             let mut h = History::default();
             for &(pad, n) in pads {
-                (0..n).for_each(|_| h.record(pad, false));
+                (0..n).for_each(|_| h.record(pad, 0));
             }
             h.twice()
         };
@@ -164,13 +155,13 @@ mod tests {
         for delay in [3, 18, 19] {
             let mut h = History::default();
             for i in 0..=delay {
-                h.record(Pad { left: i < 2 || i == delay, ..Default::default() }, true);
+                h.record(Pad { left: i < 2 || i == delay, ..Default::default() }, 4);
             }
             assert_eq!(h.row(), Some(usize::from(delay <= 18)));
         }
         let mut h = History::default();
         for _ in 0..100 {
-            h.record(Pad { up: true, ..Default::default() }, false);
+            h.record(Pad { up: true, ..Default::default() }, 0);
         }
         assert_eq!(h.row(), None);
     }

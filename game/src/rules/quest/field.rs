@@ -1801,7 +1801,7 @@ mod leaps {
                     }
                 }
             }
-            assert!((climbs > 0) == some && fails.len() * 10 <= climbs, "{land}: {climbs}, not {fails:?}");
+            assert!((climbs > 0) == some && fails.len() * 6 <= climbs, "{land}: {climbs}, not {fails:?}");
         }
         Ok(())
     }

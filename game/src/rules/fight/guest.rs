@@ -33,7 +33,7 @@ impl Guest {
         world(self.actor.pos) * UNIT + Vec3::Y * self.y
     }
     pub fn shift(&mut self, d: Vec3) {
-        self.actor.shift(flat(d) / UNIT);
+        self.actor.pos += flat(d) / UNIT;
         self.y += d.y;
     }
     pub fn pose(&mut self, at: Vec3, forward: Vec3, _winner: bool) {
@@ -81,7 +81,7 @@ impl Guest {
             return;
         }
         let a = &mut self.actor;
-        a.side = if flat(other.position).dot(flat(axis)) >= (a.pos * UNIT).dot(flat(axis)) { 1. } else { -1. };
+        a.camera = eye::heading(-flat(axis).perp());
         // Shared guard, punch, kick, fourth -> native guard, middle, low, high.
         pad.buttons = (pad.buttons & 1) << 3 | (pad.buttons & 2) >> 1 | pad.buttons & 4 | (pad.buttons & 8) >> 2;
         let life = self.health * HEALTH / 10000;
