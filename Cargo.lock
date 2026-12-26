@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "ok_tobal2_pak_builder"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ok_pak_common",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "tobal2_pak"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "glam",
