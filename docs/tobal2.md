@@ -536,6 +536,9 @@ What comes from the disc:
 - The ring's edge, the depth beside it on each stage, and the shared [reactions](../game/src/rules/fight.rs) to a hit.
   A hit during startup deals one and a half times the damage, rounded down.
 - [Grabs, holds and throws](../game/src/rules/fight/pair.rs), with their paired clips.
+  Mary has two holds of her own, a lock with five throws and four ways to move the other one, and the one she catches a
+  strike with. Without guard the hold opens with the clips for it, and out of a few throws one can spring up.
+- In the first seven ticks after a crouch the strikes are still those out of it.
 - Attacks and grabs at an opponent beside or behind the fighter, and how a clip turns the body.
 - [Music, voices and effects](../game/src/sound.rs), with the frames they are played on. Each song of the
   disc is as loud as the original plays it, those of the arenas the least and those of the dances the most. The title, character

@@ -16,7 +16,15 @@ pub(super) const GRABS: [usize; 3] = [327, 332, 337];
 pub(super) const RUNNING: usize = 2;
 pub(super) const HOLDS: [usize; 5] = [339, 340, 341, 342, 343];
 /// What one who holds can do in each [`Place`]: a throw, and a high and a low strike (0x800c5a78).
-const THROWS: [[usize; 3]; 5] = [[393, 394, 395], [382, 422, 423], [383, 424, 425], [384, 426, 427], [491, 492, 493]];
+/// The last three are for the two holds that only Mary has: her lock, and what she catches a strike with, in two forms.
+const THROWS: [[usize; 3]; 8] = [[393, 394, 395], [382, 422, 423], [383, 424, 425], [384, 426, 427], [491, 492, 493], [430, 0, 0], [509; 3], [510; 3]];
+/// Out of the lock with the pad forward, back, up and down, and how it moves the other one (0x8003cec4).
+const LOCK: usize = 5;
+const LOCKED: [usize; 4] = [431, 432, 434, 433];
+const DRAGS: [usize; 4] = [441, 442, 443, 444];
+/// To let go of the other one (0x8003e0b4). One who is pulled along is let go from this frame on.
+const RELEASES: [usize; 8] = [463, 466, 464, 465, 467, 469, 511, 512];
+const LOOSENS: usize = 26;
 /// Out of a hold from the front, with the pad forward and back.
 const FORWARD: usize = 391;
 const BACK: usize = 392;
@@ -32,7 +40,9 @@ const PUSH: usize = 429;
 /// Two taps forward while the other one gets away: it is held again (0x8003d180).
 const AGAIN: usize = 428;
 /// What one who is held can do: turn the throw around, a high and a low strike, and get away (0x800c5af8).
-const ESCAPES: [[usize; 4]; 5] = [[451, 453, 454, 452], [445, 455, 456, 446], [447, 457, 458, 448], [449, 459, 460, 450], [499, 500, 501, 498]];
+const ESCAPES: [[usize; 4]; 8] = [[451, 453, 454, 452], [445, 455, 456, 446], [447, 457, 458, 448], [449, 459, 460, 450], [499, 500, 501, 498], [461, 461, 461, 462], [513; 4], [514; 4]];
+/// Those out of a hold that not everyone has. The clips are the one's who holds.
+pub(super) const FOREIGN: [usize; 4] = [461, 462, 513, 514];
 /// After so many ticks in which it is not moved (0x80037cf4).
 const PATIENCE: [u16; 4] = [11, 5, 5, 6];
 /// The spheres of a body that can be caught, standing (0x8004d428) and crouching (0x8004d3dc).
@@ -59,6 +69,7 @@ pub(super) fn entries() -> impl Iterator<Item = usize> {
         .chain(PULLS)
         .chain(THROWS.into_iter().flatten())
         .chain(ESCAPES.into_iter().flatten())
+        .chain(LOCKED.into_iter().chain(DRAGS).chain(RELEASES))
         .chain(super::counter::THROWS.into_iter().flatten())
         .chain(super::pounce::ENTRIES)
 }
@@ -73,8 +84,8 @@ pub(super) struct Pair {
     pub damage: i32,
     /// The frame on which a throw hurts.
     pub lands: usize,
-    /// Two words of marks its script sets.
-    pub marks: [u32; 2],
+    /// Three words of marks its script sets.
+    pub marks: [u32; 3],
     /// What one who guards or resists in time does instead (0x8002cfb0), and how one falls who is beaten by it.
     pub instead: Option<u16>,
     pub beaten: Option<u16>,
@@ -100,6 +111,7 @@ impl Pair {
                 7 if value == 5 => pair.beaten = Some(word),
                 8 => pair.heading = Some((word >> 10 & 3) as u8),
                 0x27 | 0x28 if value < 32 => pair.marks[usize::from(op - 0x27)] |= 1 << value,
+                0x14 if value < 32 => pair.marks[2] |= 1 << value,
                 _ => {}
             }
         }
@@ -111,12 +123,14 @@ impl Pair {
     }
     /// The row of [`THROWS`] and [`ESCAPES`].
     fn place(&self) -> usize {
-        let [first, second] = self.marks;
+        let [first, second, third] = self.marks;
         match () {
             () if first & 0x100 != 0 => 1,
             () if first & 0x400 != 0 => 2,
             () if first & 0x200 != 0 => 3,
+            () if third & 0x80 != 0 => 6 + (first >> 30 & 1) as usize,
             () if second & 0x400 != 0 => 4,
+            () if second & 0x20_0000 != 0 => LOCK,
             () => 0,
         }
     }
@@ -257,6 +271,7 @@ impl Fighter {
         }
         if self.tap & 1 != 0 {
             let entry = match way {
+                1.. if place == LOCK => LOCKED[way.trailing_zeros() as usize],
                 _ if place != 0 => THROWS[place][0],
                 2 if clip.pulls() && g.pulls >= 2 && g.way == 0 => PULLED_BACK,
                 _ if clip.pulls() && g.pulls >= 2 => PULLED[g.way],
@@ -271,8 +286,11 @@ impl Fighter {
                 return self.can(THROWS[place][column]);
             }
         }
-        if place != 0 || clip.pulls() || way == 0 {
+        if !matches!(place, 0 | LOCK) || clip.pulls() || way == 0 {
             return None;
+        }
+        if place == LOCK {
+            return self.can(DRAGS[way.trailing_zeros() as usize]);
         }
         if way == 2 && self.history.twice() {
             return self.can(PUSH);
@@ -535,13 +553,19 @@ impl Couple<'_> {
         } else {
             let p = &*self.players[g.from];
             let clip = p.paired();
-            if holds && g.free[a] > 0 && !clip.pulls() {
-                if pads[a].buttons & 8 == 0 {
+            let holder = &*self.players[a];
+            let pulls = holder.paired().pulls();
+            let slack = if pulls { holder.frame >= LOOSENS } else { g.free[a] > 0 };
+            if holds && slack && pads[a].buttons & 8 == 0 {
+                let id = holder.can(RELEASES[holder.paired().place()]);
+                if !id.is_some_and(|id| self.go_on(&mut g, a, id)) {
                     return self.part();
                 }
-                if g.free[a] > 3 {
-                    g.pulls = 0;
-                }
+                self.grip = Some(g);
+                return;
+            }
+            if holds && g.free[a] > 3 && !clip.pulls() {
+                g.pulls = 0;
             }
             if p.done() {
                 let (id, busy) = (p.id, p.library.clips[&p.id].flags & BUSY != 0);
@@ -577,6 +601,7 @@ impl Couple<'_> {
             p.follow(g.origin + *slip, g.front);
             p.shout();
         }
+        self.players[1 - g.from].tucks();
         let hit = &self.players[1 - g.from];
         if hit.frame >= hit.paired().lands.max(1) && !g.hurt {
             self.hurt(&mut g, scale);
@@ -587,6 +612,12 @@ impl Couple<'_> {
                 // (the other one ends its strike)
                 self.players[a].state = State::Strike;
                 self.players[a].connected = true;
+                return;
+            }
+            if let Some(tuck) = self.players[b].tuck.filter(|_| self.players[b].hp > 0) {
+                self.grip = None;
+                self.players[b].springs_up(tuck);
+                (self.players[a].state, self.players[a].connected) = (State::Strike, true);
                 return;
             }
         }
@@ -661,7 +692,7 @@ mod tests {
         assert_eq!(read(&[&[4, 0, 15, 11]]), None);
         assert_eq!(read(&[&[0x27, 13, 0, 0], &[4, 0, 15, 11]]), None);
         let side = read(&[&[0x27, 8, 0, 0], &[5, 0, 27, 0], &[0x28, 13, 0, 0]]);
-        assert_eq!(side.map(|p| (p.marks, p.place())), Some(([0x100, 0x2000], 1)));
+        assert_eq!(side.map(|p| (p.marks, p.place())), Some(([0x100, 0x2000, 0], 1)));
     }
     #[test]
     fn a_pose_without_its_turn_looks_the_same_along_the_new_front() -> Result<()> {
@@ -732,6 +763,8 @@ mod tests {
         }
         assert!(f.pair.is_some());
         f.step([NONE; 2]);
+        assert_eq!(Some(f.players[0].id), f.players[0].can(RELEASES[0]));
+        (0..90).for_each(|_| f.step([NONE; 2]));
         assert!(f.pair.is_none() && f.players.iter().all(|p| p.state == State::Idle));
         // One who crouches is caught by one who crouches, and nobody else is.
         let low = Pad { down: true, ..hold(8) };
@@ -981,6 +1014,43 @@ mod tests {
         assert_eq!((all.iter().position(|a| a.0), ticks(&|a| a.0)), (Some(73), 219));
         assert!(ticks(&|a| *a == (true, State::Hit)) > 30 && ticks(&|a| *a == (true, State::Rise)) == 0);
         assert_eq!(all.last(), Some(&(false, State::Idle)));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn mary_has_a_lock_of_her_own() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?);
+        let begin = |entry: usize, ticks: usize| -> Result<Fight> {
+            let mut f = Fight::matchup(&root, [5, 0].map(crate::rules::fight::Pick::first))?;
+            f.training = false;
+            (f.players[0].pos, f.players[1].pos) = (Vec2::new(-400., 0.), Vec2::new(400., 0.));
+            let id = f.players[0].can(entry).context("no lock")?;
+            assert!(f.seize(0, id));
+            (0..ticks).for_each(|_| f.step([hold(8), NONE]));
+            Ok(f)
+        };
+        let after = |f: &mut Fight, pads: [Pad; 2]| {
+            f.step(pads);
+            f.players.each_ref().map(|p| p.id)
+        };
+        // (two pulls forward and the throw lead to it)
+        let place = |f: &Fight| (f.pair.map(|g| g.by), f.players[0].paired().place());
+        assert_eq!(place(&begin(PULLED[0], 140)?), (Some(0), LOCK));
+        for (way, throw, drag) in
+            [(Pad { right: true, ..NONE }, 4290, 4181), (Pad { left: true, ..NONE }, 4288, 4174), (Pad { up: true, ..NONE }, 4286, 4173), (Pad { down: true, ..NONE }, 4183, 4170)]
+        {
+            assert_eq!(after(&mut begin(PULLED[0], 140)?, [Pad { buttons: 9, ..way }, NONE])[0], throw);
+            assert_eq!(after(&mut begin(PULLED[0], 140)?, [Pad { buttons: 8, ..way }, NONE])[0], drag);
+        }
+        assert_eq!(after(&mut begin(PULLED[0], 140)?, [hold(9), NONE])[0], 4292);
+        // The other one gets out of it, and so it does out of the holds she catches a strike with.
+        assert_eq!(after(&mut begin(PULLED[0], 140)?, [hold(8), hold(2)]), [4146, 4145]);
+        for (entry, throw, out) in [(507, 4248, 4242), (508, 4246, 4238)] {
+            assert_eq!(after(&mut begin(entry, 90)?, [hold(9), NONE])[0], throw);
+            assert_eq!(after(&mut begin(entry, 90)?, [hold(8), hold(4)])[1], out);
+        }
+        // Without guard she throws the other one away.
+        assert_eq!(after(&mut begin(PULLED[0], 140)?, [NONE; 2])[0], 4143);
         Ok(())
     }
     #[test]
