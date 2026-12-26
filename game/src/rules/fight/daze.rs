@@ -138,6 +138,13 @@ impl Daze {
     }
 }
 
+/// What a command of a script says about it: when, and how long.
+pub(super) fn command(line: &[u8]) -> Option<(usize, i32)> {
+    match *line {
+        [0x9a, _, at, _, a, b, ..] => Some((at.into(), u16::from_le_bytes([a, b]).into())),
+        _ => None,
+    }
+}
 /// The keys that count as hammering: all but the guard.
 fn keys(p: Pad) -> u8 {
     p.buttons & 7 | [p.up, p.down, p.left, p.right].iter().enumerate().map(|(i, &on)| u8::from(on) << (4 + i)).sum::<u8>()
@@ -170,8 +177,14 @@ impl Fighter {
         self.hop();
         let lies = self.fallen().is_some();
         let sways = self.sways();
-        let hit = self.state == State::Hit;
+        // (some throws daze whom they throw, long before that one is down)
+        let thrown = self.library.clips[&self.id].dazes.filter(|_| self.state == State::Paired);
+        let hit = self.state == State::Hit || thrown.is_some();
         let d = &mut self.daze;
+        if let Some((_, left)) = thrown.filter(|t| t.0 == self.frame) {
+            d.now = Some(Spell { left, leg: None, begun: false });
+            d.rest = 0;
+        }
         let Some(now) = &mut d.now else { return d.recover(lies) };
         if !hit {
             // (it is held, or thrown out of the ring)
@@ -184,7 +197,7 @@ impl Fighter {
             (true, true) => 4,
         };
         let (left, begun, rings) = (now.left, now.begun, d.rest.is_multiple_of(RINGS.1));
-        if left > 0 {
+        if left > 0 || self.state == State::Paired {
             self.frame += usize::from(hammers && sways);
         } else if begun || sways {
             d.over();
@@ -227,6 +240,16 @@ impl Fighter {
                 false
             }
         }
+    }
+    /// Let go by a throw that dazed it: it lies or sways until that is over.
+    pub(super) fn reel(&mut self, lies: bool) -> bool {
+        let Some(now) = self.daze.now.as_mut().filter(|now| now.left > 0) else { return false };
+        now.begun = true;
+        if !lies && self.library.clips.contains_key(&self.library.sway) {
+            self.begin(self.library.sway, State::Hit);
+        }
+        (self.state, self.stun) = (State::Hit, 1);
+        true
     }
     /// Count its hops back. After too many of them it stumbles (0x80036a5c, 0x8003b5cc).
     fn hop(&mut self) {

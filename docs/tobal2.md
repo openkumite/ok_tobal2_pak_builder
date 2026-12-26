@@ -129,6 +129,7 @@ including the initial press. Some attacks accept a follow-up during the move.
 Hard blows to the head, or many of them, leave a fighter dizzy: it sways for two seconds or more and cannot guard.
 Hammering any keys but the guard shortens that. Low blows to the same leg make it limp in the same way. Who hops
 back all the time stumbles, with the word `BACK` below the name, and a blow right after a few hops makes one dizzy.
+A throw of Mary and one that some bosses share leave the one who is thrown dizzy as well.
 
 Hands are fists until a move opens them: to reach for a grab, in a fall and on the ground.
 

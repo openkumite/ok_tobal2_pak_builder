@@ -553,6 +553,7 @@ impl Couple<'_> {
             } else if p.hp == 0 {
                 // (it stays in the last pose of its clip)
                 p.state = State::Down;
+            } else if p.reel(lies) {
             } else if lies && p.library.clips.contains_key(&id) {
                 p.begin(id, State::Rise);
             } else {
@@ -845,6 +846,37 @@ mod tests {
             (0..40).for_each(|_| f.step([NONE, NONE]));
             assert!(f.players[1].hp < super::super::HEALTH, "{buttons}");
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn a_throw_of_mary_dazes() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?);
+        let mary = super::super::catalog(&root)?.iter().position(|f| f.name == "MARY").context("no Mary")?;
+        let mut f = Fight::matchup(&root, [mary, 0].map(crate::rules::fight::Pick::first))?;
+        f.training = false;
+        (f.players[0].pos, f.players[1].pos) = (Vec2::new(-400., 0.), Vec2::new(400., 0.));
+        f.step([hold(8), hold(8)]);
+        f.step([hold(9), hold(8)]);
+        (0..40).for_each(|_| f.step([hold(8), hold(8)]));
+        // Two pulls forward, and the throw with the pad back.
+        while f.pair.context("no hold")?.pulls < 2 {
+            f.step([Pad { right: true, ..hold(8) }, NONE]);
+            assert!(f.ticks < 300, "no pull");
+        }
+        f.step([Pad { left: true, ..hold(9) }, NONE]);
+        assert_eq!(Some(f.players[0].id), f.players[0].can(PULLED_BACK));
+        let mut all = vec![];
+        for _ in 0..340 {
+            f.step([NONE, NONE]);
+            let p = &f.players[1];
+            all.push((p.dazed(), p.state));
+        }
+        // From the frame that the script names on, and until it is over the other one stays on the ground.
+        let ticks = |of: &dyn Fn(&(bool, State)) -> bool| all.iter().filter(|a| of(a)).count();
+        assert_eq!((all.iter().position(|a| a.0), ticks(&|a| a.0)), (Some(73), 219));
+        assert!(ticks(&|a| *a == (true, State::Hit)) > 30 && ticks(&|a| *a == (true, State::Rise)) == 0);
+        assert_eq!(all.last(), Some(&(false, State::Idle)));
         Ok(())
     }
     #[test]
