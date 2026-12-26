@@ -372,7 +372,7 @@ struct Motion {
     /// The frame on which one who falls is on the ground, and whether on its face.
     lands: Option<(usize, bool)>,
     noises: Vec<(u8, Noise)>,
-    /// How it turns to the opponent.
+    /// How it turns to the opponent, and which blows reach it.
     heeds: heed::Heeds,
     /// What its fighter does with the hands.
     grips: Vec<hands::Grip>,
@@ -1577,13 +1577,14 @@ impl Fighter {
         let clip = &self.library.clips[&self.id];
         let guards = enemy.state == State::Guard;
         // (a high one goes over one who crouches)
-        if clip.damage == 0 || clip.grab || (clip.height == 0 && guards && enemy.low) {
+        if clip.damage == 0 || clip.grab || (clip.height == 0 && guards && enemy.low) || enemy.library.clips[&enemy.id].heeds.evades(enemy.frame, clip.height) {
             return None;
         }
+        let guarded = guards && enemy.low == (clip.height == 2) && !clip.heeds.breaks(self.frame);
         let strikes = self.strikes();
         let (sphere, point) = strikes.iter().find_map(|&(from, to, r)| body::meet(from, to, r, &enemy.volumes))?;
         let spheres = strikes.iter().fold(0, |all, &(from, to, r)| all | body::touched(from, to, r, &enemy.volumes));
-        Some(Touch { damage: clip.damage, point, guarded: guards && (enemy.low == (clip.height == 2)), part: part(sphere), thrown: false, spheres })
+        Some(Touch { damage: clip.damage, point, guarded, part: part(sphere), thrown: false, spheres })
     }
 }
 
@@ -2058,6 +2059,41 @@ mod tests {
         let (tick, first) = *at.first().context("no sparks")?;
         assert!((24..=26).contains(&tick) && first.y < 400., "{tick} {first}");
         assert!((first.x - f.players[0].pos.x).abs() < 900.);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn no_guard_stops_some_strikes() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let mut found = [0; 2];
+        for slot in 0..STARTERS.len() {
+            let fight = Fight::matchup(&root, [Pick::first(slot), Pick::first(1)])?;
+            let strikes = fight.players[0].library.clips.iter().filter(|(_, m)| m.damage > 0 && !m.grab && m.height == 1 && m.flags & 0x200 != 0);
+            for (&id, m) in strikes {
+                let breaks = m.heeds.breaks(m.startup);
+                for gap in [700., 1000., 1300.] {
+                    let mut f = Fight { training: true, ..Fight::new(fight.players.clone()) };
+                    let [a, b] = &mut f.players;
+                    (a.pos, b.pos) = (Vec2::ZERO, Vec2::new(gap, 0.));
+                    (a.face, a.aim, b.face, b.aim) = (Vec2::X, Vec2::X, Vec2::NEG_X, Vec2::NEG_X);
+                    a.begin(id, State::Strike);
+                    for _ in 0..m.frames.len().min(60) {
+                        f.step([Pad::default(), Pad { buttons: 8, ..Pad::default() }]);
+                        if f.players[0].id != id {
+                            break;
+                        }
+                        if f.hits[0] > 0 {
+                            assert!(breaks, "{} {id}", f.players[0].name);
+                            found[0] += 1;
+                            break;
+                        }
+                        found[1] += usize::from(f.players[0].connected);
+                    }
+                }
+            }
+        }
+        assert!(found[0] > 5 && found[1] > 100, "{found:?}");
         Ok(())
     }
     #[test]

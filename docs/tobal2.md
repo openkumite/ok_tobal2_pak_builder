@@ -497,6 +497,7 @@ What comes from the disc:
 - Falls: a body in the air goes up and down by its weight and the blow, its clip waits for the ground, and landing costs
   a little health, and the last of it only after 16 hits in a row. A hit in the air has a reaction, height and distance of its own.
 - A strike goes where the opponent was when it began. If the bodies touch, it follows an opponent who is not too far to the side. [Some](../game/src/rules/fight/heed.rs) go after one who steps aside, and some do not turn at all.
+- No guard stops the strikes that a clip marks so, and high or low ones miss a fighter whose clip ducks or hops at that moment.
 - Knockback: its force, the friction of one who stands or lies, falls by the side
   and the part that was hit, getting up, and less damage for hits in a row.
 - Of two strikes that meet in one tick, the stronger counts, then the earlier one.
