@@ -22,6 +22,10 @@ pub struct Links {
     pub front: u16,
     /// The opponent is this near for slot 59.
     pub near: i32,
+    /// Slots that are others from a frame on, in the order of the script.
+    later: Vec<(u8, u8, Link)>,
+    /// A press just in time does not show with these.
+    quiet: Vec<u8>,
 }
 
 /// Result after the caller has matched a command to a slot. The decision
@@ -75,19 +79,37 @@ impl Links {
                 }
             }
         }
-        Ok(Self { slots, frames, spin, front: front.wrapping_add(spin) & 4095, near })
+        Ok(Self { slots, frames, spin, front: front.wrapping_add(spin) & 4095, near, later: Vec::new(), quiet: Vec::new() })
     }
 
     /// All it leads to by an input or a condition.
     pub fn targets(&self) -> impl Iterator<Item = (u8, u16)> + '_ {
-        (0..).zip(&self.slots).filter(|(_, link)| link.target != 0).map(|(i, link)| (i, link.target))
+        (0..).zip(&self.slots).chain(self.later.iter().map(|(_, slot, link)| (*slot, link))).filter(|(_, link)| link.target != 0).map(|(i, link)| (i, link.target))
+    }
+    /// A command of the script that belongs to a frame: 0xb4 changes a slot, 0xb5 to 0xb7 name a quiet one.
+    pub fn change(&mut self, line: &[u8]) {
+        match *line {
+            [0xb4, slot, frame, _, a, b, start, end, ..] => {
+                let deferred = self.slot(slot, frame).map_or(0, |link| link.deferred);
+                self.later.push((frame, slot, Link { target: u16::from_le_bytes([a, b]), start, end, deferred }));
+            }
+            [0xb5..=0xb7, slot, ..] => self.quiet.push(slot),
+            _ => {}
+        }
+    }
+    pub fn shows(&self, slot: u8) -> bool {
+        !self.quiet.contains(&slot)
+    }
+    fn slot(&self, slot: u8, frame: u8) -> Option<&Link> {
+        let later = self.later.iter().rev().find(|(from, n, _)| *n == slot && *from <= frame);
+        later.map(|(_, _, link)| link).or_else(|| self.slots.get(usize::from(slot)))
     }
     fn at(&self, slot: u8, frame: u8) -> Option<&Link> {
-        self.slots.get(usize::from(slot)).filter(|link| link.target != 0 && frame != 0 && frame < link.end)
+        self.slot(slot, frame).filter(|link| link.target != 0 && frame != 0 && frame < link.end)
     }
     /// One that nothing but the time leads to (0x8003b7d4).
     pub fn after(&self, slot: u8, frame: u8) -> Option<u16> {
-        self.slots.get(usize::from(slot)).filter(|link| link.target != 0 && frame >= link.start).map(|link| link.target)
+        self.slot(slot, frame).filter(|link| link.target != 0 && frame >= link.start).map(|link| link.target)
     }
     /// One that a condition leads to, for as long as its time lasts (0x8003c6ec).
     pub fn open(&self, slot: u8, frame: u8) -> Option<u16> {
@@ -112,7 +134,7 @@ impl Links {
     /// Evaluate an unconditional input link. Early inputs are buffered
     /// until the opening frame. The closing frame itself is too late.
     pub fn follow_up(&self, slot: u8, frame: u8) -> Option<FollowUp> {
-        let link = self.slots.get(usize::from(slot))?;
+        let link = self.slot(slot, frame)?;
         if frame == 0 || frame > self.frames || frame >= link.end || link.target == 0 {
             return None;
         }
@@ -156,6 +178,16 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_link_changes_in_the_middle_of_a_move() -> Result<()> {
+        let mut links = Links::read(&[9, 61, 10, 0, 1, 9, 0, 0], 30)?;
+        links.change(&[0xb4, 61, 10, 0xc0, 107, 20, 10, 21, 0, 0, 0, 0]);
+        links.change(&[0xb5, 61, 1, 0x40]);
+        assert_eq!([8, 9, 10, 20, 21].map(|i| links.timed(61, i)), [Some(FollowUp::Start(10)), None, Some(FollowUp::Start(5227)), Some(FollowUp::Start(5227)), None]);
+        assert_eq!(links.targets().collect::<Vec<_>>(), [(61, 10), (61, 5227)]);
+        assert!(!links.shows(61) && links.shows(62));
+        Ok(())
+    }
     #[test]
     fn deferred_commands_and_target_overrides() -> Result<()> {
         let links = Links::read(&[9, 1, 10, 0, 4, 8, 6, 0, 7, 1, 11, 0], 9)?;
