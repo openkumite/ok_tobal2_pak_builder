@@ -51,6 +51,7 @@ mod daze;
 pub mod group;
 pub mod guest;
 pub mod hands;
+mod heed;
 pub mod hop;
 pub mod mind;
 pub mod missile;
@@ -371,6 +372,8 @@ struct Motion {
     /// The frame on which one who falls is on the ground, and whether on its face.
     lands: Option<(usize, bool)>,
     noises: Vec<(u8, Noise)>,
+    /// How it turns to the opponent.
+    heeds: heed::Heeds,
     /// What its fighter does with the hands.
     grips: Vec<hands::Grip>,
     /// On this frame it dazes its fighter, for so many ticks (0x8003395c).
@@ -469,6 +472,7 @@ impl Motion {
             thin,
             lands,
             noises,
+            heeds: heed::Heeds::read(disc.sounds.into_iter().flat_map(|t| t.lines(script)), play.action().flags),
             grips,
             quits: disc.sounds.and_then(|t| t.lines(script).find_map(quit::command)),
             tolls: disc.sounds.map(|t| t.lines(script).filter_map(pair::toll).collect()).unwrap_or_default(),
@@ -1085,9 +1089,22 @@ impl Fighter {
     fn safe(&self) -> bool {
         matches!(self.state, State::Down | State::Rise | State::Falling | State::Paired) || self.fallen() == Some(true)
     }
-    /// Turn to its aim, or first take a new one: this way.
-    fn turn(&mut self, new: Option<Vec2>) {
+    /// Turn to its aim, or first take a new one: this way. The opponent is that way.
+    fn turn(&mut self, new: Option<Vec2>, dir: Vec2) {
         let motion = &self.library.clips[&self.id];
+        // (one that has just begun is on its first frame in this tick)
+        let frame = self.frame.max(1);
+        let away = if motion.heeds.away(frame) { Vec2::NEG_X } else { Vec2::X };
+        match motion.heeds.heed(frame) {
+            Some(heed::Heed::Still) => return,
+            Some(heed::Heed::Follows(most)) => {
+                if dir.length_squared() > 0.5 {
+                    self.swivel(away.rotate(dir), most);
+                }
+                return;
+            }
+            None => {}
+        }
         // An extra turn is over when the strike begins, or after five frames if there is none (0x80036364, 0x800364c8).
         let left = if motion.flags & 0x200 != 0 { motion.startup } else { 5 }.saturating_sub(self.frame);
         let more = if left > 0 { self.wheel / left as f32 } else { 0. };
@@ -1097,7 +1114,10 @@ impl Fighter {
         if let Some(aim) = new.filter(|_| self.front().angle_to(self.aim).abs() < STEERS) {
             (self.aim, most) = (aim, 4. * TURN + more);
         }
-        let angle = self.front().angle_to(self.aim);
+        self.swivel(away.rotate(self.aim), most);
+    }
+    fn swivel(&mut self, to: Vec2, most: f32) {
+        let angle = self.front().angle_to(to);
         if angle.is_finite() {
             self.face = Vec2::from_angle(angle.clamp(-most, most)).rotate(self.face).normalize_or(self.face);
         }
@@ -1277,7 +1297,7 @@ impl Fighter {
         if self.soar(p, press, other) {
             self.glide();
             if self.hop.is_some_and(|h| h.aloft) {
-                self.turn(None);
+                self.turn(None, dir);
             }
             self.pace(self.frame >= self.library.clips[&self.id].frames.len(), again);
             return;
@@ -1391,7 +1411,7 @@ impl Fighter {
         // (a strike goes where the opponent was when it began)
         if matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike) && !held {
             let steers = self.state == State::Strike && matches!(self.pose.phase, Phase::Startup | Phase::Active);
-            self.turn(Some(dir).filter(|v| close && steers && v.length_squared() > 0.5));
+            self.turn(Some(dir).filter(|v| close && steers && v.length_squared() > 0.5), dir);
         }
         self.pace(last, again);
     }
@@ -2040,6 +2060,30 @@ mod tests {
         assert!((first.x - f.players[0].pos.x).abs() < 900.);
         Ok(())
     }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn some_strikes_go_after_one_who_steps_aside() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let fight = Fight::matchup(&root, [Pick::first(0), Pick::first(1)])?;
+        let off = |slot: usize, id: u16| {
+            let mut f = Fight { training: true, ..Fight::new([slot, 1 - slot].map(|i| fight.players[i].clone())) };
+            let [a, b] = &mut f.players;
+            (a.pos, b.pos) = (Vec2::new(-1500., 0.), Vec2::new(1500., 0.));
+            (a.face, a.aim) = (Vec2::X, Vec2::X);
+            a.begin(id, State::Strike);
+            f.step([Pad::default(); 2]);
+            f.players[1].pos = f.players[0].pos + Vec2::from_angle(0.7) * 3000.;
+            (0..8).for_each(|_| f.step([Pad::default(); 2]));
+            let [a, b] = &f.players;
+            assert_eq!(a.id, id);
+            a.front().angle_to(b.pos - a.pos).to_degrees().abs()
+        };
+        // (one goes after the opponent, one goes where that one was, and one does not turn at all)
+        let all = [off(0, 1171), off(0, 1027), off(1, 2135)];
+        assert!(all[0] < 5. && all[1] > 30. && all[2] > 30., "{all:?}");
+        Ok(())
+    }
     /// Its strike, to change.
     fn own(f: &mut Fighter) -> &mut Motion {
         std::sync::Arc::get_mut(&mut f.library).and_then(|l| l.clips.get_mut(&100)).and_then(std::sync::Arc::get_mut).unwrap()
@@ -2141,6 +2185,7 @@ mod tests {
                         thin: None,
                         lands: None,
                         noises: vec![(2, Noise::Voice(0))],
+                        heeds: heed::Heeds::default(),
                         grips: vec![],
                         dazes: None,
                         tolls: vec![],
