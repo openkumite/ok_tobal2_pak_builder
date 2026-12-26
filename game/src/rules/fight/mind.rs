@@ -903,9 +903,10 @@ mod tests {
     #[ignore = "needs OK_TOBAL2_EXPORT"]
     fn it_pulls_and_throws_out_of_a_hold() -> Result<()> {
         let (mut pulled, mut thrown) = (0, 0);
-        for slot in 0..10 {
+        // (a few fights can go by without any)
+        for (slot, apart) in (0..10).flat_map(|slot| [1, 3, 6].map(|apart| (slot, apart))) {
             let foe = Foe { level: 2, bout: Bout::Round(12) };
-            let mut f = Fight::matchup(&root()?, [Pick::first((slot + 3) % 10), Pick::first(slot)])?;
+            let mut f = Fight::matchup(&root()?, [Pick::first((slot + apart) % 10), Pick::first(slot)])?;
             let mut was = None;
             while f.ended == 0 {
                 let pads = [f.cpu(0, foe), f.cpu(1, foe)];

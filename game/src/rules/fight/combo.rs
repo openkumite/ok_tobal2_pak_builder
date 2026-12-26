@@ -19,6 +19,12 @@ const RUNS: [(u8, u16); 3] = [(79, 51), (78, 31), (77, 16)];
 pub const fn follows(slot: u8) -> bool {
     matches!(slot, 0..=2 | 26..=72 | 77..=91 | 97..=99 | 108..=110)
 }
+/// Whether a move can go on with this link in a [`Chain`], or from beside the opponent.
+pub const fn chains(slot: u8) -> bool {
+    matches!(slot, 100..=103 | 112..=114)
+}
+/// The reaction of one who is dazed by a [`Chain`].
+pub const SHOCK: u8 = 96;
 /// Where a strike of each kind trails sparks if it was called just in time (0x800c9a3c), and for how many ticks.
 pub const TRAILS: [u8; 26] = [0, 14, 17, 13, 16, 3, 7, 3, 7, 11, 10, 14, 14, 1, 4, 4, 8, 4, 14, 17, 14, 3, 16, 14, 17, 17];
 pub const TRAIL: u8 = 40;
@@ -41,6 +47,14 @@ pub fn results(slot: u8) -> bool {
     matches!(slot, 3 | 4 | 13..=18 | 20..=25)
 }
 
+/// Strikes out of a hold: as long as one follows another, nothing else does (0x8003b728).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chain {
+    /// The opponent can still get away, and then it is over by itself.
+    Open,
+    /// It is dazed or beaten.
+    Sure,
+}
 /// All that a pad says in one tick.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -55,6 +69,9 @@ pub struct Input {
     /// How far away the opponent is, and for how long the fighter has run.
     pub gap: f32,
     pub ran: u16,
+    pub chain: Option<Chain>,
+    /// The opponent looks elsewhere.
+    pub beside: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Next {
@@ -76,9 +93,13 @@ impl Input {
         let prompt = |row: u8| ATTACKS.into_iter().zip(row..).find_map(|(button, slot)| clean(slot, self.clean & button != 0));
         // Only one way counts of several, and two taps before one.
         let way = |ways: u8, row: u8| (ways != 0).then(|| attack(row + 3 * ways.ilog2() as u8)).flatten();
+        if let Some(chain) = self.chain {
+            return held(100, chain == Chain::Open).or_else(|| attack(101));
+        }
         links
             .after(26, frame)
             .map(|id| next(FollowUp::Start(id)))
+            .or_else(|| (112..=114).find_map(|slot| held(slot, self.beside)))
             .or_else(|| held(60, true))
             .or_else(|| held(59, self.gap < links.near as f32))
             .or_else(|| RUNS.into_iter().find_map(|(slot, ticks)| held(slot, self.ran >= ticks)))
@@ -173,6 +194,18 @@ mod tests {
         // Those that follow at once come first.
         let l = links(&[(3, 101, 0, 0), (4, 102, 0, 0), (15, 104, 0, 0), (18, 105, 0, 0)]);
         assert_eq!([after(&l, true, None).0, after(&l, false, None).0], [Some(104), Some(105)]);
+    }
+    #[test]
+    fn a_chain_lets_nothing_else_follow() {
+        let l = links(&[(0, 100, 5, 20), (100, 101, 30, 30), (101, 102, 5, 20)]);
+        let high = Input { press: 2, held: 2, ..Input::default() };
+        let id = |i: Input, frame| i.next(&l, frame).map(|n| n.follow);
+        assert_eq!(id(high, 10), Some(FollowUp::Start(100)));
+        let chain = |chain| Input { chain: Some(chain), ..high };
+        assert_eq!(id(chain(Chain::Open), 10), Some(FollowUp::Start(102)));
+        assert_eq!([Chain::Open, Chain::Sure].map(|c| id(chain(c), 29)), [Some(FollowUp::Start(101)), None]);
+        let l = links(&[(113, 103, 2, 2)]);
+        assert_eq!([true, false].map(|beside| Input { beside, ..high }.next(&l, 1).is_some()), [true, false]);
     }
     #[test]
     fn some_follow_without_a_press() {

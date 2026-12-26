@@ -172,6 +172,8 @@ const DASHES: usize = 16;
 const SPECIAL: usize = 0x11a;
 /// How late the second of its two buttons may come.
 const CHORD: usize = 4;
+/// With guard, and the pad held ahead or back: high, middle and low (0x8003a538, 0x8003a980, 0x8003ab0c).
+const WAYS: [(u8, usize); 2] = [(combo::BACK, 273), (combo::AHEAD, 276)];
 /// The first of three strikes out of a run.
 const CHARGE: usize = 254;
 /// The eighth that keys go in.
@@ -347,6 +349,9 @@ struct Blow {
     /// The fall, if it is the last one.
     fall: [usize; 2],
     knock: daze::Knock,
+    /// One of the strikes out of a hold, and how one falls who is dazed by them.
+    chained: bool,
+    shock: Option<u16>,
 }
 
 #[derive(Clone)]
@@ -516,6 +521,8 @@ struct Library {
     /// The clips of [`pair::entries`].
     wrestling: BTreeMap<usize, u16>,
     charges: [u16; 3],
+    /// By the rows of [`WAYS`].
+    ways: [[u16; 3]; 2],
     /// The move of its own that a fighter has beside these (0x8003a240).
     special: Option<u16>,
     /// How it stands when it is dazed.
@@ -608,6 +615,8 @@ impl Library {
         pending.extend(jumps.ids());
         let charges = if id >= 677 { [0; 3] } else { std::array::from_fn(|i| entry(CHARGE + i)) };
         pending.extend(charges.iter().filter(|id| bank.ids().contains(id) || shared.ids().contains(id)));
+        let ways = if id >= 677 { [[0; 3]; 2] } else { WAYS.map(|(_, at)| std::array::from_fn(|i| entry(at + i))) };
+        pending.extend(ways.iter().flatten().filter(|id| known(id)));
         let special = Some(entry(SPECIAL)).filter(|id| *id != 0 && known(id));
         pending.extend(special);
         let quits = entry(quit::QUIT);
@@ -620,7 +629,7 @@ impl Library {
             }
             let source = if bank.ids().contains(&key) { &bank } else { monsters.as_ref().filter(|bank| bank.ids().contains(&key)).unwrap_or(shared) };
             let clip = Motion::read(source, key, skeleton, disc).with_context(|| format!("bank {id} action {key:#x}"))?;
-            pending.extend(clip.links.targets().filter(|(slot, id)| (combo::results(*slot) || combo::follows(*slot)) && bank.ids().contains(id)).map(|(_, id)| id));
+            pending.extend(clip.links.targets().filter(|(slot, id)| (combo::results(*slot) || combo::follows(*slot) || combo::chains(*slot)) && known(id)).map(|(_, id)| id));
             if (holds.contains(&key) || wrestling.values().any(|&id| id == key) || held.contains(&key))
                 && let Some(p) = clip.pair
             {
@@ -654,6 +663,7 @@ impl Library {
             holds,
             wrestling,
             charges,
+            ways,
             special,
             sway,
             steps,
@@ -748,6 +758,10 @@ pub struct Fighter {
     glow: Option<(u8, u8)>,
     /// Moves that are others by now, after a blow with some result.
     swaps: [Option<(u16, u16)>; 3],
+    /// It struck out of a hold, and goes on striking.
+    chain: bool,
+    /// Whether the opponent stands there with its wits, and whether it looks elsewhere.
+    foe: (bool, bool),
     /// For how many ticks it has run (0x80036b2c).
     ran: u16,
     stats: Stats,
@@ -854,6 +868,8 @@ impl Fighter {
             plain: None,
             timed: false,
             swaps: [None; 3],
+            chain: false,
+            foe: (true, false),
             glow: None,
             ran: 0,
             stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
@@ -1027,6 +1043,7 @@ impl Fighter {
         self.hop = None;
         self.connected = false;
         self.swaps = [None; 3];
+        self.chain &= state == State::Strike;
         (self.queued, self.plain) = (None, None);
         (self.charge, self.charged, self.cast) = (0, false, false);
     }
@@ -1418,7 +1435,12 @@ impl Fighter {
                 let grab = grab.filter(|[id, _]| self.library.clips.contains_key(id));
                 let front = grab.map_or(row[0], |[_, front]| front);
                 let grab = grab.map(|[id, _]| id);
-                let action = if let Some(id) = grab.or(special) {
+                // (one who crouches grabs all the same)
+                let held = (guarded && side == 0 && !(button == 1 && (p.down || running))).then(|| self.history.held());
+                let held = held.and_then(|held| WAYS.iter().position(|(way, _)| held & way != 0)).map(|i| self.library.ways[i][button]);
+                let action = if let Some(id) = held.filter(|id| self.library.clips.contains_key(id)) {
+                    id
+                } else if let Some(id) = grab.or(special) {
                     id
                 } else if guarded {
                     ordinary
@@ -1509,7 +1531,8 @@ impl Fighter {
         if self.sector(dir) > 2 {
             twice &= !(combo::AHEAD | combo::BACK);
         }
-        combo::Input { held: pad.buttons, press, clean: self.history.clean(), way: self.history.held(), taps, twice, gap, ran: self.ran }
+        let chain = self.chain.then_some(if self.foe.0 { combo::Chain::Open } else { combo::Chain::Sure });
+        combo::Input { held: pad.buttons, press, clean: self.history.clean(), way: self.history.held(), taps, twice, gap, ran: self.ran, chain, beside: self.foe.1 }
     }
     fn connect(&mut self, guarded: bool) {
         let motion = &self.library.clips[&self.id];
@@ -1553,6 +1576,8 @@ impl Fighter {
             juggled,
             fall: [impact.side(), hit.part],
             knock: if melee { daze::Knock::new(hit.spheres, motion.strength, counter, motion.height, self.face.dot(enemy.chest()) > 0.707) } else { daze::Knock::default() },
+            chained: melee && self.chain,
+            shock: motion.links.target(combo::SHOCK),
         }
     }
     /// Is its strike over?
@@ -1595,12 +1620,14 @@ impl Fighter {
             return 0;
         }
         self.hp = (self.hp - damage).max(0);
-        self.daze.take(b.knock, if falls { damage } else { raw }, falls, b.juggled || up);
+        let dazed = self.dazed();
+        self.daze.take(b.knock, if falls { damage } else { raw }, falls, b.juggled || up, b.chained);
+        let shock = b.shock.filter(|_| b.chained && self.dazed() && !dazed);
         self.taken = self.taken.saturating_add(1);
         self.up = b.up;
         let fall = (last && !b.juggled).then_some(self.library.falls[b.fall[0]][b.fall[1]]);
         let known = |id: &u16| self.library.clips.contains_key(id);
-        let id = fall.filter(known).or(b.reaction.filter(known)).unwrap_or(if last { 4 } else { 58 });
+        let id = fall.or(shock).filter(known).or(b.reaction.filter(known)).unwrap_or(if last { 4 } else { 58 });
         self.begin(id, if self.hp == 0 { State::Down } else { State::Hit });
         let clip = &self.library.clips[&id];
         let height = |p: &Pose| p.points[0].y;
@@ -1949,6 +1976,9 @@ impl Fight {
         let grabs = [0, 1].map(|i| self.players[i].wrestles(&self.players[1 - i]));
         for i in 0..2 {
             self.players[i].grabs = grabs[i];
+            let foe = &self.players[1 - i];
+            let away = (self.players[i].pos - foe.pos).normalize_or(foe.chest()).dot(foe.chest()) < std::f32::consts::FRAC_1_SQRT_2;
+            self.players[i].foe = (foe.hp > 0 && !foe.dazed(), away);
             self.players[i].advance(pads[i], pos[1 - i]);
         }
         self.wrestle(pads);
@@ -2033,6 +2063,10 @@ impl Fight {
             }
             self.bursts.push(b.burst(point, self.ticks));
             let damage = self.players[1 - i].take(&b);
+            if b.chained && self.players[1 - i].dazed() {
+                // (that ends them, and what waits does not follow)
+                (self.players[i].chain, self.players[i].queued) = (false, None);
+            }
             if i == 0 && self.capture_hp.is_some() {
                 self.players[1].hp = 0;
             }
@@ -2279,6 +2313,59 @@ mod tests {
     }
     #[test]
     #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn guard_and_a_way_have_moves_of_their_own() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let strike = |slot: usize, x: i8, button: u8| -> Result<u16> {
+            let mut f = Fight { training: true, ..Fight::matchup(&root, [Pick::first(slot), Pick::first(0)])? };
+            let pad = |buttons| Pad { right: x > 0, left: x < 0, buttons, ..Pad::default() };
+            for buttons in [8, 8, 8, 8 | button] {
+                f.step([pad(buttons), Pad::default()]);
+            }
+            Ok(f.players[0].id)
+        };
+        // Chuji: ahead with middle, and back with each of the three.
+        assert_eq!([strike(0, 1, 1)?, strike(0, -1, 2)?, strike(0, -1, 1)?, strike(0, -1, 4)?], [1162, 1168, 1167, strike(0, 0, 4)?]);
+        assert_eq!([strike(0, 1, 4)?, strike(5, 1, 1)?, strike(5, -1, 1)?], [1179, 4252, 4235]);
+        // Gren has none, and grabs.
+        assert_eq!(strike(7, 1, 1)?, strike(7, 0, 1)?);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn doctor_v_dazes_with_strikes_out_of_a_hold() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let run = |first: u16, presses: usize| -> Result<(Vec<u16>, bool, u16)> {
+            let mut f = Fight { training: true, ..Fight::matchup(&root, [Pick::first(8), Pick::first(0)])? };
+            (f.players[0].pos, f.players[1].pos) = (Vec2::new(-400., 0.), Vec2::new(400., 0.));
+            f.step([Pad::default(); 2]);
+            f.players[0].begin(first, State::Strike);
+            f.players[0].chain = true;
+            f.players[1].begin(pair::STAGGER.0, State::Hit);
+            f.players[1].stun = pair::STAGGER.1;
+            let (mut seen, mut dazed, mut fell) = (vec![first], false, 0);
+            for _ in 0..150 {
+                let press = f.players[0].frame == 8 && seen.len() < presses;
+                f.step([Pad { buttons: if press { 2 } else { 0 }, ..Pad::default() }, Pad::default()]);
+                if seen.last() != Some(&f.players[0].id) {
+                    seen.push(f.players[0].id);
+                }
+                if f.players[1].dazed() && !std::mem::replace(&mut dazed, true) {
+                    fell = f.players[1].id;
+                }
+            }
+            Ok((seen, dazed, fell))
+        };
+        let (seen, dazed, _) = run(5277, 1)?;
+        assert_eq!((&seen[..2], dazed), (&[5277, 703][..], false));
+        let (seen, dazed, fell) = run(5280, 3)?;
+        assert_eq!((&seen[..3], dazed), (&[5280, 5277, 5278][..], true));
+        assert_eq!(fell, 684);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
     fn no_guard_stops_some_strikes() -> Result<()> {
         kumite_sdk::set_handler(|_| Some(vec![]));
         let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
@@ -2455,6 +2542,7 @@ mod tests {
                     clips,
                     guests: Vec::new(),
                     idle: 1,
+                    ways: [[0; 3]; 2],
                     directional: Directional::default(),
                     attacks: [[[100; 5]; 5]; 2],
                     falls: [[4; 3]; 3],

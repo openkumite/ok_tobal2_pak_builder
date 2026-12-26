@@ -113,11 +113,13 @@ During a fight, Start skips what comes before a set (there is none in Quest), pa
 
 The game uses OpenKumite's controller assignments. The four attack buttons
 map to mid, high, low and guard in that order. Hold down while guarding to
-block low. Guard plus high or low selects another opener. Guard plus mid
+block low. Guard plus high or low selects another opener. With forward or back held as
+well, guard plus an attack is another move for many fighters. Guard plus mid
 grabs one who stands, even behind a guard; with down, one who crouches. It also works
 out of a run, with creatures, and in a fight of more than two. Keep Guard down to hold on: the hold lasts
 until you let go of it. In a hold, mid throws, and forward or back with it picks
-another throw. High and low strike. A direction pulls the other one along, for a
+another throw. High and low strike. Doctor V can go on
+striking with high and low, and more than 30 points of that daze. A direction pulls the other one along, for a
 third kind of throw, and two taps back push the other one away.
 One who is held gets away with two taps back, turns the throw around with Guard
 and mid, or strikes with high or low. Guard just before such a strike lands stops
