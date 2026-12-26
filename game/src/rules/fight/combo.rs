@@ -23,6 +23,24 @@ pub const fn follows(slot: u8) -> bool {
 pub const TRAILS: [u8; 26] = [0, 14, 17, 13, 16, 3, 7, 3, 7, 11, 10, 14, 14, 1, 4, 4, 8, 4, 14, 17, 14, 3, 16, 14, 17, 17];
 pub const TRAIL: u8 = 40;
 
+/// What a blow that is blocked and one that hits lead to (0x8004ddec, 0x8004df10): the first of three slots that follow at
+/// once, the first of three that take the place of those of the plain buttons, and the slot for when there are neither.
+const RESULTS: [[u8; 3]; 2] = [[16, 23, 4], [13, 20, 3]];
+/// The move that a blow with this result leads to, and what it changes: this one becomes that one. What waits already has
+/// this target.
+pub fn after(links: &Links, guarded: bool, waits: Option<u16>) -> (Option<u16>, [Option<(u16, u16)>; 3]) {
+    let [at_once, swap, plain] = RESULTS[usize::from(guarded)];
+    let swaps = [0, 1, 2].map(|i| links.target(i).zip(links.target(swap + i)));
+    // (the last one counts)
+    let follows = (at_once..at_once + 3).rev().find_map(|slot| links.target(slot));
+    let swapped = swaps.iter().flatten().find(|(from, _)| waits == Some(*from)).map(|(_, to)| *to);
+    (follows.or_else(|| links.target(plain).filter(|_| swapped.is_none())), swaps)
+}
+/// Whether a slot is for the result of a blow.
+pub fn results(slot: u8) -> bool {
+    matches!(slot, 3 | 4 | 13..=18 | 20..=25)
+}
+
 /// All that a pad says in one tick.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -143,6 +161,18 @@ mod tests {
         assert_eq!(mid.next(&l, 10).map(|n| (n.follow, n.plain)), Some((FollowUp::Buffer { action: 100, delay: 9 }, Some(1))));
         assert_eq!(mid.late(&l, 11, 1), None);
         assert_eq!(Input { way: AHEAD, ..mid }.late(&l, 11, 1), Some(FollowUp::Buffer { action: 101, delay: 13 }));
+    }
+    #[test]
+    fn a_result_leads_on_or_changes_a_button() {
+        let l = links(&[(1, 100, 20, 25), (3, 101, 0, 0), (4, 102, 0, 0), (21, 103, 0, 0)]);
+        assert_eq!(after(&l, false, None), (Some(102), [None; 3]));
+        // Blocked, the button leads to another move, and so does the press that waits.
+        let swaps = [None, Some((100, 103)), None];
+        assert_eq!(after(&l, true, None), (Some(101), swaps));
+        assert_eq!(after(&l, true, Some(100)), (None, swaps));
+        // Those that follow at once come first.
+        let l = links(&[(3, 101, 0, 0), (4, 102, 0, 0), (15, 104, 0, 0), (18, 105, 0, 0)]);
+        assert_eq!([after(&l, true, None).0, after(&l, false, None).0], [Some(104), Some(105)]);
     }
     #[test]
     fn some_follow_without_a_press() {

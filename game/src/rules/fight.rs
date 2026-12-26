@@ -620,7 +620,7 @@ impl Library {
             }
             let source = if bank.ids().contains(&key) { &bank } else { monsters.as_ref().filter(|bank| bank.ids().contains(&key)).unwrap_or(shared) };
             let clip = Motion::read(source, key, skeleton, disc).with_context(|| format!("bank {id} action {key:#x}"))?;
-            pending.extend(clip.links.targets().filter(|(slot, id)| (matches!(slot, 3 | 4) || combo::follows(*slot)) && bank.ids().contains(id)).map(|(_, id)| id));
+            pending.extend(clip.links.targets().filter(|(slot, id)| (combo::results(*slot) || combo::follows(*slot)) && bank.ids().contains(id)).map(|(_, id)| id));
             if (holds.contains(&key) || wrestling.values().any(|&id| id == key) || held.contains(&key))
                 && let Some(p) = clip.pair
             {
@@ -746,6 +746,8 @@ pub struct Fighter {
     /// The move that waits was called just in time, and then a bone trails sparks for some ticks.
     timed: bool,
     glow: Option<(u8, u8)>,
+    /// Moves that are others by now, after a blow with some result.
+    swaps: [Option<(u16, u16)>; 3],
     /// For how many ticks it has run (0x80036b2c).
     ran: u16,
     stats: Stats,
@@ -851,6 +853,7 @@ impl Fighter {
             queued: None,
             plain: None,
             timed: false,
+            swaps: [None; 3],
             glow: None,
             ran: 0,
             stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
@@ -1023,6 +1026,7 @@ impl Fighter {
         self.air = None;
         self.hop = None;
         self.connected = false;
+        self.swaps = [None; 3];
         (self.queued, self.plain) = (None, None);
         (self.charge, self.charged, self.cast) = (0, false, false);
     }
@@ -1356,8 +1360,8 @@ impl Fighter {
             };
             if let Some(follow) = follow {
                 self.queued = Some(match follow {
-                    FollowUp::Start(id) => (id, self.frame),
-                    FollowUp::Buffer { action, delay } => (action, self.frame + delay.max(0) as usize),
+                    FollowUp::Start(id) => (self.swapped(id), self.frame),
+                    FollowUp::Buffer { action, delay } => (self.swapped(action), self.frame + delay.max(0) as usize),
                 })
                 .filter(|(id, _)| self.library.clips.contains_key(id));
             }
@@ -1510,9 +1514,16 @@ impl Fighter {
     fn connect(&mut self, guarded: bool) {
         let motion = &self.library.clips[&self.id];
         self.connected = true;
-        if let Some(id) = motion.links.target(if guarded { 3 } else { 4 }).filter(|k| self.library.clips.contains_key(k)) {
-            self.queued = Some((id, self.frame));
+        let (follows, swaps) = combo::after(&motion.links, guarded, self.queued.map(|(id, _)| id));
+        self.swaps = swaps;
+        if let Some(id) = follows.filter(|k| self.library.clips.contains_key(k)) {
+            (self.queued, self.timed) = (Some((id, self.frame)), false);
         }
+        self.queued = self.queued.map(|(id, at)| (self.swapped(id), at));
+    }
+    /// The move that this one is by now.
+    fn swapped(&self, id: u16) -> u16 {
+        self.swaps.iter().flatten().find(|(from, to)| *from == id && self.library.clips.contains_key(to)).map_or(id, |(_, to)| *to)
     }
     /// What a contact of this fighter's move does, before either side reacts.
     fn blow(&self, enemy: &Self, hit: Touch, melee: bool, counter: bool, reactions: Option<&Reactions>) -> Blow {
@@ -2244,6 +2255,26 @@ mod tests {
         };
         // The head alone, with an arm in front of it, the chest, and a guard.
         assert_eq!([kind(1, false), kind(1 | 1 << 19, false), kind(4, false), kind(1, true)], [burst::Kind::Clean, burst::Kind::Hit, burst::Kind::Hit, burst::Kind::Guard]);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_result_of_a_blow_leads_on() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let next = |slot: usize, id: u16, guarded: bool| -> Result<u16> {
+            let mut f = Fight { training: true, ..Fight::matchup(&root, [Pick::first(slot), Pick::first(0)])? };
+            (f.players[0].pos, f.players[1].pos) = (Vec2::new(-2500., 0.), Vec2::new(2500., 0.));
+            f.players[0].begin(id, State::Strike);
+            f.step([Pad::default(); 2]);
+            f.players[0].connect(guarded);
+            f.step([Pad::default(); 2]);
+            Ok(f.players[0].id)
+        };
+        // Chuji's 1088 goes on in two ways. Of Hom's 2598 and Epon's 2055 only the guard changes the course.
+        assert_eq!([next(0, 1088, true)?, next(0, 1088, false)?], [1089, 1090]);
+        assert_eq!([next(3, 2598, true)?, next(3, 2598, false)?], [2599, 2598]);
+        assert_eq!([next(1, 2055, true)?, next(1, 2055, false)?], [2056, 2055]);
         Ok(())
     }
     #[test]
