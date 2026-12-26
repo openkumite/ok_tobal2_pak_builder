@@ -17,6 +17,8 @@ const AWAY: u32 = 1 << 23;
 /// Bits 20 and 22 of the word at 40: no guard stops its blow, and only low ones reach it.
 const BREAKS: u32 = 1 << 20;
 const FLAT: u32 = 1 << 22;
+/// Bit 28: it counts as one who crouches (0x80036890).
+const STOOPS: u32 = 1 << 28;
 /// Bits 24 and 27 of the one at 44: high ones pass over it, and low ones below.
 const DUCKS: u32 = 1 << 24;
 const HOPS: u32 = 1 << 27;
@@ -71,6 +73,10 @@ impl Heeds {
     /// No guard stops its blow.
     pub fn breaks(&self, frame: usize) -> bool {
         self.at(frame)[1] & BREAKS != 0
+    }
+    /// It is as low as one who crouches.
+    pub fn stoops(&self, frame: usize) -> bool {
+        self.at(frame)[1] & STOOPS != 0
     }
     /// A blow of this height (0 is high and 2 low) does not reach its fighter.
     pub fn evades(&self, frame: usize, height: u8) -> bool {

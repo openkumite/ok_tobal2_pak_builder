@@ -305,11 +305,11 @@ impl Fighter {
     fn catches(&self, enemy: &Self) -> Option<usize> {
         let clip = &self.library.clips[&self.id];
         // (one for those who crouch catches nobody else, 0x8004d33c)
-        let stands = matches!(enemy.state, State::Idle | State::Walk | State::Guard | State::Strike) && enemy.hop.is_none() && enemy.low == clip.low();
+        let stands = matches!(enemy.state, State::Idle | State::Walk | State::Guard | State::Strike) && enemy.hop.is_none() && enemy.stoops() == clip.low();
         if !clip.grab || self.state != State::Strike || self.connected || self.pose.phase != Phase::Active || !stands {
             return None;
         }
-        let body: body::Volumes = std::array::from_fn(|i| enemy.volumes[i].filter(|_| i < SPHERES && CAUGHT[usize::from(enemy.low)] >> i & 1 != 0));
+        let body: body::Volumes = std::array::from_fn(|i| enemy.volumes[i].filter(|_| i < SPHERES && CAUGHT[usize::from(enemy.stoops())] >> i & 1 != 0));
         self.strikes().into_iter().find_map(|(from, to, r)| body::meet(from, to, r, &body))?;
         let front = enemy.front();
         let way = (self.pos - enemy.pos).normalize_or(front);
