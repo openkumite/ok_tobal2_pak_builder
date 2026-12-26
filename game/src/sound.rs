@@ -277,7 +277,7 @@ impl Sound {
             let Ok(t) = Tables::read(&self.tables) else { return };
             let id = match h.noise {
                 Noise::Effect(id) => Some(id),
-                Noise::Dust | Noise::Sparks { .. } | Noise::Light { .. } => None,
+                Noise::Dust | Noise::Jolt | Noise::Sparks { .. } | Noise::Light { .. } => None,
                 Noise::Cry(id) => {
                     if !self.cries.contains_key(&id) {
                         let samples = self.bank(root, id, |bank, effect| bank.hold(effect.program, effect.note, RATE, CRY)).unwrap_or_default();

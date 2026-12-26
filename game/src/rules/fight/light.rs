@@ -86,4 +86,22 @@ mod tests {
         assert_eq!(to - from, 65 - 30);
         Ok(())
     }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_picture_shakes_when_a_throw_ends_the_round() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        for (hp, shakes) in [(1, 28), (HEALTH, 0)] {
+            let mut f = Fight::matchup(&root, [5, 0].map(Pick::first))?;
+            f.players[1].hp = hp;
+            assert!(f.seize(0, 4160));
+            let mut turns = vec![];
+            for _ in 0..240 {
+                f.step([Pad::default(); 2]);
+                turns.extend(Some(f.jolt.turn()).filter(|t| *t != [0.; 2]));
+            }
+            assert_eq!(turns.len(), shakes);
+        }
+        Ok(())
+    }
 }

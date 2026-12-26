@@ -23,6 +23,8 @@ pub enum Noise {
         ticks: u8,
         inward: bool,
     },
+    /// The picture shakes if the one who lands there is out.
+    Jolt,
     /// A cry that goes on until the hush.
     Cry(u16),
     Hush,
@@ -45,6 +47,7 @@ const STEP: u8 = 21;
 /// The command that lets dust rise, and the one for sparks at a bone.
 const DUST: u8 = 0x9c;
 const SPARKS: u8 = 0x99;
+const JOLT: u8 = 0x9b;
 const FLAME: u8 = 0xaf;
 const GATHERS: u8 = 0xb3;
 
@@ -54,6 +57,7 @@ pub fn script(tables: Option<&Tables>, script: &[u8]) -> Vec<(u8, Noise)> {
     let dust = tables.into_iter().flat_map(|t| t.lines(script)).filter_map(|line| {
         let effect = match *line {
             [DUST, ..] => Noise::Dust,
+            [JOLT, ..] => Noise::Jolt,
             [SPARKS, kind @ (1 | 2), _, _, bone, ..] => Noise::Sparks { bone, glow: kind == 2 },
             [op @ (FLAME | GATHERS), _, _, _, ticks, bone, sprite, ..] => Noise::Light { bone: bone & 63, sprite, ticks, inward: op == GATHERS },
             _ => return None,
