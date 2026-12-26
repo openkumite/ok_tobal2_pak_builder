@@ -374,6 +374,8 @@ struct Motion {
     grips: Vec<hands::Grip>,
     /// On this frame it dazes its fighter, for so many ticks (0x8003395c).
     dazes: Option<(usize, i32)>,
+    /// On these frames one who is thrown loses so much health (0x8003811c).
+    tolls: Vec<(usize, i32)>,
     /// It catches instead of hitting.
     grab: bool,
     /// All flags of the disc.
@@ -458,6 +460,7 @@ impl Motion {
             lands,
             noises,
             grips,
+            tolls: disc.sounds.map(|t| t.lines(script).filter_map(pair::toll).collect()).unwrap_or_default(),
             dazes: disc.sounds.and_then(|t| t.lines(script).find_map(daze::command)),
             grab: play.action().flags & 0x40000 != 0,
             flags: play.action().flags,
@@ -2054,6 +2057,7 @@ mod tests {
                         noises: vec![(2, Noise::Voice(0))],
                         grips: vec![],
                         dazes: None,
+                        tolls: vec![],
                         grab: false,
                         held: false,
                         flags: 0,
