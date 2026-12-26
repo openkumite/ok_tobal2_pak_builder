@@ -65,7 +65,7 @@ impl Scene {
     }
     pub fn show(&mut self, p: &mut Painter, view: [f32; 2], show: &crate::show::Show) {
         self.game.resize(width(view));
-        present(p, view, self.game.show(show));
+        present(p, view, self.game.show(&mut self.art, show));
     }
     /// Keep what [`Self::paint`] and all after it drew.
     pub fn keep(&mut self, p: &Painter) {

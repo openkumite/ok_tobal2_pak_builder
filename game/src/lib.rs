@@ -14,6 +14,7 @@ pub mod rules;
 mod session;
 mod show;
 mod sound;
+mod times;
 mod view;
 use crate::rules::fight::missile::Deed;
 use crate::rules::{
@@ -137,13 +138,13 @@ impl Play {
         Ok(())
     }
     /// What is loaded for a screen. The pages of the menu are one.
-    fn place(&self) -> (bool, bool, Screen) {
+    fn place(&self) -> (Option<show::Kind>, bool, Screen) {
         let screen = match self.menu.screen {
             Screen::Battle if self.menu.mode == Mode::Quest => Screen::Explore,
             s @ (Screen::Select | Screen::Battle | Screen::Explore | Screen::Champion) => s,
             _ => Screen::Title,
         };
-        (self.show.is_some(), self.party.is_some(), screen)
+        (self.show.as_ref().map(show::Show::kind), self.party.is_some(), screen)
     }
     /// The song of what is on the screen.
     fn song(&self) -> Song {
@@ -362,13 +363,47 @@ impl Play {
         }
         Ok(())
     }
+    /// What was shown is over.
+    fn seen(&mut self) -> Result<()> {
+        kumite_sdk::release_keys();
+        match self.show.take().map(|s| s.kind()) {
+            Some(show::Kind::Staff) => {
+                let (ticks, slot) = (self.menu.time[0], self.menu.picks[0].slot);
+                // (a tournament without the bosses is a short one)
+                let row = if self.menu.full() { times::enter(&mut self.menu.progress.times, ticks, slot) } else { None };
+                self.menu.dirty |= row.is_some();
+                if row.is_some() {
+                    self.times(row)?;
+                }
+                self.menu.home();
+            }
+            Some(show::Kind::Times) => self.menu.home(),
+            _ => {}
+        }
+        Ok(())
+    }
+    fn times(&mut self, row: Option<usize>) -> Result<()> {
+        let rows = self.menu.progress.times.iter().map(|t| (t.clone(), self.menu.name(t.slot).to_owned())).collect();
+        self.show = show::Show::times(Path::new(ROOT), times::Table::new(rows, row))?;
+        Ok(())
+    }
     fn play(&mut self, input: &Input) -> Result<()> {
         if let Some(show) = &mut self.show {
-            let left = show.ends() && input.keys.iter().any(|(_, key)| *key == Key::Start);
-            if left || !show.step() {
-                self.show = None;
-                kumite_sdk::release_keys();
+            let keys: Vec<_> = input.keys.iter().map(|(_, key)| *key).collect();
+            let pads = input.pads.map(pad);
+            let way = if pads.iter().any(|p| p.right) { Some(Key::Right) } else { pads.iter().any(|p| p.left).then_some(Key::Left) };
+            let on = show.step(&keys, way, |id| self.sound.play(Path::new(ROOT), id));
+            if let Some((row, name)) = show.signed()
+                && let Some(time) = self.menu.progress.times.get_mut(row)
+                && time.name != name
+            {
+                time.name = name;
+                self.menu.dirty = true;
             }
+            if !on {
+                self.seen()?;
+            }
+            self.persist()?;
             self.sound.music(Path::new(ROOT), self.song(), self.menu.progress.mono);
             return Ok(());
         }
@@ -606,7 +641,12 @@ impl Play {
             }
             return Ok(());
         }
+        let demo = self.menu.mode == Mode::Demo;
         self.round.step(&mut self.fight, &mut self.menu, [pads[0], pads[1]]);
+        if demo && self.menu.mode != Mode::Demo {
+            // (its pads are over)
+            self.times(None)?;
+        }
         self.look();
         if self.menu.mode != Mode::Quest {
             self.ending.around_throw(&mut self.fight);
@@ -616,6 +656,9 @@ impl Play {
             self.ending.record(&self.fight);
         }
         if self.fight.ended > 120 && matches!(self.menu.mode, Mode::Demo | Mode::Replay) {
+            if self.menu.mode == Mode::Demo {
+                self.times(None)?;
+            }
             self.menu.leave();
         } else if self.fight.ended > hud::VERDICT && self.ends() {
             if self.fight.repeats() {

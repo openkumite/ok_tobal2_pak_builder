@@ -1,12 +1,14 @@
-//! What there is to see before a new Quest and after a tournament: a picture, and who made the game (0x8001b978 and
-//! 0x8007cca4 of SLPM-86033).
+//! What there is to see before a new Quest and after a tournament: a picture, who made the game, and the best times
+//! (0x8001b978, 0x8007cca4 and 0x80014954 of SLPM-86033).
 use crate::{
     raster::{Frame, Page, H},
-    sound::Song,
+    sound::{self, Song},
+    times::{Noise, Table},
 };
 use anyhow::Result;
+use kumite_sdk::Key;
 use ok_tobal2_converter::{
-    staff::{self, Piece, Roll},
+    staff::{self, Big, Piece, Roll},
     vram::Vram,
 };
 use std::path::Path;
@@ -21,6 +23,14 @@ const FULL: usize = 128;
 enum Scene {
     Prologue([Piece; 4]),
     Staff(Roll),
+    Times(Table, Box<Big>),
+}
+/// Which one it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Prologue,
+    Staff,
+    Times,
 }
 pub struct Show {
     scene: Scene,
@@ -42,27 +52,63 @@ impl Show {
         let Some([places, letters, text]) = files(root, [staff::FILE.into(), raw(staff::LETTERS), raw(staff::RECORD)])? else { return Ok(None) };
         Ok(Some(Self::new(Scene::Staff(Roll::read(&places, &text)?), staff::letters(&letters)?)))
     }
-    pub fn song(&self) -> Song {
+    /// None: the pak is older than this.
+    pub fn times(root: &Path, table: Table) -> Result<Option<Self>> {
+        let Some([steps, letters]) = files(root, [staff::TIMES_FILE.into(), raw(staff::TIMES)])? else { return Ok(None) };
+        Ok(Some(Self::new(Scene::Times(table, Box::new(Big::read(&steps, &letters)?)), Vram::default())))
+    }
+    pub fn kind(&self) -> Kind {
         match self.scene {
+            Scene::Prologue(_) => Kind::Prologue,
+            Scene::Staff(_) => Kind::Staff,
+            Scene::Times(..) => Kind::Times,
+        }
+    }
+    /// The row and the letters of the one who signs.
+    pub fn signed(&self) -> Option<(usize, [u8; 3])> {
+        match &self.scene {
+            Scene::Times(table, _) => table.signed(),
+            _ => None,
+        }
+    }
+    pub fn song(&self) -> Song {
+        match &self.scene {
+            Scene::Times(table, _) if table.signed().is_some() => sound::ENDING_SONG,
+            Scene::Times(..) => sound::TITLE_SONG,
             Scene::Prologue(_) => Song::Disc(staff::PROLOGUE_SONG),
             Scene::Staff(_) => Song::Once(staff::SONG),
         }
     }
-    /// Only the staff can be left.
-    pub fn ends(&self) -> bool {
-        matches!(self.scene, Scene::Staff(_))
-    }
-    /// One tick. False if it is over.
-    pub fn step(&mut self) -> bool {
+    /// One tick, with the keys pressed in it and the direction that is held. False if it is over.
+    pub fn step(&mut self, keys: &[Key], way: Option<Key>, mut play: impl FnMut(u16)) -> bool {
         self.tick += 1;
-        self.tick
-            < match &self.scene {
-                Scene::Prologue(_) => PROLOGUE,
-                Scene::Staff(roll) => roll.len(),
+        let start = keys.contains(&Key::Start);
+        match &mut self.scene {
+            Scene::Prologue(_) => self.tick < PROLOGUE,
+            Scene::Staff(roll) => self.tick < roll.len() && !start,
+            Scene::Times(table, _) => {
+                let mut said = |noise: Option<Noise>| match noise {
+                    Some(Noise::Turn) => play(sound::CURSOR),
+                    Some(Noise::Set) => play(sound::LETTER),
+                    None => {}
+                };
+                keys.iter().for_each(|key| said(table.key(*key)));
+                // (after a demonstration any key ends it)
+                let start = start || (table.signed().is_none() && !keys.is_empty());
+                table.step(way, start).map(said).is_some()
             }
+        }
     }
-    pub fn draw(&self, out: &mut Frame) {
-        out.fill(0, H, [0; 3]);
+    /// The times are before the room of the title.
+    pub fn draw(&self, out: &mut Frame, room: impl FnOnce(&mut Frame)) {
+        if self.kind() == Kind::Times {
+            room(out);
+        } else {
+            out.fill(0, H, [0; 3]);
+        }
+        if let Scene::Times(table, big) = &self.scene {
+            return table.draw(out, big);
+        }
         let mut put = |p: Piece, light: usize| {
             out.sprite(&self.mem, Page { page: p.page, clut: p.clut }, p.at, p.uv, p.size, [light as u8; 3]);
         };
@@ -72,6 +118,7 @@ impl Show {
                 parts.iter().filter(|_| light > 0).for_each(|p| put(*p, light));
             }
             Scene::Staff(roll) => roll.pieces(self.tick).for_each(|p| put(p, FULL)),
+            Scene::Times(..) => {}
         }
     }
 }
@@ -102,9 +149,9 @@ mod tests {
         let mut show = Show::prologue(&root)?.context("no picture")?;
         let mut seen = vec![];
         loop {
-            show.draw(&mut out);
+            show.draw(&mut out, |_| {});
             seen.push(light(&out));
-            if !show.step() {
+            if !show.step(&[], None, |_| {}) {
                 break;
             }
         }
@@ -116,13 +163,13 @@ mod tests {
         let mut show = Show::staff(&root)?.context("no staff")?;
         let row = |f: &Frame| f.pixels.chunks(W).position(|r| r.iter().any(|p| p[0] > 0));
         show.tick = 128 + 400;
-        show.draw(&mut out);
+        show.draw(&mut out, |_| {});
         let before = row(&out).context("nothing to read")?;
         show.tick += 20;
-        show.draw(&mut out);
+        show.draw(&mut out, |_| {});
         assert_eq!(row(&out), Some(before - 10));
         let mut ticks = show.tick;
-        while show.step() {
+        while show.step(&[], None, |_| {}) {
             ticks += 1;
         }
         assert!((10_000..12_000).contains(&ticks), "{ticks}");

@@ -15,6 +15,8 @@ use std::{
 pub const CURSOR: u16 = 156;
 pub const CONFIRM: u16 = 157;
 pub const CANCEL: u16 = 154;
+/// One of the letters after a tournament is chosen.
+pub const LETTER: u16 = 155;
 pub const REFUSED: u16 = 159;
 pub const TITLE: u16 = 162;
 /// Time runs out for the question whether to go on.
@@ -40,6 +42,7 @@ pub enum Song {
     Notes(usize),
 }
 pub const QUEST_SONG: Song = Song::Disc(14);
+pub const TITLE_SONG: Song = Song::Notes(score::TITLE);
 pub const ENDING_SONG: Song = Song::Disc(18);
 /// Whoever fights Chocobo hears its own song.
 const CHOCOBO: usize = 24;

@@ -48,6 +48,8 @@ pub struct Progress {
     pub demos: u32,
     pub monster_vs: bool,
     pub replay: Option<Replay>,
+    /// The best times of a tournament.
+    pub times: Vec<crate::times::Time>,
 }
 impl Default for Progress {
     fn default() -> Self {
@@ -66,6 +68,7 @@ impl Default for Progress {
             demos: 0,
             monster_vs: false,
             replay: None,
+            times: crate::times::first(),
         }
     }
 }
@@ -90,6 +93,9 @@ impl Progress {
         self.clock = self.clock.min(CLOCK.len() - 1);
         self.rounds = self.rounds.clamp(1, 5);
         self.recovery = self.recovery.min(5);
+        if !crate::times::valid(&self.times) {
+            self.times = crate::times::first();
+        }
         self.controlled.retain(|id| (10..PLAYABLE).contains(id));
         self.seen.retain(|id| (QUEST_START..PLAYABLE).contains(id));
         if let Some(q) = &mut self.quest
