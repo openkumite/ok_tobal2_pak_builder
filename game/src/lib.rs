@@ -602,6 +602,9 @@ impl Play {
                 hero.grow(q.pack.status.bulk());
                 hero.face = glam::Vec2::from_array(q.face.map(|v| v as f32)).normalize_or(glam::Vec2::NEG_Y);
             }
+            if let (Some(q), Some(field)) = (&self.menu.progress.quest, &self.menu.adventure.field) {
+                hero.ledge = pad.buttons & JUMP != 0 && field.ledge(q.pos, q.height, hero.face.to_array());
+            }
             let by = hero.stroll(pad, self.menu.adventure.eye.yaw);
             if let Some(q) = &mut self.menu.progress.quest {
                 // (a spell costs health here too)
@@ -609,7 +612,7 @@ impl Play {
             }
             self.menu.handle(hero, &mut self.fight.missiles);
             let whole = |v: glam::Vec2| v.round().to_array().map(|v| v as i32);
-            let action = self.menu.field_stride(whole(by), whole(hero.face * eye::ROUND as f32));
+            let action = self.menu.field_stride(whole(by), whole(hero.face * eye::ROUND as f32), hero);
             // (he is on the next map then)
             if at_door && !self.menu.at_door() {
                 hero.stand();

@@ -1,5 +1,6 @@
 //! Jumps, with what one does in them (0x8002d50c, 0x8003d684).
 use super::*;
+use crate::rules::quest::field::Over;
 pub const JUMP: u8 = ok_pak_common::input::TAG;
 /// Entries of the command block: a high and a low jump.
 const JUMPS: [usize; 2] = [47, 48];
@@ -63,11 +64,34 @@ pub(super) struct Hop {
     next: Option<u16>,
 }
 impl Hop {
-    fn ahead(&self) -> bool {
+    pub(super) fn ahead(&self) -> bool {
         matches!(self.way, Some(0 | 1 | 7))
     }
 }
 impl Fighter {
+    /// Whether it goes up a ledge instead of a jump.
+    pub(super) fn climbs(&self) -> bool {
+        self.free.is_some() && self.ledge && self.library.clips.contains_key(&field::CLIMB)
+    }
+    /// How the hero of a Quest goes over the ground.
+    pub fn over(&self) -> Over {
+        match (self.air, self.library.clips[&self.id].arc) {
+            _ if self.id == field::CLIMB && self.state == State::Strike => Over::Ledge,
+            (Some((y, _)), Some(arc)) if self.hop.is_some_and(|h| h.aloft) => Over::Air((y - arc.height).max(0.) as i32),
+            _ => Over::Ground,
+        }
+    }
+    /// It has come to the last frame of its clip.
+    pub fn ends(&self) -> bool {
+        self.spent() || self.frame >= self.library.clips[&self.id].frames.len()
+    }
+    /// The ground under it is so much higher now, and it stays where it is.
+    pub fn stay(&mut self, by: f32) {
+        if let Some((y, _)) = &mut self.air {
+            *y -= by;
+        }
+        self.pose.points.iter_mut().for_each(|p| p.y -= by);
+    }
     /// The jump it can begin now, with the way its pad is held in.
     pub(super) fn springs(&self) -> Option<(u16, Hop)> {
         let id = Some(self.library.jumps.kinds[0]).filter(|&id| id != 0)?;
@@ -183,7 +207,9 @@ impl Fighter {
             let way = hop.way.map_or(Vec2::ZERO, |w| Vec2::from_angle(-(w as f32) * std::f32::consts::FRAC_PI_4).rotate(self.front()));
             self.slide = way * hop.speed;
             let there = other - (self.pos + self.slide * left as f32);
-            self.aim = if there.length() > OVER { there.normalize() } else { self.front() };
+            if self.free.is_none() {
+                self.aim = if there.length() > OVER { there.normalize() } else { self.front() };
+            }
             hop.flies = true;
         } else if hop.aloft && self.frame >= arc.lands {
             // One who strikes or jumped back has to come to rest first.

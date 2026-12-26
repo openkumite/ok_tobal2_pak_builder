@@ -627,7 +627,7 @@ impl Library {
         for key in [4, 6, 7, 58, 61, 264, 265, pair::STAGGER.0].into_iter().chain(STEPS.ids()).chain(STOP) {
             clips.insert(key, Motion::read(shared, key, skeleton, disc)?.into());
         }
-        for id in Deed::ALL.map(Deed::clip).into_iter().chain([field::PULL, field::PUSH]).filter(|id| shared.ids().contains(id)) {
+        for id in Deed::ALL.map(Deed::clip).into_iter().chain([field::PULL, field::PUSH, field::CLIMB]).filter(|id| shared.ids().contains(id)) {
             clips.insert(id, Motion::read(shared, id, skeleton, disc)?.harmless().into());
         }
         let quits = Some(quits).filter(|id| clips.get(id).is_some_and(|c: &std::sync::Arc<Motion>| c.quits.is_some()));
@@ -740,6 +740,8 @@ pub struct Fighter {
     bend: i32,
     /// In a Quest it goes where it wants, seen from a camera with this heading, until an opponent is near.
     pub free: Option<i32>,
+    /// There is a ledge before it that it can climb.
+    pub ledge: bool,
     /// The thing in its hands, what it is about to do with it, and what it has just done.
     holds: Option<Thing>,
     deed: Option<Deed>,
@@ -823,6 +825,7 @@ impl Fighter {
             speed: 0,
             bend: 0,
             free: None,
+            ledge: false,
             holds: None,
             deed: None,
             done: None,
@@ -1316,7 +1319,8 @@ impl Fighter {
         if matches!(self.state, State::Idle | State::Walk | State::Guard) && !held {
             if let Some(camera) = self.free {
                 self.aim = self.face;
-                if attack.is_none() && p.buttons & 8 == 0 {
+                let leaps = press & hop::JUMP != 0 && self.springs().is_some();
+                if attack.is_none() && p.buttons & 8 == 0 && !leaps {
                     self.low = false;
                     self.roam(pad, camera);
                     return;
@@ -1326,7 +1330,7 @@ impl Fighter {
             }
             self.low = p.down && p.buttons & 8 != 0;
             let mut wheel = 0.;
-            let hop = if attack.is_none() && press & hop::JUMP != 0 && p.buttons & 8 == 0 { self.springs() } else { None };
+            let mut hop = if attack.is_none() && press & hop::JUMP != 0 && p.buttons & 8 == 0 { self.springs() } else { None };
             let (id, state) = if let Some((button, row)) = attack {
                 let side = self.sector(self.aim);
                 let guarded = p.buttons & 8 != 0;
@@ -1354,6 +1358,9 @@ impl Fighter {
                 (action, State::Strike)
             } else if p.buttons & 8 != 0 {
                 (if self.low { 61 } else { 58 }, State::Guard)
+            } else if hop.is_some_and(|(_, hop)| hop.ahead()) && self.climbs() {
+                hop = None;
+                (field::CLIMB, State::Strike)
             } else if let Some((id, _)) = hop {
                 (id, State::Jump)
             } else if let Some(id) = self.gait(last) {

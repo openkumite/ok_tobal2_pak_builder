@@ -347,6 +347,12 @@ pub struct Quest {
     /// In the hole that leads down.
     #[serde(skip)]
     pub fell: bool,
+    /// How the hero goes over the ground now.
+    #[serde(skip)]
+    pub over: field::Over,
+    /// Where he began to climb.
+    #[serde(skip)]
+    pub foot: Option<field::Point>,
     /// A movie to show now.
     #[serde(skip)]
     pub movie: Option<usize>,
@@ -404,6 +410,8 @@ impl Quest {
             pushes: [0; 2],
             passed: false,
             fell: false,
+            over: field::Over::default(),
+            foot: None,
             movie: None,
             drop: 0,
             found: None,
