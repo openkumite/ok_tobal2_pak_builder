@@ -75,6 +75,8 @@ impl Gates {
 pub struct Ground {
     /// By tile, about its middle.
     tiles: BTreeMap<Point, Vec<Solid>>,
+    /// The tiles that are higher or lower with all they have.
+    rises: BTreeMap<Point, i32>,
     /// The solids of a gate, on the side of -z. Empty where the map has none.
     gate: Vec<Solid>,
     pub gates: Gates,
@@ -184,7 +186,7 @@ impl Ground {
     /// The game takes the solids of the coarsest meshes too.
     pub fn new(geometry: &[u8], scene: &Scene<'_>, floor: &Floor<'_>) -> Result<Self> {
         let lists = [quest::solids(geometry, 0)?, quest::solids(geometry, 1)?];
-        let mut tiles = BTreeMap::new();
+        let (mut tiles, mut rises) = (BTreeMap::new(), BTreeMap::new());
         for tile in floor.tiles() {
             let walls = (0..4).map(|i| (1, tile.walls[usize::from(i)], i)).filter(|w| w.1 != 0);
             let mut solids = Vec::new();
@@ -192,10 +194,14 @@ impl Ground {
                 let mesh = scene.resolve(layer, id, 0).and_then(|i| lists[layer].get(i));
                 solids.extend(mesh.into_iter().flatten().map(|s| turn(s, turns)));
             }
-            tiles.insert([tile.x as i32, tile.y as i32], solids);
+            let at = [tile.x as i32, tile.y as i32];
+            tiles.insert(at, solids);
+            if tile.rise != 0 {
+                rises.insert(at, tile.rise);
+            }
         }
         let gate = gate(scene).and_then(|i| lists[1].get(i)).into_iter().flatten().map(aside).collect();
-        Ok(Self { tiles, gate, gates: Gates::default() })
+        Ok(Self { tiles, rises, gate, gates: Gates::default() })
     }
     pub fn has_gates(&self) -> bool {
         !self.gate.is_empty()
@@ -209,6 +215,10 @@ impl Ground {
         let tile = [x, z].map(|v| (v + TILE / 2).div_euclid(TILE));
         (tile, [x - tile[0] * TILE, z - tile[1] * TILE])
     }
+    /// How much higher all of a tile is.
+    fn rise(&self, tile: &Point) -> i32 {
+        self.rises.get(tile).copied().unwrap_or(0)
+    }
     /// Out of the walls of the tile and of those next to it.
     pub fn free(&self, mut p: Point, y: i32) -> Point {
         let half = TILE / 2;
@@ -220,7 +230,7 @@ impl Ground {
             let base = tile.map(|v| v * TILE);
             // (the game tests a point a radius over the feet, 0x8009ded0: so the rim of a platform is no wall for who stands on it)
             for solid in self.tiles.get(tile).into_iter().flatten() {
-                if let Some(to) = push(solid, [p[0] - base[0], y + RADIUS, p[1] - base[1]]) {
+                if let Some(to) = push(solid, [p[0] - base[0], y + RADIUS - self.rise(tile), p[1] - base[1]]) {
                     p = [to[0] + base[0], to[2] + base[1]];
                 }
             }
@@ -241,7 +251,8 @@ impl Ground {
     /// The highest ground that feet at a height can step on, or else the lowest above.
     pub fn height(&self, p: Point, y: i32) -> Option<i32> {
         let (tile, [x, z]) = Self::local(p);
-        let tops = || self.tiles.get(&tile).into_iter().flatten().filter_map(move |s| top(s, [x, y, z]));
+        let rise = self.rise(&tile);
+        let tops = || self.tiles.get(&tile).into_iter().flatten().filter_map(move |s| Some(top(s, [x, y - rise, z])? + rise));
         tops().filter(|&h| h <= y + RADIUS).max().or_else(|| tops().min())
     }
 }

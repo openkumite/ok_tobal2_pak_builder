@@ -656,7 +656,7 @@ dependencies = [
 [[package]]
 name = "ok_tobal2_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_tobal2_converter?branch=main#9862b4c8daf29fe48c958210bb0036d6591ba80c"
+source = "git+https://github.com/openkumite/ok_tobal2_converter?branch=main#d13662682e6c192a232d17b4e41cec480b547fd9"
 dependencies = [
  "anyhow",
  "miniz_oxide 0.9.1",

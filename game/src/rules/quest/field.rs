@@ -1569,8 +1569,7 @@ mod tests {
                 false
             };
             let caught: Vec<_> = all.iter().zip(&leaves).filter(|(p, leaves)| !**leaves && !out(p)).map(|(p, _)| (p.0.map(|v| v as f32 / 4096.), p.1)).collect();
-            // (from the king of the castle the hero does not walk away)
-            if !caught.is_empty() && !(q.boss() && way.dungeon == 6) {
+            if !caught.is_empty() {
                 wrong.push(format!("never out from {way:?}: {} of {} as {:?}", caught.len(), all.len(), &caught[..caught.len().min(12)]));
             }
             for (item, at) in &q.litter {
@@ -1589,8 +1588,8 @@ mod tests {
         }
         let places: BTreeSet<_> = known.iter().map(|w| format!("{:?} {}", w.place, w.dungeon)).collect();
         assert!(wrong.is_empty(), "{} places\n{}", places.len(), wrong.join("\n"));
-        // Tagaro with its five houses and the rooms of the inn, 22 other maps and the dungeons.
-        assert_eq!(places.len(), 7 + 22 + 8, "{places:?}");
+        // Tagaro with its five houses and the rooms of the inn, 23 other maps and the dungeons.
+        assert_eq!(places.len(), 7 + 23 + 8, "{places:?}");
         Ok(())
     }
     #[test]

@@ -18,9 +18,8 @@ use field::{Place, Point};
 use items::Rival;
 use items::{Item, Pack};
 pub use ok_tobal2_converter::replay::BATTLE_ARENAS as STAGES;
-use ok_tobal2_converter::{quest::TILE, rules::Enemy};
+use ok_tobal2_converter::rules::Enemy;
 use world::Story;
-use world::Way;
 
 pub const fn monster(number: usize) -> usize {
     QUEST_START - 1 + number
@@ -278,8 +277,6 @@ impl Progress {
             _ => {}
         }
         match q.dungeon {
-            // (the hero wakes up in Tagaro, 0x8009de34)
-            6 => q.travel(Way { place: Place::Town, dungeon: 0, floor: 0, at: [14 * TILE, 11 * TILE], height: 0 }),
             7 => {
                 q.pack.keys |= 1 << 7;
                 q.reset();
@@ -541,7 +538,10 @@ impl Quest {
 }
 #[cfg(test)]
 mod tests {
-    use super::{world::Gate, *};
+    use super::{
+        world::{Gate, Way},
+        *,
+    };
     use anyhow::{Context, Result};
     #[test]
     fn tournament_does_not_unlock_quest_bosses() {
@@ -680,7 +680,13 @@ mod tests {
         open(q, Place::Land(9), dungeon(6));
         beat(&mut p, town)?;
         let q = p.quest.as_mut().context("Quest")?;
-        assert_eq!(q.place, Place::Town);
+        // (behind the king is a room with a barrier)
+        assert_eq!((q.place, q.beaten()), (Place::Dungeon, 1));
+        assert_eq!(q.gate(&land(37)), Gate::Open(""));
+        q.travel(land(37));
+        let (_, _, _, home) = world::doors(37, 0, &[])[0];
+        assert_eq!((home.place, q.gate(&home)), (Place::Town, Gate::Ask("Use\nBarrier?".into())));
+        q.travel(home);
         shut(q, Place::Land(9), dungeon(6));
         q.pack.levels = [9; 8];
         open(q, Place::Town, dungeon(7));

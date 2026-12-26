@@ -208,7 +208,8 @@ entrance and individual encounter and pickup positions reset once.
 5. The story opens the other dungeons one after the other. Show the rock to the archaeologist in the
    west, who lets you into the ruins and then has the seal that the watchman in the east wants to
    see. Behind the mountains are the crossroads, the hidden village, the shrine and the mines. Five
-   rocks open the castle, and after it the last cave opens in Tagaro, which takes all levels away.
+   rocks open the castle. Behind its king is a room with a barrier, a low step, which brings the hero back to
+   Tagaro. There the last cave has opened, which takes all levels away.
 6. Some opponents leave purple stones. For a capture, throw one while
    Guard and High together (B and G), after you took it in the hand. It catches a monster that has a quarter of
    its life or less, even through its guard, and does nothing to others.
@@ -352,7 +353,8 @@ the help in the bag. The bag shows its things in two rows of four, turning
 Easy, Normal and Hard Tournament clears award Mufu, Nork and Udan
 respectively. Separate rewards track no-continue clears, monster clears
 and all ten starter endings at each difficulty. The native build records
-clears and has no ending movies yet.
+clears and has no ending movies yet. The barrier shows neither its effect nor its movie, and asks again after a no
+where the original waits until the hero has stepped away.
 
 New fights use 256 HP per fighter, matching the starting fields of all
 106 recordings. Older Quest saves scale once from 100 to 256. VS replays
