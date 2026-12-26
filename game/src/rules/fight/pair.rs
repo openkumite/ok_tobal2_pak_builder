@@ -713,7 +713,7 @@ mod tests {
     #[test]
     #[ignore = "needs OK_TOBAL2_EXPORT"]
     fn the_computer_does_something_about_a_hold() -> Result<()> {
-        let foe = super::super::mind::Foe { level: 2, rung: Some(12) };
+        let foe = super::super::mind::Foe { level: 2, bout: super::super::mind::Bout::Round(12) };
         let mut f = held()?;
         let ticks = (1..600).find(|_| {
             let pad = f.cpu(1, foe);

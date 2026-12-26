@@ -1,6 +1,9 @@
 //! Local and network games consume the same ordered set of pads per tick.
 //! Resolve contacts from one snapshot, then commit damage (including trades).
-use super::{mind::Foe, *};
+use super::{
+    mind::{Bout, Foe},
+    *,
+};
 use crate::rules::quest::Quest;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -128,7 +131,7 @@ impl Group {
         let mut pads = [Pad::default(); 5];
         for (i, j) in targets.iter().copied().enumerate().take(n) {
             let Some(j) = j else { continue };
-            let mut pad = if self.rule == Rule::Quest && i + 1 == n { self.cpu(i, Foe { level: 2, rung: None }) } else { input[i] };
+            let mut pad = if self.rule == Rule::Quest && i + 1 == n { self.cpu(i, Foe { level: 2, bout: Bout::Quest }) } else { input[i] };
             let a = &mut self.players[i];
             if let Some(foe) = self.rival.as_mut().filter(|_| i + 1 == n) {
                 foe.affect(a);

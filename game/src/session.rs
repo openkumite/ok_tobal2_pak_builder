@@ -2,7 +2,10 @@
 //! inputs, including neutral and held frames.
 use super::menu::{adventure::Panel, Menu, Mode};
 use crate::rules::fight::SECOND;
-use crate::rules::fight::{mind::Foe, missile};
+use crate::rules::fight::{
+    mind::{Bout, Foe},
+    missile,
+};
 use crate::rules::{
     fight::Fight,
     quest::{board, items, Replay, CLOCK},
@@ -132,9 +135,9 @@ impl Round {
         }
         let difficulty = m.progress.difficulty;
         match m.mode {
-            Mode::Tournament => input[1] = f.cpu(1, Foe { level: difficulty, rung: Some(m.round) }),
+            Mode::Tournament => input[1] = f.cpu(1, Foe { level: difficulty, bout: Bout::Round(m.round) }),
             Mode::Quest => {
-                input[1] = f.cpu(1, Foe { level: difficulty, rung: None });
+                input[1] = f.cpu(1, Foe { level: difficulty, bout: Bout::Quest });
                 if let Some(q) = &mut m.progress.quest
                     && f.quest.is_none()
                 {
@@ -154,7 +157,7 @@ impl Round {
                 input[1] = match m.dummy {
                     0 => Pad::default(),
                     1 => Pad { buttons: 8, ..Pad::default() },
-                    2 => f.cpu(1, Foe::usual(difficulty)),
+                    2 => f.cpu(1, Foe { level: difficulty, bout: Bout::Training }),
                     _ => input[1],
                 };
                 self.input = input[0];

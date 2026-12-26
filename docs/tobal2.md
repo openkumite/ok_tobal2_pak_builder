@@ -502,7 +502,6 @@ with their animated mesh and travelling spells.
 
 What is our own and may differ from the PS1 game:
 
-- In training the computer is as strong as the sixth opponent of a tournament.
 - Which throw comes out of which pull, and how long one who is struck out of a
   hold staggers.
 - Polygon order (a depth buffer is used).

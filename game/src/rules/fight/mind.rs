@@ -28,6 +28,7 @@ pub(super) struct Brain {
     scripts: Vec<Vec<Press>>,
     ranges: [[u8; 2]; RANGE_COUNT],
     odds: [[[u8; ODDS]; RUNGS]; 3],
+    training: [[u8; ODDS]; 3],
     quest: [[u8; ODDS]; 10],
     moods: [[i8; ODDS]; 3],
     rules: [Rules; 3],
@@ -49,6 +50,10 @@ impl Brain {
                 *row = tables.odds(level, rung).context("CPU odds")?;
             }
         }
+        let mut training = [[0; ODDS]; 3];
+        for (level, row) in training.iter_mut().enumerate() {
+            *row = tables.training_odds(level).context("CPU odds")?;
+        }
         let mut quest = [[0; ODDS]; 10];
         for (i, row) in quest.iter_mut().enumerate() {
             *row = tables.quest_odds(i).context("CPU odds")?;
@@ -59,6 +64,7 @@ impl Brain {
             scripts: (0..=last).map(|id| tables.script(family, id).unwrap_or_default()).collect(),
             ranges,
             odds,
+            training,
             quest,
             moods: [mood(Mood::Even)?, mood(Mood::Behind)?, mood(Mood::Hurt)?],
             rules: [rules(Some(0))?, rules(Some(1))?, rules(Some(2))?],
@@ -68,18 +74,27 @@ impl Brain {
     }
 }
 
+/// Where one meets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bout {
+    /// A tournament, against one of 13.
+    Round(usize),
+    Training,
+    /// A creature of the quest.
+    Quest,
+}
 /// Whom it plays as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Foe {
     /// Of 3.
     pub level: usize,
-    /// The opponent of a tournament, of 13. A creature of the quest has none.
-    pub rung: Option<usize>,
+    pub bout: Bout,
 }
+#[cfg(test)]
 impl Foe {
-    /// Outside a tournament it is like its sixth opponent. (its own)
+    /// The sixth opponent of a tournament.
     pub fn usual(level: usize) -> Self {
-        Self { level, rung: Some(5) }
+        Self { level, bout: Bout::Round(5) }
     }
 }
 
@@ -255,9 +270,11 @@ impl Mind {
         }
         self.last = (b.id, b.frame);
         let level = foe.level.min(2);
-        let (row, rules, mood) = match foe.rung {
-            Some(rung) => (brain.odds[level][rung.min(RUNGS - 1)], brain.rules[level], if self.hurt { 2 } else { usize::from(him.hp - me.hp > 50) }),
-            None => (brain.quest[(a.pick.slot + b.pick.slot) % 10], brain.away, 0),
+        let mood = if self.hurt { 2 } else { usize::from(him.hp - me.hp > 50) };
+        let (row, rules, mood) = match foe.bout {
+            Bout::Round(n) => (brain.odds[level][n.min(RUNGS - 1)], brain.rules[level], mood),
+            Bout::Training => (brain.training[level], brain.rules[level], mood),
+            Bout::Quest => (brain.quest[(a.pick.slot + b.pick.slot) % 10], brain.away, 0),
         };
         let toward = gap.normalize_or(a.front());
         let ends = |way: Vec2| !a.indoors && (a.pos + way * BRINK).abs().max_element() > EDGE;
@@ -861,9 +878,9 @@ mod tests {
     #[ignore = "needs OK_TOBAL2_EXPORT"]
     fn it_beats_one_who_stands_still_and_stays_in_the_ring() -> Result<()> {
         let mut alone = 0;
-        for (level, rung) in [(0, Some(0)), (1, Some(5)), (2, Some(12)), (1, None)] {
-            let (won, hits, left) = rounds(Foe { level, rung }, None)?;
-            assert!(won >= 9 && hits >= 40, "{level} {rung:?}: {won} rounds, {hits} hits");
+        for (level, bout) in [(0, Bout::Round(0)), (1, Bout::Round(5)), (2, Bout::Round(12)), (1, Bout::Quest), (0, Bout::Training), (1, Bout::Training), (2, Bout::Training)] {
+            let (won, hits, left) = rounds(Foe { level, bout }, None)?;
+            assert!(won >= 9 && hits >= 40, "{level} {bout:?}: {won} rounds, {hits} hits");
             alone += left;
         }
         // (a strike near the edge can still carry it over)
@@ -874,7 +891,7 @@ mod tests {
     #[ignore = "needs OK_TOBAL2_EXPORT"]
     fn the_last_opponents_fight_better_than_the_first() -> Result<()> {
         let of = |level, rungs: [usize; 3]| -> Result<usize> {
-            let rounds = |(rung, apart)| Ok(rounds_of(Foe { level, rung: Some(rung) }, Some(Foe::usual(1)), apart)?.0);
+            let rounds = |(rung, apart)| Ok(rounds_of(Foe { level, bout: Bout::Round(rung) }, Some(Foe::usual(1)), apart)?.0);
             rungs.into_iter().flat_map(|r| [2, 5, 8].map(|apart| (r, apart))).map(rounds).sum()
         };
         let (first, last) = (of(0, [0, 1, 2])?, of(2, [10, 11, 12])?);
@@ -886,7 +903,7 @@ mod tests {
     fn it_pulls_and_throws_out_of_a_hold() -> Result<()> {
         let (mut pulled, mut thrown) = (0, 0);
         for slot in 0..10 {
-            let foe = Foe { level: 2, rung: Some(12) };
+            let foe = Foe { level: 2, bout: Bout::Round(12) };
             let mut f = Fight::matchup(&root()?, [Pick::first((slot + 3) % 10), Pick::first(slot)])?;
             let mut was = None;
             while f.ended == 0 {
