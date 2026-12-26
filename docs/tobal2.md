@@ -136,6 +136,8 @@ ground each make another strike, and low ends a jump forward shortly before it l
 one can act at once; after one back or to a side the landing is played to its end. Chuji can turn aside with Guard
 just before leaving the ground. The hero of a Quest jumps in fights only.
 
+Hom has a switch: Down with Guard and Jump at once turns him off a second later, and he loses.
+
 Hard blows to the head, or many of them, leave a fighter dizzy: it sways for two seconds or more and cannot guard.
 Hammering any keys but the guard shortens that. Low blows to the same leg make it limp in the same way. Who hops
 back all the time stumbles, with the word `BACK` below the name, and a blow right after a few hops makes one dizzy.
