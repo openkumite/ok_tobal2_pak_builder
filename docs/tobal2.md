@@ -120,7 +120,8 @@ another throw. High and low strike. A direction pulls the other one along, for a
 third kind of throw, and two taps back push the other one away.
 One who is held gets away with two taps back, turns the throw around with Guard
 and mid, or strikes with high or low. Guard just before such a strike lands stops
-it (crouch for a low one), and pushing against a pull stops the pull. In Quest the
+it (crouch for a low one), and pushing against a pull stops the pull. Two taps forward,
+just as the other one gets away, catch it again. In Quest the
 buttons with Guard are for what the hero has in the hand. Mid and high together, `1+2` on
 the touch pad, are the fighter's spell. Every one of the ten has one. Tap a
 direction once or twice and press an attack for a directional move. The single tap window lasts ten ticks
@@ -502,8 +503,6 @@ with their animated mesh and travelling spells.
 
 What is our own and may differ from the PS1 game:
 
-- Which throw comes out of which pull, and how long one who is struck out of a
-  hold staggers.
 - Polygon order (a depth buffer is used).
 - The effects of single moves (four clips have one), and where the sparks of a spell go by chance.
 - The place of the camera behind the character selection.
