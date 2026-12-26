@@ -53,7 +53,11 @@ available. Middle or Start confirms, Guard cancels. P1 advances the result.
 Choose **Continue or Start** to resume a party of that size, or **New Game**
 to replace that party's campaign after confirming heroes. One player can
 trigger travel, stairs or combat for the group. Pickups go to the player who
-collects them. Open individual inventories with Low. Each hero has their
+collects them. Each hero walks, jumps, strikes and opens doors as in solo
+Quest, seen from a camera that shows all of them. Open individual inventories
+with Low or Start. Back saves and leaves. All heroes share one map of a floor, with an arrow in the
+color of each. The prologue and the movies of the story are shown to a party on
+one device. In an online room they are left out, as the others would wait too long. Each hero has their
 own HP, items, gold, equipment, learned skills and capture record. Only the
 hero who lands a successful capture earns that creature. P1's hero determines
 the Mine 1 mirror opponent. The party shares cleared rooms and dungeon keys.
@@ -366,8 +370,8 @@ units back and 7800 up in the open and in houses, 6041 back and 1228 up in the d
 says, and comes an eighth of the way in each tick. The pad is seen from there, in fights too, except
 that lower with the guard still crouches. Walls and gates between the camera and the room are left out, as
 in the original. He walks and runs as far as the clips take him, turns by
-no more than 16 of 4096 in a tick, and a run has three paces. A party has a camera of ours that
-shows all heroes, and walks as before.
+no more than 16 of 4096 in a tick, and a run has three paces. A party walks in the same way, under a camera of
+ours that shows all heroes.
 
 A quest from before these maps goes on where it was. What the hero must have done to come so far
 counts as done.
@@ -560,7 +564,7 @@ What is our own and may differ from the PS1 game:
 - Polygon order (a depth buffer is used).
 - The effects of single moves (four clips have one), and where the sparks of a spell go by chance.
 - The place of the camera behind the character selection.
-- The camera and the walk of a party in Quest.
+- The camera of a party in Quest, and its map at the top.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.
 Options still lacks the original memory card, screen and control menus.

@@ -601,6 +601,10 @@ impl Field {
             }
         }
     }
+    /// What another hero of a party has seen of this floor.
+    pub fn learn(&mut self, other: &Self) {
+        self.seen.iter_mut().zip(&other.seen).for_each(|(a, b)| *a |= b);
+    }
     /// The whole floor comes on the map.
     pub fn reveal(&mut self) {
         self.seen.fill(!0);

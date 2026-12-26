@@ -4,16 +4,21 @@ use super::menu::{
     adventure::{Adventure, Panel},
     Menu, Mode, Screen,
 };
-use crate::rules::fight::missile::Deed;
+use crate::rules::fight::hop::JUMP;
+use crate::rules::fight::missile::{Deed, Missiles};
 use crate::rules::{
     fight::{
         group::{Group, Rule},
         Fight, Fighter, Pick, PLAYABLE,
     },
-    quest::{field::Place, Progress, Quest, STAGES},
+    quest::{
+        field::{Over, Place},
+        Progress, Quest, STAGES,
+    },
 };
 use crate::{bits, pad};
 use anyhow::{bail, ensure, Context, Result};
+use glam::Vec2;
 use kumite_sdk::{Key, Room};
 use ok_pak_common::input::Pad;
 use std::path::Path;
@@ -81,6 +86,13 @@ pub(super) struct Party {
     seed: u32,
     heroes: Vec<Menu>,
     battle: Option<Group>,
+    /// What each hero has cast where nobody fights.
+    casts: Vec<Missiles>,
+    /// Buttons that did something else than strike, for as long as they are held.
+    spent: [u8; 4],
+    /// A new campaign was begun, and a movie to show now.
+    begun: bool,
+    movie: Option<usize>,
     /// Who lives where the heroes are.
     villager: Option<Fighter>,
     tick: u32,
@@ -93,6 +105,28 @@ impl Party {
     }
     pub(super) fn villager(&self) -> Option<&Fighter> {
         self.villager.as_ref().filter(|_| self.phase == Phase::Field)
+    }
+    /// What the heroes have cast where nobody fights.
+    pub(super) fn casts(&self) -> &[Missiles] {
+        if self.phase == Phase::Field {
+            &self.casts
+        } else {
+            &[]
+        }
+    }
+    /// What each hero is heard with where nobody fights.
+    pub(super) fn steps(&self) -> impl Iterator<Item = &Fighter> {
+        self.battle.iter().filter(|_| self.phase == Phase::Field).flat_map(|g| &g.players)
+    }
+    /// Whether a new campaign begins now, and a movie to show. In an online room there is none: the others would not
+    /// wait so long.
+    pub fn film(&mut self) -> (bool, Option<usize>) {
+        let film = (std::mem::take(&mut self.begun), self.movie.take());
+        if self.room.is_some() {
+            (false, None)
+        } else {
+            film
+        }
     }
     pub(super) fn selection(&self) -> &[Pick] {
         if self.phase == Phase::Select {
@@ -122,6 +156,10 @@ impl Party {
             seed: 0,
             heroes: vec![],
             battle: None,
+            casts: vec![],
+            spent: [!0; 4],
+            begun: false,
+            movie: None,
             villager: None,
             tick: 0,
             exit: false,
@@ -147,6 +185,11 @@ impl Party {
         if self.phase == Phase::Setup {
             self.exit = true;
             return;
+        }
+        if self.phase == Phase::Field
+            && let Err(e) = self.persist()
+        {
+            self.note = e.to_string();
         }
         self.close();
     }
@@ -314,6 +357,7 @@ impl Party {
                         Progress { quest: Some(q), ..Default::default() }
                     })
                     .collect();
+                self.begun = true;
                 self.resume(root, heroes)?;
             } else {
                 self.battle = Some(Group::load(root, &self.picks[..self.count], self.rule)?);
@@ -341,6 +385,9 @@ impl Party {
             picks.push(Pick::first(slot));
         }
         let mut group = Group::load(root, &picks, if enemy.is_some() { Rule::Quest } else { Rule::Free })?;
+        if let Some(old) = self.battle.as_ref().filter(|_| enemy.is_none()) {
+            group.players.iter_mut().zip(&old.players).take(self.count).for_each(|(a, old)| a.go_on(old));
+        }
         for (a, m) in group.players.iter_mut().zip(&self.heroes) {
             a.hp = i32::from(m.progress.quest.as_ref().context("Missing hero")?.hp);
         }
@@ -348,11 +395,29 @@ impl Party {
         if let (Some(rival), Some(last)) = (&group.rival, group.players.last_mut()) {
             last.hp = rival.enemy.life.into();
         }
+        if enemy.is_some() {
+            // (all of them inside the room)
+            for a in &mut group.players {
+                let way = a.pos;
+                let there = |n: &i32| {
+                    let mut at = a.clone();
+                    at.pos = way * *n as f32 / 10.;
+                    self.heroes[0].adventure.confine(&mut at, Vec2::ZERO);
+                    at.pos == way * *n as f32 / 10.
+                };
+                a.pos = way * (0..=10).take_while(there).last().unwrap_or(0) as f32 / 10.;
+            }
+        }
+        self.casts = (0..self.count).map(|_| Missiles::new(1)).collect();
+        self.spent = [!0; 4];
         let place = self.heroes[0].progress.quest.as_ref().map(|q| q.place);
         self.villager = match place.and_then(Place::villager) {
             Some(v) => Fight::fighters(root, &[Pick::first(v.slot)], &[])?.0.pop(),
             None => None,
         };
+        for m in &mut self.heroes {
+            self.movie = m.progress.quest.as_mut().and_then(|q| q.movie.take()).or(self.movie);
+        }
         self.phase = if enemy.is_some() { Phase::Battle } else { Phase::Field };
         self.battle = Some(group);
         self.persist()?;
@@ -385,33 +450,45 @@ impl Party {
                 }
                 return Ok(());
             }
+            let hero = self.battle.as_mut().and_then(|b| b.players.get_mut(i)).context("Missing hero")?;
             if let Some(k) = key(buttons[i]) {
-                let q = m.progress.quest.as_mut().context("Missing hero")?;
-                if m.adventure.panel == Panel::Walk && q.pack.held.is_some() && matches!(k, Key::Button(_)) && pads[i].buttons & 8 != 0 {
-                    // (there are no clips for it here, and nothing to throw at)
-                    match q.pack.deed(pads[i].buttons) {
-                        Some(Deed::Throw) | None => {}
-                        Some(deed) => {
-                            let left = q.pack.held.filter(|_| deed == Deed::Drop).map(|item| (item, q.pos));
-                            if left.is_none() || q.roomy() {
-                                q.pack.did(deed, &mut q.hp);
-                                q.litter.extend(left);
-                                m.dirty = true;
-                            }
+                let guards = pads[i].buttons & 8 != 0;
+                let aloft = m.progress.quest.as_ref().is_some_and(|q| q.over != Over::Ground);
+                match k {
+                    _ if !m.walking() => {
+                        m.field_key(k);
+                        self.spent[i] = !0;
+                    }
+                    Key::Start => {
+                        m.field_key(k);
+                    }
+                    Key::Button(2) if !guards && !aloft && pads[i].buttons & JUMP == 0 => {
+                        m.field_key(k);
+                    }
+                    // The hero strikes, but where there is something to take or one to talk to.
+                    Key::Button(n @ 0..=1) if !guards && !aloft && m.reaches() => {
+                        self.spent[i] |= 1 << n;
+                        if m.progress.quest.as_ref().is_none_or(|q| q.at_feet().is_none()) {
+                            m.field_key(k);
+                        } else if m.strolls() {
+                            hero.begins(Deed::Take);
                         }
                     }
-                } else if m.walking() && matches!(k, Key::Button(3)) {
-                    if i == 0 {
-                        self.persist()?;
-                        self.close();
-                        return Ok(());
-                    }
-                } else if !m.walking() || !matches!(k, Key::Up | Key::Down | Key::Left | Key::Right) {
-                    m.field_key(k);
+                    _ => {}
                 }
             }
             if m.screen == Screen::Explore {
-                m.field_tick(pads[i]);
+                let mut pad = if m.strolls() {
+                    pads[i]
+                } else {
+                    self.spent[i] = !0;
+                    Pad::default()
+                };
+                self.spent[i] &= pads[i].buttons;
+                pad.buttons &= !self.spent[i];
+                let cast = self.casts.get_mut(i).context("Missing hero")?;
+                // (the camera looks to where -z is)
+                m.roam(hero, cast, pad, 0);
             }
             if m.adventure.panel == Panel::Over {
                 // One hero who starves ends the quest of all.
@@ -422,6 +499,7 @@ impl Party {
                 return self.field(root);
             }
             let q = m.progress.quest.as_mut().context("Missing hero")?;
+            self.movie = q.movie.take().or(self.movie);
             let told = std::mem::take(&mut q.told);
             let transition = (q.place, q.floor, q.dungeon, q.seed, q.pending) != before;
             let (a, b) = self.heroes.split_at_mut(i);
@@ -444,13 +522,6 @@ impl Party {
             }
             if transition {
                 return self.field(root);
-            }
-        }
-        if let Some(battle) = &mut self.battle {
-            for (actor, m) in battle.players.iter_mut().zip(&self.heroes) {
-                let q = m.progress.quest.as_ref().context("Missing hero")?;
-                actor.grow(q.pack.status.bulk());
-                actor.explore(glam::Vec2::from_array(q.face.map(|v| v as f32)), q.moving, self.tick);
             }
         }
         let place = self.heroes.first().and_then(|m| m.progress.quest.as_ref()).map(|q| q.place);
@@ -534,6 +605,13 @@ impl Party {
         self.last = pads.map(bits);
         self.tick = self.tick.wrapping_add(1);
         self.heroes.iter_mut().for_each(Menu::floor_tick);
+        // (they have one map)
+        if let Some((first, rest)) = self.heroes.split_first_mut()
+            && let Some(map) = &mut first.adventure.field
+        {
+            rest.iter().filter_map(|m| m.adventure.field.as_ref()).for_each(|f| map.learn(f));
+            rest.iter_mut().filter_map(|m| m.adventure.field.as_mut()).for_each(|f| f.learn(map));
+        }
         match self.phase {
             Phase::Setup => self.setup(root, menu, pressed[0], seed)?,
             Phase::Waiting => {}
@@ -542,7 +620,13 @@ impl Party {
             Phase::Battle => {
                 let mut heroes = self.heroes.iter_mut().map(|m| m.progress.quest.as_mut().context("Missing hero")).collect::<Result<Vec<_>>>()?;
                 let group = self.battle.as_mut().context("Missing battle")?;
+                let before: Vec<_> = group.players.iter().map(|p| p.pos).collect();
+                let flown: Vec<_> = group.missiles.all().map(|p| p.pos).collect();
                 group.step(pads, &mut heroes);
+                if let Some(m) = self.heroes.first() {
+                    group.players.iter_mut().zip(before).for_each(|(a, old)| m.adventure.confine(a, old));
+                    m.adventure.bound(&mut group.missiles, &flown);
+                }
                 if let Some(rival) = &mut group.rival {
                     let said = std::mem::take(rival.said());
                     self.heroes.iter_mut().for_each(|m| m.adventure.board.take(&mut said.clone(), true));
