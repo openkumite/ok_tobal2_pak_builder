@@ -63,6 +63,8 @@ pub(super) struct Presses {
     since: u16,
     /// They were pressed now, and not too soon after the last time.
     prompt: bool,
+    /// Pressed now, so many ticks after the last time.
+    gap: Option<u16>,
 }
 impl Presses {
     pub fn note(&mut self, pad: Pad, ways: u8, press: u8) {
@@ -71,10 +73,15 @@ impl Presses {
         self.last = all;
         let both = pad.buttons & 8 != 0 && press & 1 != 0;
         self.prompt = both && self.since >= PAUSE;
+        self.gap = both.then_some(self.since);
         self.since = if both { 0 } else { self.since.saturating_add(1) };
     }
     pub fn begin(&mut self) {
         self.changes = 0;
+    }
+    /// Guard and the middle attack were pressed now, and not sooner than so many ticks after the last time.
+    pub fn both(&self, pause: u16) -> bool {
+        self.gap.is_some_and(|gap| gap >= pause)
     }
 }
 impl Fighter {

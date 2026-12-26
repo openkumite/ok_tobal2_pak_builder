@@ -309,6 +309,12 @@ impl Mind {
             rules,
             level,
         };
+        // (0x800405f0: only a good one breaks a fall)
+        if a.due() == Some(5) && (0..9).all(|_| self.chance(&v, 8)) {
+            self.stop();
+            self.play(&v, 13);
+            return self.press(a, &v);
+        }
         if self.plan == 0 {
             self.choose(&v);
         }
