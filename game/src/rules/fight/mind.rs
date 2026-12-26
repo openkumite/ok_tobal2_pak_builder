@@ -148,7 +148,7 @@ impl Look {
         let busy = match p.state {
             State::Jump => !last,
             State::Strike => p.pose.phase != Phase::Complete && !last,
-            State::Hit => p.stun > 0 || !last,
+            State::Hit => p.stun > 0 || !last || p.down.is_some(),
             State::Guard => p.stun > 0,
             State::Paired => !p.loose(),
             State::Rise | State::Falling | State::Down => true,

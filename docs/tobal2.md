@@ -524,6 +524,9 @@ What comes from the disc:
 - No guard stops the strikes that a clip marks so, and high or low ones miss a fighter whose clip ducks or hops at that moment.
 - [Springing up out of a fall](../game/src/rules/fight/tumble.rs): guard and the middle attack before the body meets the
   ground. The later the press, the sooner one stands, and the pad moves the body in the air. The computer does it too.
+- [Lying on the ground](../game/src/rules/fight/lying.rs) (0x8002dafc): what is left of the stun, or after a throw as long as its
+  damage was high, and shorter for one who hits the pad. Then a way on the pad rolls there, twice at most, a middle or low
+  button gets up with a strike, jump springs up, and guard stays down. The slams of Mary, Doctor V and Chaco end there too.
 - [What single strikes do in their own way](../game/src/rules/fight/force.rs): ticks more or less that they stun on a hit, a guard
   or a counter, their strength from near and far, and reactions by the side they come from. One who is hit during a
   startup with a foot in the air falls. In the last ticks of a stun the guard holds again.

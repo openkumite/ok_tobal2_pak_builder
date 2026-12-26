@@ -79,6 +79,14 @@ impl Presses {
     pub fn begin(&mut self) {
         self.changes = 0;
     }
+    /// The pad changed so often since this last was so.
+    pub fn shaken(&mut self, times: u32) -> bool {
+        let shaken = self.changes >= times;
+        if shaken {
+            self.changes = 0;
+        }
+        shaken
+    }
     /// Guard and the middle attack were pressed now, and not sooner than so many ticks after the last time.
     pub fn both(&self, pause: u16) -> bool {
         self.gap.is_some_and(|gap| gap >= pause)
