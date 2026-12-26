@@ -233,6 +233,7 @@ use crate::rules::quest::{
     eye::{self, Eye},
     field::{Place, Plot, Side},
     items::{Pack, Status, ACROSS, BAG, STATS},
+    world::RELIC,
     Quest, DUNGEONS,
 };
 const GOLD: [u8; 3] = [255, 200, 35];
@@ -336,6 +337,10 @@ impl MatchScene {
             }
         }
         room.litter(out, q, field, &self.stage.lights, &view);
+        if let (Some((at, high, turn)), Some(mesh)) = (a.relic(), room.things.get_mut(RELIC)) {
+            let turn = glam::Quat::from_rotation_y(turn as f32 * std::f32::consts::TAU / 4096.);
+            mesh.lay(out, &self.stage.lights, |p| view.over(raised(at, high as f32) + turn * p));
+        }
         let player = &f.players[0];
         bodies[0].hidden = q.pack.status.hidden > 0;
         bodies[0].draw_pose(out, player, &self.stage.lights, |p| {
@@ -396,7 +401,7 @@ impl MatchScene {
                     let sum = format!("{owes} Mol");
                     text(out, 494 - 17 * sum.len(), 384, &sum, GOLD);
                 }
-                if a.board.shown().is_some() {
+                if a.board.shown().is_some() || a.relic().is_some() {
                 } else if let Some((_, item)) = q.at_feet() {
                     bar(out, &format!("TAKE {}", bag.name(item)));
                 } else if let Some((_, event)) = field.near(q) {

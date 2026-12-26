@@ -353,7 +353,7 @@ the help in the bag. The bag shows its things in two rows of four, turning
 Easy, Normal and Hard Tournament clears award Mufu, Nork and Udan
 respectively. Separate rewards track no-continue clears, monster clears
 and all ten starter endings at each difficulty. The native build records
-clears. The barrier lacks its effect.
+clears. Whoever says yes at the barrier is drawn to its middle while the relic flies to the rock (0x8006b938).
 
 ### Movies
 
