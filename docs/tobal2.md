@@ -123,7 +123,12 @@ frames to get out of it; the fighter shouts as they begin. Against a throw strai
 pressing many buttons works as well. In some throws, the same press by the one who throws leads to
 another throw. Let go of guard and press it again early in a throw to take it back into the hold,
 once per hold. Guard early in some strikes takes the strike back.
-Guard also drops what was to follow a strike. Guard plus mid
+Guard also drops what was to follow a strike.
+
+Tap forward twice, then press guard and the middle attack to throw without a grab. It only works on
+someone who is badly placed, and few fighters have such throws. Mary has the most: eight for someone
+on the ground, one from behind and one in the air. Epon has one for someone who crouches, and Ill
+has two for someone on the ground. Guard plus mid
 grabs one who stands, even behind a guard; with down, one who crouches. It also works
 out of a run, with creatures, and in a fight of more than two. Keep Guard down to hold on: the hold lasts
 until you let go of it. In a hold, mid throws, and forward or back with it picks
@@ -510,6 +515,7 @@ What comes from the disc:
   a little health, and the last of it only after 16 hits in a row. A hit in the air has a reaction, height and distance of its own.
 - A strike goes where the opponent was when it began. If the bodies touch, it follows an opponent who is not too far to the side. [Some](../game/src/rules/fight/heed.rs) go after one who steps aside, and some do not turn at all.
 - [Presses at the right moment](../game/src/rules/fight/timing.rs): out of a throw, on into another one, and back from a throw or a strike.
+- [Throws that need no grab](../game/src/rules/fight/pounce.rs), by how the other one stands or lies.
 - [Moves that catch a strike](../game/src/rules/fight/counter.rs), while they are in their middle, and the throw for its kind.
 - No guard stops the strikes that a clip marks so, and high or low ones miss a fighter whose clip ducks or hops at that moment.
 - Knockback: its force, the friction of one who stands or lies, falls by the side

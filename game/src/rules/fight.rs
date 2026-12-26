@@ -58,6 +58,7 @@ pub mod hop;
 pub mod mind;
 pub mod missile;
 mod pair;
+mod pounce;
 mod quit;
 mod timing;
 
@@ -773,6 +774,11 @@ pub struct Fighter {
     dropped: bool,
     returns: bool,
     presses: timing::Presses,
+    /// Ticks since it was struck.
+    calm: u16,
+    /// A throw it can begin at once, and that it does.
+    prey: Option<u16>,
+    pounces: bool,
     /// Whether the opponent stands there with its wits, and whether it looks elsewhere.
     foe: (bool, bool),
     /// For how many ticks it has run (0x80036b2c).
@@ -886,6 +892,9 @@ impl Fighter {
             dropped: false,
             returns: false,
             presses: Default::default(),
+            calm: u16::MAX,
+            prey: None,
+            pounces: false,
             foe: (true, false),
             glow: None,
             ran: 0,
@@ -1331,6 +1340,7 @@ impl Fighter {
         self.prev = p.buttons;
         self.tap = press;
         self.presses.note(p, self.history.held(), press);
+        self.calms();
         self.suffer(p);
         self.grip();
         if self.state == State::Paired {
@@ -1456,6 +1466,7 @@ impl Fighter {
             let (id, state) = if let Some((button, row)) = attack {
                 let side = self.sector(self.aim);
                 let guarded = p.buttons & 8 != 0;
+                self.pounces = button == 1 && guarded && self.history.taps()[1] & combo::AHEAD != 0 && self.prey.is_some();
                 let row = self.library.attacks[usize::from(self.low)][row + usize::from(guarded && row != 2)];
                 let ordinary = row[side];
                 let low = usize::from(self.low);
@@ -2011,7 +2022,13 @@ impl Fight {
             let foe = &self.players[1 - i];
             let away = (self.players[i].pos - foe.pos).normalize_or(foe.chest()).dot(foe.chest()) < std::f32::consts::FRAC_1_SQRT_2;
             self.players[i].foe = (foe.hp > 0 && !foe.dazed(), away);
+            self.players[i].prey = self.players[i].prey(&self.players[1 - i]);
             self.players[i].advance(pads[i], pos[1 - i]);
+        }
+        for i in 0..2 {
+            if let Some(id) = self.players[i].prey.filter(|_| std::mem::take(&mut self.players[i].pounces) && self.pair.is_none()) {
+                self.seize(i, id);
+            }
         }
         self.wrestle(pads);
         let [a, b] = &mut self.players;

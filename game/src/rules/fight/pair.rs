@@ -52,7 +52,15 @@ const STAYS: [u32; 2] = [0x1000_00f0, 0x440];
 /// All entries a clip of a hold may begin with.
 pub(super) fn entries() -> impl Iterator<Item = usize> {
     let singles = [FORWARD, BACK, PULLED_BACK, PUSH, AGAIN];
-    HOLDS.into_iter().chain(singles).chain(PULLED).chain(PULLS).chain(THROWS.into_iter().flatten()).chain(ESCAPES.into_iter().flatten()).chain(super::counter::THROWS.into_iter().flatten())
+    HOLDS
+        .into_iter()
+        .chain(singles)
+        .chain(PULLED)
+        .chain(PULLS)
+        .chain(THROWS.into_iter().flatten())
+        .chain(ESCAPES.into_iter().flatten())
+        .chain(super::counter::THROWS.into_iter().flatten())
+        .chain(super::pounce::ENTRIES)
 }
 
 /// What the script of a paired clip says.
