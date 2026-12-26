@@ -126,7 +126,8 @@ just as the other one gets away, catch it again. In Quest the
 buttons with Guard are for what the hero has in the hand. Mid and high together, `1+2` on
 the touch pad, are the fighter's spell. Every one of the ten has one. Tap a
 direction once or twice and press an attack for a directional move. The single tap window lasts ten ticks
-including the initial press. Some attacks accept a follow-up during the move.
+including the initial press. Some attacks accept a follow-up during the move. It can ask for a button alone, a direction
+tapped once or twice before it, a direction or button that is held, or a press at the right moment without any in the 12 ticks before.
 
 Jump is the engine's fifth button: `JUMP` on the touch pad and R1 on a controller, unless you have set it to
 something else. The PS1 has it on L1. A tap jumps low and
@@ -587,8 +588,8 @@ unconditional follow-up may start immediately, be buffered for a later
 frame or expire. The comparison starts with a fresh slot table for each
 action and tests each timed link on every frame of that action. The PS1
 routine accepted 1,474 immediately, buffered 3,222 and rejected 6,425.
-This tests the timing decision in isolation. It excludes conditional
-cancels, timed events and the mapping from a controller to a slot.
+This tests the timing decision in isolation. Which input leads to which
+slot, and in which order, is in [combo](../game/src/rules/fight/combo.rs) as in 0x8003b64c.
 
 ## Reproduce the checks
 

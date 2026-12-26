@@ -47,6 +47,7 @@ use ok_tobal2_converter::{
 };
 pub mod after;
 pub mod camera;
+mod combo;
 mod daze;
 pub mod group;
 pub mod guest;
@@ -617,14 +618,7 @@ impl Library {
             }
             let source = if bank.ids().contains(&key) { &bank } else { monsters.as_ref().filter(|bank| bank.ids().contains(&key)).unwrap_or(shared) };
             let clip = Motion::read(source, key, skeleton, disc).with_context(|| format!("bank {id} action {key:#x}"))?;
-            for slot in [0, 1, 2, 3, 4, 60, 61, 62, 63, 70, 71, 72] {
-                if let Some(next) = clip.links.target(slot).filter(|k| bank.ids().contains(k)) {
-                    let p = bank.select(next)?;
-                    if matches!(p.action().script, [4, ..]) || matches!(slot, 3 | 4 | 60) {
-                        pending.push(next)
-                    }
-                }
-            }
+            pending.extend(clip.links.targets().filter(|(slot, id)| (matches!(slot, 3 | 4) || combo::follows(*slot)) && bank.ids().contains(id)).map(|(_, id)| id));
             if (holds.contains(&key) || wrestling.values().any(|&id| id == key) || held.contains(&key))
                 && let Some(p) = clip.pair
             {
@@ -745,6 +739,10 @@ pub struct Fighter {
     blend: u8,
     source: Pose,
     queued: Option<(u16, usize)>,
+    /// The attack button that called the move that waits, and for how many ticks a way still changes it.
+    plain: Option<(usize, u8)>,
+    /// For how many ticks it has run (0x80036b2c).
+    ran: u16,
     stats: Stats,
     /// How fast it runs in a Quest, and how sharp its bend is.
     speed: i32,
@@ -838,6 +836,8 @@ impl Fighter {
             blend: 0,
             source: pose,
             queued: None,
+            plain: None,
+            ran: 0,
             stats: Stats { scale: 1., build: 0, weight: 0, body: 0 },
             heard: Vec::new(),
             speed: 0,
@@ -1008,7 +1008,7 @@ impl Fighter {
         self.air = None;
         self.hop = None;
         self.connected = false;
-        self.queued = None;
+        (self.queued, self.plain) = (None, None);
         (self.charge, self.charged, self.cast) = (0, false, false);
     }
     /// Where it goes and what counts as ahead of it.
@@ -1270,6 +1270,12 @@ impl Fighter {
         if self.state == State::Paired {
             return;
         }
+        let flags = self.library.clips[&self.id].flags;
+        if flags & 0x0100_0000 != 0 {
+            self.ran = self.ran.saturating_add(1);
+        } else if flags & 1 == 0 {
+            self.ran = 0;
+        }
         let close = std::mem::take(&mut self.close);
         let again = self.conjure(p.buttons & 7 != 0);
         let dir = (other - self.pos).normalize_or_zero();
@@ -1305,27 +1311,28 @@ impl Fighter {
         let motion = &self.library.clips[&self.id];
         let last = self.frame >= motion.frames.len();
         if self.state == State::Strike {
-            // A button tap can be buffered. A held command has to
-            // remain down until its actual window opens.
+            // A move that waits is only changed by a way that comes a little late (0x800393cc).
             let frame = self.frame as u8;
-            let pressed = attack.and_then(|(slot, _)| {
-                let relative = if p.buttons & 8 != 0 { 61 + slot } else { slot };
-                motion.links.follow_up(relative, frame).or_else(|| motion.links.follow_up(slot, frame))
-            });
-            let held = [(2, 70), (1, 71), (4, 72)].into_iter().find_map(|(button, slot)| {
-                if p.buttons & button == 0 {
-                    return None;
-                }
-                motion.links.follow_up(slot, frame).filter(|v| matches!(v, FollowUp::Start(_)))
-            });
-            let automatic = motion.links.follow_up(60, frame).filter(|v| matches!(v, FollowUp::Start(_)));
+            let input = self.input(p, press, (other - self.pos).length(), dir);
             let contact = self.queued.is_some_and(|(_, at)| at <= self.frame) && self.connected;
-            if !contact {
-                self.queued = match held.or(automatic).or(pressed) {
-                    Some(FollowUp::Start(id)) => Some((id, self.frame)),
-                    Some(FollowUp::Buffer { action, delay }) => Some((action, self.frame + delay.max(0) as usize)),
-                    None => self.queued,
+            let follow = match (contact, self.queued, self.plain) {
+                (false, None, _) => {
+                    let next = input.next(&motion.links, frame);
+                    self.plain = next.filter(|n| matches!(n.follow, FollowUp::Buffer { .. })).and_then(|n| n.plain).map(|button| (button, combo::LATE));
+                    next.map(|n| n.follow)
                 }
+                (false, Some(_), Some((button, left))) => {
+                    let late = input.late(&motion.links, frame, button);
+                    self.plain = (left > 1 && late.is_none()).then_some((button, left - 1));
+                    late
+                }
+                _ => None,
+            };
+            if let Some(follow) = follow {
+                self.queued = Some(match follow {
+                    FollowUp::Start(id) => (id, self.frame),
+                    FollowUp::Buffer { action, delay } => (action, self.frame + delay.max(0) as usize),
+                })
                 .filter(|(id, _)| self.library.clips.contains_key(id));
             }
             if let Some((id, _)) = self.queued.filter(|(_, n)| *n <= self.frame) {
@@ -1381,10 +1388,10 @@ impl Fighter {
                     id
                 } else if guarded {
                     ordinary
-                } else if let Some(&id) = self.library.charges.get(usize::from(button)).filter(|id| running && self.library.clips.contains_key(id)) {
+                } else if let Some(&id) = self.library.charges.get(button).filter(|id| running && self.library.clips.contains_key(id)) {
                     id
                 } else {
-                    self.history.row().filter(|_| side == 0).map(|i| self.library.directional.0[i][usize::from(button)]).filter(|id| self.library.clips.contains_key(id)).unwrap_or(ordinary)
+                    self.history.row().filter(|_| side == 0).map(|i| self.library.directional.0[i][button]).filter(|id| self.library.clips.contains_key(id)).unwrap_or(ordinary)
                 };
                 if action == front {
                     wheel = [0., 0.25, 0.25, 0.5, 0.5][side] * std::f32::consts::TAU;
@@ -1460,6 +1467,15 @@ impl Fighter {
                 self.say(noise);
             }
         }
+    }
+    /// What the pad says, for the links of a move.
+    fn input(&self, pad: Pad, press: u8, gap: f32, dir: Vec2) -> combo::Input {
+        let [taps, mut twice] = self.history.taps();
+        // (not ahead or back with the opponent behind: 0x8003ecb8)
+        if self.sector(dir) > 2 {
+            twice &= !(combo::AHEAD | combo::BACK);
+        }
+        combo::Input { held: pad.buttons, press, clean: self.history.clean(), way: self.history.held(), taps, twice, gap, ran: self.ran }
     }
     fn connect(&mut self, guarded: bool) {
         let motion = &self.library.clips[&self.id];
@@ -2059,6 +2075,54 @@ mod tests {
         let (tick, first) = *at.first().context("no sparks")?;
         assert!((24..=26).contains(&tick) && first.y < 400., "{tick} {first}");
         assert!((first.x - f.players[0].pos.x).abs() < 900.);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_pad_reaches_the_moves_that_follow() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        // For each kind of link: how many there are, and how many follow.
+        let mut found = BTreeMap::<&str, [usize; 2]>::new();
+        for slot in 0..STARTERS.len() {
+            let fight = Fight::matchup(&root, [Pick::first(slot), Pick::first(1)])?;
+            let library = fight.players[0].library.clone();
+            for (&id, m) in library.clips.iter().filter(|(_, m)| m.flags & 0x201 == 0x201 && !m.grab && m.pair.is_none()) {
+                for (link, target) in m.links.targets() {
+                    let Some(from) = (1..m.frames.len()).find(|&i| m.links.open(link, i as u8).is_some()) else { continue };
+                    let way = |d: u8| Pad { right: d == 0, left: d == 1, up: d == 2, down: d == 3, ..Pad::default() };
+                    let button = |i: u8| combo::ATTACKS[usize::from(i)];
+                    // (what is held for how many ticks before, and then in the frame)
+                    let (kind, before, pad) = match link {
+                        0..=2 => ("button", vec![], Pad { buttons: button(link), ..Pad::default() }),
+                        31..=42 => ("way", vec![], Pad { buttons: button((link - 31) % 3), ..way((link - 31) / 3) }),
+                        43..=54 => ("twice", vec![way((link - 43) / 3), Pad::default()], Pad { buttons: button((link - 43) % 3), ..way((link - 43) / 3) }),
+                        61..=63 => ("timed", vec![], Pad { buttons: button(link - 61), ..Pad::default() }),
+                        64..=69 => ("timed way", vec![], Pad { buttons: button((link - 64) % 3), ..way((link - 64) / 3) }),
+                        _ => continue,
+                    };
+                    if from <= before.len() || !library.clips.contains_key(&target) {
+                        continue;
+                    }
+                    let mut f = Fight { training: true, ..Fight::new(fight.players.clone()) };
+                    let [a, b] = &mut f.players;
+                    (a.pos, b.pos) = (Vec2::new(-2500., 0.), Vec2::new(2500., 0.));
+                    (a.face, a.aim) = (Vec2::X, Vec2::X);
+                    a.begin(id, State::Strike);
+                    a.frame = from - before.len();
+                    a.pose = m.frames[a.frame - 1];
+                    for pad in before.into_iter().chain([pad]) {
+                        f.step([pad, Pad::default()]);
+                    }
+                    let count = found.entry(kind).or_default();
+                    count[0] += 1;
+                    count[1] += usize::from(f.players[0].id == target);
+                }
+            }
+        }
+        // (a few give way to a link that comes first)
+        assert!(found.values().all(|[all, right]| right * 10 >= all * 9), "{found:?}");
+        assert!(found["timed"][0] > 60 && found["way"][0] > 20, "{found:?}");
         Ok(())
     }
     #[test]

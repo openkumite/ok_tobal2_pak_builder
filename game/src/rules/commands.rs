@@ -18,10 +18,12 @@ pub(super) struct History {
     samples: [Option<Direction>; 20],
     /// The same with diagonals: 1 forward, 2 back, 4 up, 8 down.
     pads: [u8; 40],
+    /// The buttons that were held.
+    buttons: [u8; 13],
 }
 impl Default for History {
     fn default() -> Self {
-        Self { samples: [None; 20], pads: [0; 40] }
+        Self { samples: [None; 20], pads: [0; 40], buttons: [0; 13] }
     }
 }
 impl History {
@@ -38,8 +40,24 @@ impl History {
         self.samples[0] = direction;
         let (forward, back) = if reverse { (pad.left, pad.right) } else { (pad.right, pad.left) };
         let (up, down) = if reverse { (pad.down, pad.up) } else { (pad.up, pad.down) };
+        self.buttons.rotate_right(1);
+        self.buttons[0] = pad.buttons;
         self.pads.rotate_right(1);
         self.pads[0] = u8::from(forward && !back) | u8::from(back && !forward) << 1 | u8::from(up && !down) << 2 | u8::from(down && !up) << 3;
+    }
+    /// The buttons that are pressed now and were not held for twelve ticks (0x8003e7b0).
+    pub fn clean(&self) -> u8 {
+        self.buttons[0] & !self.buttons[1..].iter().fold(0, |all, b| all | b)
+    }
+    /// The ways, with diagonals, it was tapped in within ten ticks (0x8003e894), and those it was tapped in twice
+    /// (0x8003eb80).
+    pub fn taps(&self) -> [u8; 2] {
+        let from = |at: usize, on: bool| self.pads[at..].iter().position(|&p| (p != 0) == on).map(|n| at + n);
+        let Some((latest, before)) = from(0, true).and_then(|at| Some((at, from(at, false)?))) else { return [0; 2] };
+        let way = self.pads[latest];
+        let first = self.pads[before..].iter().position(|&p| p == way).map(|n| before + n);
+        let twice = first.and_then(|at| from(at, false)).is_some_and(|end| end <= 19);
+        [if before <= 10 { way } else { 0 }, if twice { way } else { 0 }]
     }
     /// The way the pad is held in.
     pub fn held(&self) -> u8 {
