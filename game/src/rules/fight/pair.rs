@@ -118,6 +118,14 @@ impl Pair {
     }
 }
 
+/// What a command of a script takes from one who is thrown: when, and how much.
+pub(super) fn toll(line: &[u8]) -> Option<(usize, i32)> {
+    match *line {
+        [0xac, n, at, ..] => Some((at.into(), n.into())),
+        _ => None,
+    }
+}
+
 impl Pose {
     /// Take the turn of the root out of the pose. The angle it had.
     pub(super) fn level(&mut self) -> f32 {
@@ -289,6 +297,8 @@ impl Fighter {
             for &(_, noise) in motion.noises.iter().filter(|(at, _)| usize::from(*at) == now + 1) {
                 self.say(noise);
             }
+            let toll: i32 = motion.tolls.iter().filter(|(at, _)| *at == now + 1).map(|t| t.1).sum();
+            self.hp = (self.hp - toll).max(0);
         }
     }
     /// From which side a grab catches the other one: the row of [`HOLDS`].
@@ -897,12 +907,16 @@ mod tests {
         }
         f.step([Pad { left: true, ..hold(9) }, NONE]);
         assert_eq!(Some(f.players[0].id), f.players[0].can(PULLED_BACK));
-        let mut all = vec![];
+        let (mut all, mut life) = (vec![], vec![]);
         for _ in 0..340 {
             f.step([NONE, NONE]);
             let p = &f.players[1];
             all.push((p.dazed(), p.state));
+            life.push(super::super::HEALTH - p.hp);
         }
+        // Ten times 6 on the way, and 50 at its end.
+        life.dedup();
+        assert_eq!(life, (0..=10).map(|n| n * 6).chain([110]).collect::<Vec<_>>());
         // From the frame that the script names on, and until it is over the other one stays on the ground.
         let ticks = |of: &dyn Fn(&(bool, State)) -> bool| all.iter().filter(|a| of(a)).count();
         assert_eq!((all.iter().position(|a| a.0), ticks(&|a| a.0)), (Some(73), 219));

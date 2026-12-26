@@ -141,6 +141,9 @@ Hammering any keys but the guard shortens that. Low blows to the same leg make i
 back all the time stumbles, with the word `BACK` below the name, and a blow right after a few hops makes one dizzy.
 A throw of Mary and one that some bosses share leave the one who is thrown dizzy as well.
 
+Some long throws of Fei, Mary, Ill, Chaco and a few creatures hurt all the way: each blow in them takes its own bit of
+health, and the end of the throw takes the rest.
+
 Hands are fists until a move opens them: to reach for a grab, in a fall and on the ground.
 
 A spell is made of the caster's own health: 20 points, and one more each tick
