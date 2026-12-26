@@ -341,6 +341,10 @@ impl Quest {
         self.pack.said.hear(board::HAND);
         true
     }
+    /// Whether the hero is so near the middle of the barrier.
+    pub(super) fn on_barrier(&self, near: i32) -> bool {
+        self.place == Place::Land(BARRIER) && (0..2).all(|i| (self.pos[i] - HOME.0[i]).abs() < near)
+    }
     /// What lies about from the start (0x8009ce18, 0x8009cfbc).
     pub(super) fn place_relics(&mut self) {
         let mut lay = |item, at| self.litter.push((Item::new(item), at));

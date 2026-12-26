@@ -67,6 +67,8 @@ const DOORWAY: i32 = 1000;
 /// And how far before it a wall stops the hero, who is in it from here on.
 const BEFORE: i32 = 2300;
 const INSIDE: i32 = 1000;
+/// How near the middle of the barrier one is asked, and how far one goes before it asks again (0x8009fa7c).
+const BARRIER: [i32; 2] = [716, 921];
 /// How far one falls between two looks at the walls.
 const FALL: i32 = 128;
 /// How near the hero gets to a villager.
@@ -701,7 +703,14 @@ impl Field {
     }
     /// The door that the hero walks into, or the passage he is in.
     pub fn enters(&self, q: &Quest) -> Option<Way> {
-        if q.passed || q.drop > 0 || !q.moving && q.pushes == [0; 2] {
+        if q.passed {
+            return None;
+        }
+        // (here it is enough to stand there)
+        if q.on_barrier(BARRIER[0]) {
+            return self.sites.iter().find_map(|s| s.event.travels().filter(|way| way.place == Place::Town));
+        }
+        if q.drop > 0 || !q.moving && q.pushes == [0; 2] || q.on_barrier(TILE) {
             return None;
         }
         let before = |s: &Site| {
@@ -860,7 +869,7 @@ impl Quest {
             return;
         }
         if dx == 0 && dz == 0 {
-            self.passed = false;
+            self.passed &= self.on_barrier(BARRIER[1]);
             return;
         }
         self.face = [dx.signum(), dz.signum()];
@@ -1591,6 +1600,26 @@ mod tests {
         // Tagaro with its five houses and the rooms of the inn, 23 other maps and the dungeons.
         assert_eq!(places.len(), 7 + 23 + 8, "{places:?}");
         Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_barrier_asks_again_only_after_one_went_away() {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").unwrap());
+        let mut q = Quest { place: Place::Land(37), ..Quest::new(0, 1) };
+        let field = Field::load(&root, &q).unwrap();
+        let asked = |q: &mut Quest, x: i32, stands: bool| {
+            (q.pos, q.height) = ([2 * TILE + x, 3 * TILE], 430);
+            q.walk(&field, i32::from(!stands), 0);
+            q.pos[0] = 2 * TILE + x;
+            field.enters(q).map(|w| w.place)
+        };
+        assert_eq!([1000, 720].map(|x| asked(&mut q, x, false)), [None; 2]);
+        assert_eq!(asked(&mut q, 700, true), Some(Place::Town));
+        // No.
+        q.passed = true;
+        assert_eq!([700, 0, -900, 100].map(|x| asked(&mut q, x, true)), [None; 4]);
+        assert_eq!(asked(&mut q, 930, true), None);
+        assert_eq!(asked(&mut q, 0, true), Some(Place::Town));
     }
     #[test]
     fn a_door_opens_and_falls_shut() {
