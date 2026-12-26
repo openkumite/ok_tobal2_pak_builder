@@ -387,6 +387,18 @@ struct Motion {
     /// It is the one's who is held.
     held: bool,
 }
+/// The spheres of a body that a clip can name by a number instead (0x800c9a70): of hands, feet, arms, legs and so on.
+const PARTS: [u32; 12] = [0, 0x3, 0xc_c000, 0xff0, 0xc_c003, 0xc_cff0, 0xc_0000, 0xc000, 0xf00, 0xf0, 0x70_0000, 0xf_f007];
+/// What a command of a script says about spheres that do not push: from which frame, to which, and which ones.
+fn thin(line: &[u8]) -> Option<(u16, u16, u32)> {
+    let (&[op, part, _, _, a, b, c, d], more) = line.split_first_chunk()?;
+    let mask = match op {
+        0x89 => *PARTS.get(usize::from(part))?,
+        0xa0 => u32::from_le_bytes(*more.first_chunk()?),
+        _ => return None,
+    };
+    Some((u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]), mask))
+}
 impl Motion {
     /// Of one who crouches. A grab then catches those who crouch.
     fn low(&self) -> bool {
@@ -426,12 +438,7 @@ impl Motion {
         };
         let script = play.action().script;
         let noises = noise::script(disc.sounds, script);
-        let thin = disc.sounds.and_then(|t| {
-            t.lines(script).find_map(|line| match *line {
-                [0xa0, _, _, _, a, b, c, d, w, x, y, z] => Some((u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]), u32::from_le_bytes([w, x, y, z]))),
-                _ => None,
-            })
-        });
+        let thin = disc.sounds.and_then(|t| t.lines(script).find_map(thin));
         let strength = disc.sounds.and_then(|t| t.lines(script).find_map(|line| if let [0x2c, n, ..] = *line { Some(n) } else { None })).unwrap_or(0);
         let grips = disc.sounds.map(|t| t.lines(script).filter_map(hands::Grip::read).collect()).unwrap_or_default();
         let arc = Arc::read(script);
@@ -770,9 +777,16 @@ impl Blow {
     }
 }
 impl Fighter {
-    /// The dust it raised in this tick.
-    fn dust(&self, seed: u32) -> Option<Burst> {
-        self.heard.iter().any(|h| h.noise == Noise::Dust).then(|| Burst::new(burst::Kind::Dust, self.target(0), seed))
+    /// The dust it raised in this tick, and the sparks.
+    fn dust(&self, seed: u32) -> impl Iterator<Item = Burst> + '_ {
+        self.heard.iter().filter_map(move |h| match h.noise {
+            Noise::Dust => Some(Burst::new(burst::Kind::Dust, self.target(0), seed)),
+            Noise::Sparks { bone, glow } => {
+                let at = rig::skeleton(self, &self.shape.dimensions).get(usize::from(bone))?.translation.into();
+                Some(Burst::new(if glow { burst::Kind::Guard } else { burst::Kind::Hit }, at, seed))
+            }
+            _ => None,
+        })
     }
     fn new(library: std::sync::Arc<Library>, shape: std::sync::Arc<Shape>, i: usize, pick: Pick) -> Self {
         let mut pose = library.clips[&library.idle].frames[0];
@@ -1811,7 +1825,7 @@ impl Fight {
     fn go_on(&mut self, mut pads: [Pad; 2]) {
         Burst::go_on(&mut self.bursts);
         self.players.iter_mut().for_each(Fighter::drain);
-        self.bursts.extend(self.players.iter().filter_map(|p| p.dust(self.ticks)));
+        self.bursts.extend(self.players.iter().flat_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
             self.ended = self.ended.saturating_add(1);
             self.missiles.settle();
@@ -1998,6 +2012,34 @@ impl Fight {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_script_names_what_does_not_push() {
+        assert_eq!(thin(&[0x89, 3, 1, 0, 1, 0, 20, 0]), Some((1, 20, 0xff0)));
+        assert_eq!(thin(&[0xa0, 0, 1, 0, 1, 0, 17, 0, 0xf0, 0xf0, 0x0f, 0]), Some((1, 17, 0xf_f0f0)));
+        assert_eq!([&[0x89, 12, 1, 0, 1, 0, 20, 0][..], &[0xa0, 0, 1, 0, 1, 0, 17, 0], &[0x88, 3]].map(thin), [None; 3]);
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn sparks_fly_where_a_body_meets_the_floor() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        let hom = catalog(&root)?.iter().position(|c| c.name == "HOM").context("no Hom")?;
+        let mut f = Fight::matchup(&root, [hom, 0].map(Pick::first))?;
+        f.training = true;
+        (f.players[0].pos, f.players[1].pos) = (Vec2::new(-3000., 0.), Vec2::new(3000., 0.));
+        // (he throws himself down, and his chest is on the floor in frame 25)
+        f.players[0].begin(2625, State::Strike);
+        let mut at = vec![];
+        for tick in 1..40 {
+            f.step([Pad::default(); 2]);
+            let b = f.bursts.iter().find(|b| b.kind == burst::Kind::Hit).and_then(|b| b.sparks().next());
+            at.extend(b.map(|spark| (tick, spark.at)));
+        }
+        let (tick, first) = *at.first().context("no sparks")?;
+        assert!((24..=26).contains(&tick) && first.y < 400., "{tick} {first}");
+        assert!((first.x - f.players[0].pos.x).abs() < 900.);
+        Ok(())
+    }
     /// Its strike, to change.
     fn own(f: &mut Fighter) -> &mut Motion {
         std::sync::Arc::get_mut(&mut f.library).and_then(|l| l.clips.get_mut(&100)).and_then(std::sync::Arc::get_mut).unwrap()
