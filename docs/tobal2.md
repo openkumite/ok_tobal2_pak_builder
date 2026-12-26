@@ -130,6 +130,8 @@ Hard blows to the head, or many of them, leave a fighter dizzy: it sways for two
 Hammering any keys but the guard shortens that. Low blows to the same leg make it limp in the same way. Who hops
 back all the time stumbles, with the word `BACK` below the name, and a blow right after a few hops makes one dizzy.
 
+Hands are fists until a move opens them: to reach for a grab, in a fall and on the ground.
+
 A spell is made of the caster's own health: 20 points, and one more each tick
 while an attack button is held. It never takes the last point, and one who has
 only that casts nothing. Each point does three of damage before the usual

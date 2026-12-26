@@ -50,6 +50,7 @@ pub mod camera;
 mod daze;
 pub mod group;
 pub mod guest;
+pub mod hands;
 pub mod mind;
 pub mod missile;
 mod pair;
@@ -366,6 +367,8 @@ struct Motion {
     /// The frame on which one who falls is on the ground, and whether on its face.
     lands: Option<(usize, bool)>,
     noises: Vec<(u8, Noise)>,
+    /// What its fighter does with the hands.
+    grips: Vec<hands::Grip>,
     /// It catches instead of hitting.
     grab: bool,
     /// All flags of the disc.
@@ -420,6 +423,7 @@ impl Motion {
             })
         });
         let strength = disc.sounds.and_then(|t| t.lines(script).find_map(|line| if let [0x2c, n, ..] = *line { Some(n) } else { None })).unwrap_or(0);
+        let grips = disc.sounds.map(|t| t.lines(script).filter_map(hands::Grip::read).collect()).unwrap_or_default();
         let arc = Arc::read(script);
         let height = |p: &Pose| p.points[0].y;
         let ground = height(&frames[0]) * 0.35;
@@ -445,6 +449,7 @@ impl Motion {
             thin,
             lands,
             noises,
+            grips,
             grab: play.action().flags & 0x40000 != 0,
             flags: play.action().flags,
             held: play.action().pair.contains(&5),
@@ -704,6 +709,7 @@ pub struct Fighter {
     pub heard: Vec<Heard>,
     library: std::sync::Arc<Library>,
     daze: daze::Daze,
+    pub hands: hands::Hands,
     mind: Mind,
 }
 /// The hero of a Quest faces an opponent who is as near as this (0x80037a7c).
@@ -778,6 +784,7 @@ impl Fighter {
             middle: Vec3::ZERO,
             library,
             daze: daze::Daze::default(),
+            hands: hands::Hands::default(),
             mind: Mind::default(),
         }
     }
@@ -911,6 +918,7 @@ impl Fighter {
         Pad { buttons: pad.buttons, start: pad.start, ..way }
     }
     fn begin(&mut self, id: u16, state: State) {
+        self.hands.begin();
         self.source = self.pose;
         // The turn of the last clip becomes the fighter's own, and some clips begin with one (0x80031ec4).
         let (spin, front) = match self.library.clips.get(&id) {
@@ -1167,6 +1175,7 @@ impl Fighter {
         self.prev = p.buttons;
         self.tap = press;
         self.suffer(p);
+        self.grip();
         if self.state == State::Paired {
             return;
         }
@@ -2008,6 +2017,7 @@ mod tests {
                         thin: None,
                         lands: None,
                         noises: vec![(2, Noise::Voice(0))],
+                        grips: vec![],
                         grab: false,
                         held: false,
                         flags: 0,
