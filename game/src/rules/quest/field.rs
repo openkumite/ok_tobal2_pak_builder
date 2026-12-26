@@ -468,6 +468,27 @@ impl Field {
         }
         self.ledges.then(|| self.fall(free, y)).flatten()
     }
+    /// The same for one who is so high in the air: whatever is under him is all right, a hole of a dungeon too, where he
+    /// keeps the height of its rim.
+    fn passes(&self, p: Point, y: i32, up: i32) -> Option<(Point, i32)> {
+        let mut free = self.apart(p, y + up)?;
+        for swing in &self.swings {
+            free = swing.stops(free, y);
+        }
+        let height = self.ground.height(free, y + up)?;
+        let reaches = height <= y + up + ground::RADIUS;
+        match height >= y - ground::RADIUS || self.ledges {
+            true => reaches.then_some((free, height)),
+            false => self.ground.shaft(free).then_some((free, y)),
+        }
+    }
+    /// Whether one who looks there can climb up before him (0x8009ef74): there has to be room for him over the ledge.
+    pub fn ledge(&self, p: Point, y: i32, face: [f32; 2]) -> bool {
+        let to = [0, 1].map(|i| p[i] + (face[i] * LEDGE.0 as f32).round() as i32);
+        let top = y + *LEDGE.1.end();
+        let height = self.ground.height(to, top);
+        height.is_some_and(|h| LEDGE.1.contains(&(h - y))) && self.ground.free(to, top) == to && self.valid(to)
+    }
     /// Down from a ledge. What is steep pushes the hero away on the way.
     fn fall(&self, mut p: Point, mut y: i32) -> Option<(Point, i32)> {
         for _ in 0..200 {
@@ -749,9 +770,23 @@ const THICK: i32 = 153;
 const REACHES: f32 = 716.;
 const BEYOND: f32 = 600.;
 /// What he does with it.
+/// So far ahead a ledge has to be, and so much higher.
+const LEDGE: (i32, std::ops::RangeInclusive<i32>) = (921, 1536..=2560);
+/// Up a ledge (0x80039e4c).
+pub const CLIMB: u16 = 472;
 pub const PULL: u16 = 669;
 pub const PUSH: u16 = 659;
 /// A door that hangs on its left edge (0x8008e8c4).
+/// How one goes over the ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Over {
+    #[default]
+    Ground,
+    /// In a jump, with the feet so high.
+    Air(i32),
+    /// Up a ledge.
+    Ledge,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Swing {
     pub at: Point,
@@ -876,15 +911,48 @@ impl Quest {
         let amount = if dx != 0 && dz != 0 { 114 } else { 162 };
         self.shift(field, self.face.map(|d| d * amount));
     }
+    /// The end of a climb: onto the ledge, or back to its foot if there is no place after all.
+    fn mount(&mut self, field: &Field) {
+        let (Some(foot), low) = (self.foot.take(), self.height) else { return };
+        let at = |n: i32| [0, 1].map(|i| self.pos[i] + (foot[i] - self.pos[i]) * n / 16);
+        // (or where there was room before he began)
+        let face = glam::Vec2::from_array(self.face.map(|v| v as f32)).normalize_or_zero();
+        let ahead = [0, 1].map(|i| foot[i] + (face[i] * LEDGE.0 as f32).round() as i32);
+        let tops: Vec<_> = (0..=8).map(at).chain([ahead]).filter_map(|p| field.passes(p, low, *LEDGE.1.end())).filter(|t| t.1 > low + ground::RADIUS).collect();
+        // (best where no rock pushes him off again)
+        let rests = |t: &&(Point, i32)| field.settle(t.0, t.1).is_some_and(|s| (s.1 - t.1).abs() < ground::RADIUS);
+        let top = tops.iter().find(rests).or(tops.first()).copied();
+        (self.pos, self.height) = top.unwrap_or((foot, low));
+    }
+    /// One tick of a hero who may be off the ground. How much higher the ground under him is now.
+    pub fn go(&mut self, field: &Field, by: Point, over: Over, ends: bool) -> i32 {
+        let was = self.height;
+        self.over = over;
+        if over == Over::Ledge {
+            self.foot = self.foot.or(Some(self.pos));
+        } else {
+            self.foot = None;
+        }
+        self.stride(field, by);
+        if over == Over::Ledge && ends {
+            self.mount(field);
+        }
+        self.height - was
+    }
     /// Go so far, as walls and edges let the hero.
     pub fn stride(&mut self, field: &Field, by: Point) {
         (self.moving, self.pushes) = (false, [0; 2]);
         if self.drop > 0 || by == [0; 2] {
             self.walk(field, 0, 0);
+        } else if self.over == Over::Ledge {
+            // (no wall is in the way of that clip)
+            self.pos = [self.pos[0] + by[0], self.pos[1] + by[1]];
         } else {
             self.shift(field, by);
         }
-        if self.drop == 0 {
+        if self.drop == 0 && self.over == Over::Ground {
+            // (a jump may end in the hole)
+            self.fell |= self.place == Place::Dungeon && !self.boss() && field.falls(self.pos, self.height);
             self.touch();
         }
     }
@@ -896,14 +964,18 @@ impl Quest {
             }
             let (mut next, from) = (self.pos, self.pos[i]);
             next[i] += step;
-            if let Some((to, height)) = field.settle(next, self.height)
+            let to = match self.over {
+                Over::Air(up) => field.passes(next, self.height, up),
+                _ => field.settle(next, self.height),
+            };
+            if let Some((to, height)) = to
                 && to != self.pos
                 && !field.blocks(self.pos, to)
             {
                 self.pos = to;
                 self.height = height;
                 self.moving = true;
-            } else if self.place == Place::Dungeon && !self.boss() && field.falls(next, self.height) {
+            } else if self.over == Over::Ground && self.place == Place::Dungeon && !self.boss() && field.falls(next, self.height) {
                 self.fell = true;
             }
             // (one who goes along a wall does not mean the door in it)
@@ -1671,6 +1743,93 @@ mod tests {
             n += field.swings.len();
         }
         assert_eq!(n, 15);
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod leaps {
+    use super::*;
+    use crate::rules::fight::{hop::JUMP, Fight, Fighter};
+    use crate::rules::quest::eye;
+    use ok_pak_common::input::Pad;
+    const UP: Pad = Pad { up: true, down: false, left: false, right: false, buttons: 0, start: false };
+    fn tick(q: &mut Quest, field: &Field, hero: &mut Fighter, pad: Pad) {
+        hero.face = glam::Vec2::from_array(q.face.map(|v| v as f32)).normalize();
+        hero.ledge = pad.buttons & JUMP != 0 && field.ledge(q.pos, q.height, hero.face.to_array());
+        let by = hero.stroll(pad, eye::heading(hero.face)).round().to_array().map(|v| v as i32);
+        q.face = (hero.face * 4096.).round().to_array().map(|v| v as i32);
+        let rise = q.go(field, by, hero.over(), hero.ends());
+        if q.over != Over::Ground {
+            hero.stay(rise as f32);
+        }
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_hero_climbs_up_every_ledge() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        items::load(&path);
+        let mut hero = Fight::load(&path)?.players[0].clone();
+        let mut q = Quest::new(0, 0);
+        for (land, some) in [(1, true), (3, true), (7, true), (24, true), (29, true), (34, true), (45, false)] {
+            q.visit(Place::Land(land));
+            let field = Field::load(&path, &q)?;
+            let (mut climbs, mut fails) = (0, vec![]);
+            for tile in &field.walkable {
+                for i in 0..64 {
+                    let at = [tile[0] * TILE + (i % 4 - 2) * TILE / 4, tile[1] * TILE + (i / 4 - 2) * TILE / 4];
+                    let face = [[0, -4096], [4096, 0], [0, 4096], [-4096, 0]][i as usize / 16];
+                    let Some((p, y)) = [0, 2048, 4096].into_iter().find_map(|y| field.settle(at, y)) else { continue };
+                    if !field.ledge(p, y, face.map(|v| v as f32 / 4096.)) || climbs + fails.len() > 200 {
+                        continue;
+                    }
+                    (q.pos, q.height, q.face, q.drop) = (p, y, face, 0);
+                    hero.stand();
+                    for t in 0..110 {
+                        tick(&mut q, &field, &mut hero, if t == 0 { Pad { buttons: JUMP, ..UP } } else { Pad::default() });
+                    }
+                    let up = q.height - y;
+                    let there = field.settle(q.pos, q.height).is_some_and(|s| (s.1 - q.height).abs() < ground::RADIUS);
+                    if (1024..=3072).contains(&up) && there && hero.over() == Over::Ground {
+                        climbs += 1;
+                    } else {
+                        fails.push((p, y, face, q.pos, up, there));
+                    }
+                }
+            }
+            assert!((climbs > 0) == some && fails.len() * 10 <= climbs, "{land}: {climbs}, not {fails:?}");
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_hero_jumps_over_a_hole_or_into_it() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let path = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        items::load(&path);
+        let mut hero = Fight::load(&path)?.players[0].clone();
+        let mut q = Quest::new(0, 0);
+        q.visit(Place::Dungeon);
+        (q.floor, q.seed) = (1, 12);
+        let field = Field::load(&path, &q)?;
+        let hole = field.sites.iter().find(|s| s.event == Event::Stairs).context("no hole")?.at;
+        // From standing it is too wide, and out of a run it is not.
+        for (away, runs) in [(1240, false), (6000, true)] {
+            (q.pos, q.height, q.face, q.drop, q.fell) = ([hole[0], hole[1] + away], 0, [0, -4096], 0, false);
+            hero.stand();
+            let (mut top, mut jumps) = (0, 0);
+            for t in 0..260 {
+                let near = !runs || q.pos[1] < hole[1] + 1400;
+                jumps += i32::from(near);
+                let pad = Pad { up: if runs { !(3..6).contains(&t) } else { near }, buttons: if (1..12).contains(&jumps) { JUMP } else { 0 }, ..UP };
+                tick(&mut q, &field, &mut hero, if jumps > 12 { Pad::default() } else { pad });
+                top = top.max(if let Over::Air(up) = q.over { up } else { 0 });
+                if q.fell {
+                    break;
+                }
+            }
+            assert!(top > 500 && q.fell != runs && q.pos[1] < hole[1] - TILE / 8);
+        }
         Ok(())
     }
 }

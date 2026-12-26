@@ -134,7 +134,11 @@ holding it, or up, jumps high. A direction jumps that way, back two thirds as fa
 and higher out of a dash or a run. High, mid or low before the feet leave the ground, in the air, or just before the
 ground each make another strike, and low ends a jump forward shortly before it lands. After a jump up or forward
 one can act at once; after one back or to a side the landing is played to its end. Chuji can turn aside with Guard
-just before leaving the ground. The hero of a Quest jumps in fights only.
+just before leaving the ground.
+
+The hero of a Quest jumps on the way too, with the pad as the camera sees it. Before a ledge between 1536 and 2560
+high, Jump with the pad ahead climbs up instead; there are such ledges in eight places in the open. A hole that
+leads down is too wide for a jump from standing, which ends in it, but not for one out of a run.
 
 Hom has a switch: Down with Guard and Jump at once turns him off a second later, and he loses.
 

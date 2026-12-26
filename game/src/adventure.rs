@@ -4,6 +4,7 @@ use crate::rules::fight::{
     missile::{self, Deed, Missiles, Projectile},
     Fighter,
 };
+use crate::rules::quest::field::Over;
 use crate::rules::{
     fight::{Pick, HEALTH},
     quest::{
@@ -277,7 +278,7 @@ impl Menu {
         self.adventure.hand.is_some()
     }
     /// One tick of a hero who goes so far and then looks there.
-    pub fn field_stride(&mut self, by: [i32; 2], face: [i32; 2]) -> Action {
+    pub fn field_stride(&mut self, by: [i32; 2], face: [i32; 2], hero: &mut Fighter) -> Action {
         // (nothing stops him on the way through a door)
         if let (Some(q), Some(_)) = (&mut self.progress.quest, self.adventure.hand) {
             q.pos = [q.pos[0] + by[0], q.pos[1] + by[1]];
@@ -285,7 +286,12 @@ impl Menu {
         if let Some(q) = self.progress.quest.as_mut().filter(|_| self.screen == Screen::Explore) {
             q.face = face;
         }
-        self.field_go(|q, field| q.stride(field, by))
+        self.field_go(|q, field| {
+            let rise = q.go(field, by, hero.over(), hero.ends());
+            if q.over != Over::Ground {
+                hero.stay(rise as f32);
+            }
+        })
     }
     /// One tick of the hero's hands where nobody fights, and of what they let go.
     pub fn handle(&mut self, hero: &mut Fighter, missiles: &mut Missiles) {
@@ -378,6 +384,10 @@ impl Menu {
                 a.gather(q);
                 q.descend(q.pos);
                 return self.explore();
+            }
+            // (nobody is met half up a ledge)
+            if q.over == Over::Ledge {
+                return Action::None;
             }
             if let Some(way) = field.enters(q) {
                 return self.through(way);
