@@ -540,6 +540,7 @@ impl Couple<'_> {
     fn strike(&mut self, by: usize, id: u16) {
         self.grip = None;
         self.players[by].begin(id, State::Strike);
+        self.players[by].chain = true;
         let p = &mut self.players[1 - by];
         if p.library.clips.contains_key(&STAGGER.0) {
             p.begin(STAGGER.0, State::Hit);

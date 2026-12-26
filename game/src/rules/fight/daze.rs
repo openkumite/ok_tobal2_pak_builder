@@ -11,6 +11,10 @@ const LIMPS: [[u16; 2]; 2] = [[657, 663], [658, 662]];
 /// The hop back, and how one stumbles who does it too often.
 const HOP: u16 = 84;
 pub(super) const STUMBLE: u16 = 752;
+/// How one falls who is dazed by strikes out of a hold: Doctor V's (link 96).
+const SHOCKS: [u16; 2] = [684, 713];
+/// Such strikes daze with more than this together (0x80050158).
+const SHOCK: u16 = 30;
 /// So many ticks of hops back in a set are too many, and from so many at once on a blow dazes.
 const HOPS: u16 = 100;
 const TIRED: u16 = 10;
@@ -71,6 +75,8 @@ pub(super) struct Daze {
     /// What it took lately: everything, and on either leg.
     sore: u16,
     legs: [u16; 2],
+    /// By strikes out of a hold.
+    shock: u16,
     /// Parts of a point it has recovered from, of 256.
     part: u32,
     /// Ticks since the last blow, and since it was dazed.
@@ -87,12 +93,13 @@ pub(super) struct Daze {
 }
 impl Default for Daze {
     fn default() -> Self {
-        Self { sore: 0, legs: [0; 2], part: 0, calm: u32::MAX, rest: u32::MAX, now: None, low: false, hops: 0, tired: 0, sign: 0, keys: 0 }
+        Self { sore: 0, legs: [0; 2], shock: 0, part: 0, calm: u32::MAX, rest: u32::MAX, now: None, low: false, hops: 0, tired: 0, sign: 0, keys: 0 }
     }
 }
 impl Daze {
     /// A blow lands that takes this much. `falls`: it throws one down. `flies`: one who is in the air already.
-    pub fn take(&mut self, k: Knock, amount: i32, falls: bool, flies: bool) {
+    /// `chained`: it is one of the strikes out of a hold.
+    pub fn take(&mut self, k: Knock, amount: i32, falls: bool, flies: bool, chained: bool) {
         self.calm = 0;
         self.low = k.low;
         let tired = std::mem::take(&mut self.tired) > TIRED;
@@ -100,12 +107,16 @@ impl Daze {
             return;
         }
         let points = amount.clamp(0, 1000) as u16;
-        self.sore = self.sore.saturating_add(points);
+        let sum = if chained { &mut self.shock } else { &mut self.sore };
+        *sum = sum.saturating_add(points);
         for (sum, _) in self.legs.iter_mut().zip(k.legs).filter(|(_, hit)| *hit) {
             *sum = sum.saturating_add(points);
         }
         if flies {
             return;
+        }
+        if chained && self.shock > SHOCK {
+            return self.begin(2 * self.sore, None);
         }
         let hard = k.head && (amount >= 40 || (amount >= 25 && k.behind) || self.sore >= 100 || k.strong);
         if tired || hard {
@@ -135,10 +146,11 @@ impl Daze {
             self.part -= 256;
             self.sore = self.sore.saturating_sub(2);
             self.legs = self.legs.map(|v| v.saturating_sub(1));
+            self.shock = self.shock.saturating_sub(1);
         }
     }
     fn over(&mut self) {
-        (self.now, self.sore, self.legs) = (None, 0, [0; 2]);
+        (self.now, self.sore, self.legs, self.shock) = (None, 0, [0; 2], 0);
     }
 }
 
@@ -157,7 +169,7 @@ fn keys(p: Pad) -> u8 {
 impl Library {
     /// The clips of one who is dazed.
     pub(super) fn swaying(sway: u16) -> impl Iterator<Item = u16> {
-        LIMPS.into_iter().flatten().chain([sway, STUMBLE])
+        LIMPS.into_iter().flatten().chain([sway, STUMBLE]).chain(SHOCKS)
     }
 }
 impl Fighter {
@@ -288,7 +300,7 @@ mod tests {
     fn only_a_blow_to_the_open_head_dazes() {
         let dazes = |spheres, strength, counter, behind, amount| {
             let mut d = Daze::default();
-            d.take(Knock::new(spheres, strength, counter, 0, behind), amount, false, false);
+            d.take(Knock::new(spheres, strength, counter, 0, behind), amount, false, false, false);
             d.now.is_some()
         };
         assert!(dazes(HEAD, 0, false, false, 40) && !dazes(HEAD, 0, false, false, 39) && !dazes(4 | 8, 0, false, false, 90));
@@ -303,15 +315,15 @@ mod tests {
         let mut d = Daze::default();
         for n in 0..5 {
             assert!(d.now.is_none(), "{n}");
-            d.take(head, 20, false, false);
+            d.take(head, 20, false, false, false);
         }
         assert_eq!(d.now.map(|s| s.left), Some(100 + LEAST));
         // No other one follows too soon.
         d.over();
-        (0..5).for_each(|_| d.take(head, 20, false, false));
+        (0..5).for_each(|_| d.take(head, 20, false, false, false));
         assert!(d.now.is_none() && d.sore == 0);
         let mut d = Daze::default();
-        d.take(head, 20, false, false);
+        d.take(head, 20, false, false, false);
         for _ in 0..30 {
             d.calm += 1;
             d.recover(false);
@@ -320,7 +332,7 @@ mod tests {
         assert_eq!(d.sore, 18);
         // A leg gives way to low blows alone.
         let mut d = Daze::default();
-        (0..4).for_each(|_| d.take(Knock::new(1 << 10, 0, false, 2, false), 30, false, false));
+        (0..4).for_each(|_| d.take(Knock::new(1 << 10, 0, false, 2, false), 30, false, false, false));
         assert_eq!(d.now.and_then(|s| s.leg), Some(1));
     }
     fn exported() -> Result<Fight> {
