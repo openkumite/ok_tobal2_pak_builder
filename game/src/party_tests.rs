@@ -190,7 +190,8 @@ fn heroes_of_a_party_run_jump_and_strike_each_for_himself() -> Result<()> {
         }
     }
     assert_eq!((rose, strikes), ([false, true, false, false], [false, false, true, false]));
-    let went = [0, 1, 2, 3].map(|i| from[i].pos != quest(&p, i).pos);
+    // (one who runs by pushes who stands there)
+    let went = [0, 1, 2, 3].map(|i| (0..2).any(|k| (from[i].pos[k] - quest(&p, i).pos[k]).abs() > 150));
     assert!(went[0] && !went[3], "{went:?}");
     Ok(())
 }

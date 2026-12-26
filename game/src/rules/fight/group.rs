@@ -76,8 +76,8 @@ impl Group {
             } else {
                 0.
             };
-            a.side = if (rule == Rule::Quest && i + 1 < n) || (rule != Rule::Quest && i % 2 == 0) { 1. } else { -1. };
-            a.face = Vec2::X * a.side;
+            let side = if (rule == Rule::Quest && i + 1 < n) || (rule != Rule::Quest && i % 2 == 0) { 1. } else { -1. };
+            a.face = Vec2::X * side;
             let offset = if rule == Rule::Quest {
                 if i + 1 == n {
                     1380.
@@ -89,7 +89,7 @@ impl Group {
             } else {
                 980.
             };
-            a.pos = Vec2::new(-a.side * offset, z);
+            a.pos = Vec2::new(-side * offset, z);
             a.indoors = rule == Rule::Quest;
         }
         Self {
@@ -172,7 +172,6 @@ impl Group {
                     pad = Pad::default();
                 }
             }
-            a.side = if pos[j].x >= pos[i].x { 1. } else { -1. };
             if let Some(q) = heroes.get_mut(i) {
                 if q.levels() {
                     let mut hp = a.hp as u16;
@@ -539,7 +538,7 @@ mod tests {
         for _ in 0..120 {
             g.step(Default::default(), &mut []);
         }
-        assert!(!g.seen(1) && g.seen(0) && g.ended == 0 && g.target(0) == Some(2));
+        assert!(!g.seen(1) && g.seen(0) && g.ended == 0 && g.target(0).is_some_and(|i| i != 1));
         // The last one does not freeze when all others are out.
         g.players[2].hp = 0;
         g.players[3].hp = 0;

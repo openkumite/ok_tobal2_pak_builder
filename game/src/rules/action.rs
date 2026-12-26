@@ -103,6 +103,10 @@ impl<'a> Playback<'a> {
     pub fn action(&self) -> &Action<'a> {
         &self.action
     }
+    /// The flags of the clip, and the words after its channels.
+    pub fn extra(&self) -> (u8, Vec<u16>) {
+        (self.clip.flags, self.clip.extra.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect())
+    }
     pub fn frames(&self) -> u8 {
         self.clip.end_tick + 1
     }

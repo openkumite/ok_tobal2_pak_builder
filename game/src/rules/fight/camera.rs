@@ -112,6 +112,9 @@ pub fn back_off([eye, target]: [Vec3; 2], [from, to]: [Vec3; 2], middles: [Vec3;
     target - way * eye.distance(target).max(wanted(seen) as f32)
 }
 impl Eye {
+    pub fn yaw(&self) -> i32 {
+        self.yaw
+    }
     /// Its right side on the ground.
     pub fn right(&self) -> Vec2 {
         facing(self.yaw).perp()

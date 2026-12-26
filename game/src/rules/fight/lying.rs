@@ -128,9 +128,7 @@ impl Fighter {
             self.begin(id, State::Strike);
             return;
         }
-        // (a roll can leave it looking away from the other one, but the pad's ways do not turn with it)
-        let turned = self.face.angle_to(self.aim) * 4. / std::f32::consts::PI;
-        let way = eighth(self.history.held()).filter(|_| down.rolls < MOST).map(|way| ((way as f32 - turned + 1.) / 2.).floor().rem_euclid(4.) as usize);
+        let way = eighth(self.history.held()).filter(|_| down.rolls < MOST).map(|way| way.div_ceil(2) % 4);
         // (ahead, to one side, back and to the other one)
         if let Some(id) = way.and_then(|way| known(ups[ROLLS + [[0, 2, 1, 3], [0, 3, 1, 2]][down.face][way]])) {
             self.begin(id, State::Hit);

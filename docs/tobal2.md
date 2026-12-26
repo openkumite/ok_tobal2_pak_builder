@@ -408,7 +408,7 @@ picture of a new Quest, one when an opponent leaves a rock, one at the barrier, 
 turn into something else, one after the last of them, and the ending of a fighter who won the tournament, before the
 staff. START or SELECT ends a movie, and at the logo the opening too. MOVIE in Options shows them again: four from the
 start, the others once they were seen. Movies are 4:3, so a wider screen has bars beside them. A pak made without them
-goes on without them. Parties see none.
+goes on without them.
 
 New fights use 256 HP per fighter, matching the starting fields of all
 106 recordings. Older Quest saves scale once from 100 to 256. VS replays
@@ -421,8 +421,9 @@ against 101 for Tri Horn and Spike Shield. The 14 demo groups in ALLBIN
 1108 contain 106 matches. Leave the title screen idle for ten seconds to
 start the next recording. The game reads the stage, both outfits and
 both players' inputs from your disc. Across the full rotation the decoder
-reproduced all 156,656 input pairs. The native simulation still produces
-different contacts, movement and winners. Completed demonstrations count
+reproduced all 156,656 input pairs. A test holds how far the native
+simulation goes the same way in each of them, half a second on average; later
+contacts, movement and winners still differ. Completed demonstrations count
 toward Black Chocobo. Interrupting one returns to the title. The Green and Gray monster
 features and their special rewards are still missing. The earned roster uses native play. The global switch does not import a PS1 save or award completion credit.
 

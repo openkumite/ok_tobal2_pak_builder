@@ -656,7 +656,7 @@ dependencies = [
 [[package]]
 name = "ok_tobal2_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_tobal2_converter?branch=main#a515f3866fffd5eb76685ae7bca0ddd55efa6002"
+source = "git+https://github.com/openkumite/ok_tobal2_converter?branch=main#5a40361410cc2fbfc91c1018c17dff545dfe4c39"
 dependencies = [
  "anyhow",
  "miniz_oxide 0.9.1",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "ok_tobal2_pak_builder"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "ok_pak_common",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "tobal2_pak"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "glam",

@@ -216,6 +216,7 @@ impl Ending {
         if !f.engaged() {
             if let Some([eye, target]) = throw.seen {
                 f.eye.take(eye, target);
+                f.look(f.eye.yaw());
             }
             (self.throw, self.stand) = (None, None);
             return;

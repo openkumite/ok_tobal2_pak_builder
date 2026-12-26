@@ -1,19 +1,10 @@
 //! What a clip says about its fighter for some frames: how that one turns to the opponent (0x80036154 of SLPM-86033),
 //! and which blows reach it (0x8004ce98, 0x8004daf0).
-use std::f32::consts::TAU;
-
-/// How far it turns per tick, at most.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Heed {
-    /// It goes after the opponent, wherever that one is by now.
-    Follows(f32),
-    Still,
-}
-/// Bits 4 and 19 of the word at 40, and 19 and 23 of the one at 36.
-const FOLLOWS: u32 = 1 << 4;
-const HUNTS: u32 = 1 << 19;
-const STILL: u32 = 1 << 19;
-const AWAY: u32 = 1 << 23;
+/// Bits 4 and 19 of the word at 40, and 19 and 23 of the one at 36: it goes after the opponent slowly or fast, stays, or has its back there.
+pub const FOLLOWS: u32 = 1 << 4;
+pub const HUNTS: u32 = 1 << 19;
+pub const STILL: u32 = 1 << 19;
+pub const AWAY: u32 = 1 << 23;
 /// Bit 17 of the one at 36: what counts as ahead turns with the body.
 const TWISTS: u32 = 1 << 17;
 /// Bits 20 and 22 of the word at 40: no guard stops its blow, and only low ones reach it.
@@ -53,24 +44,8 @@ impl Heeds {
         }
         Self(all)
     }
-    fn at(&self, frame: usize) -> [u32; 3] {
+    pub fn at(&self, frame: usize) -> [u32; 3] {
         self.0.iter().rev().find(|(from, _)| usize::from(*from) <= frame).map_or([0; 3], |(_, words)| *words)
-    }
-    pub fn heed(&self, frame: usize) -> Option<Heed> {
-        let [stays, goes, _] = self.at(frame);
-        if stays & STILL != 0 {
-            Some(Heed::Still)
-        } else if goes & HUNTS != 0 {
-            Some(Heed::Follows(128. / 4096. * TAU))
-        } else if goes & FOLLOWS != 0 {
-            Some(Heed::Follows(32. / 4096. * TAU))
-        } else {
-            None
-        }
-    }
-    /// Its back is to the opponent.
-    pub fn away(&self, frame: usize) -> bool {
-        self.at(frame)[0] & AWAY != 0
     }
     /// Its body is on its way around, and its front with it (0x800367d4).
     pub fn twists(&self, frame: usize) -> bool {
@@ -94,14 +69,14 @@ impl Heeds {
 #[test]
 fn a_clip_says_when_to_follow() {
     let read = |lines: &[&[u8]], flags| Heeds::read(lines.iter().copied(), flags);
-    let hunts = Some(Heed::Follows(TAU / 32.));
     // (clip 1144)
     let clip = read(&[&[0x28, 19, 0, 0], &[0xa6, 19, 24, 128], &[0xa3, 19, 24, 128], &[0xa5, 19, 56, 128], &[0xa4, 19, 56, 128]], 0x61);
-    assert_eq!([1, 23, 24, 55, 56].map(|i| clip.heed(i)), [hunts, hunts, Some(Heed::Still), Some(Heed::Still), hunts]);
+    assert_eq!([1, 23, 24, 55, 56].map(|i| clip.at(i)[1]), [HUNTS, HUNTS, 0, 0, HUNTS]);
+    assert_eq!([1, 23, 24, 55, 56].map(|i| clip.at(i)[0]), [0, 0, STILL, STILL, 0]);
     let clip = read(&[&[0xa5, 4, 1, 128], &[0xa6, 4, 9, 128]], 0x261);
-    assert_eq!([0, 1, 8, 9].map(|i| clip.heed(i)), [None, Some(Heed::Follows(TAU / 128.)), Some(Heed::Follows(TAU / 128.)), None]);
-    assert_eq!([0x4261, 0x261].map(|flags| read(&[], flags).heed(3)), [Some(Heed::Still), None]);
-    assert!(read(&[&[0x27, 23, 0, 0]], 0).away(5) && !read(&[], 0).away(5));
+    assert_eq!([0, 1, 8, 9].map(|i| clip.at(i)[1]), [0, FOLLOWS, FOLLOWS, 0]);
+    assert_eq!([0x4261, 0x261].map(|flags| read(&[], flags).at(3)[0]), [STILL, 0]);
+    assert_eq!([read(&[&[0x27, 23, 0, 0]], 0), read(&[], 0)].map(|c| c.at(5)[0]), [AWAY, 0]);
 }
 #[test]
 fn a_clip_says_which_blows_reach_it() {

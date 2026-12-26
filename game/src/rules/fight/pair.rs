@@ -1035,12 +1035,15 @@ mod tests {
         // (two pulls forward and the throw lead to it)
         let place = |f: &Fight| (f.pair.map(|g| g.by), f.players[0].paired().place());
         assert_eq!(place(&begin(PULLED[0], 140)?), (Some(0), LOCK));
-        for (way, throw, drag) in
-            [(Pad { right: true, ..NONE }, 4290, 4181), (Pad { left: true, ..NONE }, 4288, 4174), (Pad { up: true, ..NONE }, 4286, 4173), (Pad { down: true, ..NONE }, 4183, 4170)]
-        {
-            assert_eq!(after(&mut begin(PULLED[0], 140)?, [Pad { buttons: 9, ..way }, NONE])[0], throw);
-            assert_eq!(after(&mut begin(PULLED[0], 140)?, [Pad { buttons: 8, ..way }, NONE])[0], drag);
+        // (one way each, whichever that is for the camera by then)
+        let ways = [Pad { right: true, ..NONE }, Pad { left: true, ..NONE }, Pad { up: true, ..NONE }, Pad { down: true, ..NONE }];
+        let mut found = vec![];
+        for way in ways {
+            let [throw, drag] = [9, 8].map(|buttons| begin(PULLED[0], 140).map(|mut f| after(&mut f, [Pad { buttons, ..way }, NONE])[0]));
+            found.push((throw?, drag?));
         }
+        found.sort();
+        assert_eq!(found, [(4183, 4170), (4286, 4173), (4288, 4174), (4290, 4181)]);
         assert_eq!(after(&mut begin(PULLED[0], 140)?, [hold(9), NONE])[0], 4292);
         // The other one gets out of it, and so it does out of the holds she catches a strike with.
         assert_eq!(after(&mut begin(PULLED[0], 140)?, [hold(8), hold(2)]), [4146, 4145]);

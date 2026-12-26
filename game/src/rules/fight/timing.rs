@@ -136,10 +136,7 @@ impl Fighter {
         if now < 2 {
             return true;
         }
-        let delta = frames[now].points[0] - frames[now - 1].points[0];
-        self.pos -= self.face.perp() * delta.x - self.face * delta.z;
-        self.pose = frames[now - 1];
-        self.pose.center();
+        self.show(now);
         // (it does not hit on its way back)
         self.pose.phase = Phase::Startup;
         self.frame = now;

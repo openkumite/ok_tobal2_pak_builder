@@ -1,7 +1,7 @@
 //! How the computer fights, after the original (0x8003f574): it looks at both fighters, takes up a plan by the odds of
 //! its opponent's level, and plays the disc's own lists of pads for it. The numbers of the plans, scripts and ranges
 //! are the original's.
-use super::{Fight, Fighter, Phase, State, EDGE};
+use super::{super::quest::eye, hop::JUMP, Fight, Fighter, Phase, State, EDGE};
 use anyhow::{Context, Result};
 use glam::Vec2;
 use ok_pak_common::input::Pad;
@@ -808,15 +808,16 @@ impl Mind {
                 self.script.pop_front();
             }
             let has = |key: u8| keys & key != 0;
-            // One on the right sees the pad turned around.
-            let turned = a.side < 0.;
-            (pad.right, pad.left) = if turned { (has(8), has(2)) } else { (has(2), has(8)) };
-            (pad.up, pad.down) = if turned && !plain { (has(4), has(1)) } else { (has(1), has(4)) };
-            if has(128) && has(4) {
-                (pad.up, pad.down) = (false, true);
+            // The keys are for one who looks to the right. Others have them turned by quarters (0x8003f238).
+            let quarters = ((eye::heading(a.face) - a.camera + 1536).rem_euclid(eye::ROUND) >> 10) as usize;
+            let turns = |way: usize| has(1 << ((way + quarters) % 4));
+            [pad.up, pad.right, pad.down, pad.left] = std::array::from_fn(turns);
+            // (a jump, and a guard for one who crouches, are the same from both sides)
+            if plain && (has(1) || has(4)) || has(128) && has(4) {
+                [pad.up, pad.right, pad.down, pad.left] = [!has(4), false, has(4), false];
             }
             // (the two together are no spell there)
-            pad.buttons = u8::from(has(32) && !has(16)) | u8::from(has(16)) << 1 | u8::from(has(64)) << 2 | u8::from(has(128)) << 3;
+            pad.buttons = u8::from(has(32) && !has(16)) | u8::from(has(16)) << 1 | u8::from(has(64)) << 2 | u8::from(has(128)) << 3 | if plain { JUMP } else { 0 };
         }
         if v.me.is(HOLDS) {
             pad.buttons |= 8;

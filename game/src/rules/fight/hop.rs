@@ -90,10 +90,11 @@ impl Fighter {
     }
     /// The ground under it is so much higher now, and it stays where it is.
     pub fn stay(&mut self, by: f32) {
+        let tall = self.tall();
         if let Some((y, _)) = &mut self.air {
             *y -= by;
         }
-        self.pose.points.iter_mut().for_each(|p| p.y -= by);
+        self.pose.points.iter_mut().for_each(|p| p.y -= by / tall);
     }
     /// The jump it can begin now, with the way its pad is held in.
     pub(super) fn springs(&self) -> Option<(u16, Hop)> {
@@ -207,12 +208,12 @@ impl Fighter {
         let Some(arc) = library.clips[&self.id].arc else { return true };
         if !hop.aloft && self.frame + 1 >= arc.leaves {
             // (for one tick it only does not come down)
-            self.air = Some((self.pose.points[0].y, GRAVITY));
+            self.air = Some((self.pose.points[0].y * self.tall(), GRAVITY));
             hop.aloft = true;
         }
         if hop.aloft && !hop.flies && self.frame >= arc.leaves {
             // So fast that it is back on the ground when the clip says so (0x8002d6f0).
-            let (y, left) = (self.pose.points[0].y, (arc.lands + 1).saturating_sub(self.frame).max(1) as i32);
+            let (y, left) = (self.pose.points[0].y * self.tall(), (arc.lands + 1).saturating_sub(self.frame).max(1) as i32);
             let v = ((left + 1) * WEIGHT / 2 + (arc.height - y) as i32 / left) as f32;
             let v = if hop.low { v } else { v * hop.lift / 1024. };
             // (its weight counts from the next tick on)
