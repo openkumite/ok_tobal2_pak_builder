@@ -13,6 +13,7 @@ mod party;
 pub mod raster;
 pub mod rules;
 mod session;
+mod setup;
 mod show;
 mod sound;
 mod times;
@@ -66,8 +67,9 @@ struct Play {
     guards: bool,
     /// Buttons that did something else than strike, for as long as they are held.
     spent: u8,
-    /// What both hold now.
+    /// What both hold now, and with which buttons.
     held: [Pad; 2],
+    raw: [Pad; 2],
     /// What the winner is about to say: who, and in which pose.
     boast: Option<(usize, usize)>,
     last: Option<([f32; 2], Vec<kumite_sdk::Draw>)>,
@@ -105,6 +107,7 @@ impl Play {
             guards: false,
             spent: 0,
             held: Default::default(),
+            raw: Default::default(),
             boast: None,
             last: None,
         })
@@ -326,7 +329,7 @@ impl Play {
                 Key::Button(_) if self.ending.view() != View::Fight => return Ok(false),
                 Key::Start | Key::Button(0..=2) if self.fight.ended > hud::VERDICT => self.menu.result(self.fight.winner, self.fight.players.each_ref().map(|p| p.hp)),
                 Key::Left | Key::Right if self.paused && self.menu.training() => {
-                    self.menu.dummy = (self.menu.dummy + if key == Key::Left { 3 } else { 1 }) % 4;
+                    self.menu.dummy = (self.menu.dummy + if key == Key::Left { menu::DUMMIES.len() - 1 } else { 1 }) % menu::DUMMIES.len();
                     return Ok(true);
                 }
                 Key::Button(0) if self.paused && self.menu.training() => Action::Load,
@@ -472,9 +475,17 @@ impl Play {
             input.text.chars().for_each(|c| party.text(c));
         }
         let mut pads = input.pads.map(pad);
+        let raw = [pads[0], pads[1]];
+        let mut keys = input.keys.clone();
+        if self.fights() {
+            let buttons = &self.menu.progress.buttons;
+            keys = setup::keys(&keys, [raw, self.raw], buttons);
+            pads.iter_mut().zip(buttons).for_each(|(p, b)| *p = setup::pad(*p, b));
+        }
+        self.raw = raw;
         self.guards = pads[0].buttons & 8 != 0;
         self.held = [pads[0], pads[1]];
-        for &(side, key) in &input.keys {
+        for (side, key) in keys {
             if self.press(usize::from(side), key)? {
                 kumite_sdk::release_keys();
                 pads = Default::default();
@@ -485,6 +496,13 @@ impl Play {
         kumite_sdk::typing(self.party.as_ref().is_some_and(|p| p.editing));
         kumite_sdk::share_keyboard(self.party.is_some() || (self.menu.screen == Screen::Battle && (self.menu.versus() || (self.menu.training() && self.menu.dummy == 3))));
         Ok(())
+    }
+    /// Whether the buttons do what the players want of them, and not what they do in a menu.
+    fn fights(&self) -> bool {
+        match &self.party {
+            Some(party) => party.drawing().0.is_some(),
+            None => self.menu.walking() || (self.menu.screen == Screen::Battle && !self.paused && self.menu.adventure.panel == Panel::Walk),
+        }
     }
     /// Whether there is something to see after a set.
     fn ends(&self) -> bool {
@@ -751,6 +769,7 @@ impl Play {
         if self.fade.is_none() {
             self.scene.keep(&p);
         }
+        setup::shift(&mut p.0, view, self.menu.progress.shift);
         self.last = Some((view, p.0.clone()));
         kumite_sdk::draw(p.0);
         Ok(())

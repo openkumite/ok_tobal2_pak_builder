@@ -165,7 +165,12 @@ impl Round {
                     0 => Pad::default(),
                     1 => Pad { buttons: 8, ..Pad::default() },
                     2 => f.cpu(1, Foe { level: difficulty, bout: Bout::Training }),
-                    _ => input[1],
+                    3 => input[1],
+                    4 => Pad { down: true, buttons: 8, ..Pad::default() },
+                    // (it guards for a second after a hit)
+                    5 => Pad { buttons: if self.last_hit.is_some_and(|at| f.ticks - at < SECOND) { 8 } else { 0 }, ..Pad::default() },
+                    6 => Pad { buttons: if f.ticks % 90 < 12 { JUMP } else { 0 }, ..Pad::default() },
+                    n => Pad { buttons: if f.ticks.is_multiple_of(60) { [2, 1, 4][(n - 7) % 3] } else { 0 }, ..Pad::default() },
                 };
                 self.input = input[0];
             }
@@ -367,6 +372,39 @@ mod match_tests {
         }
         assert_eq!(ticks, 156_656);
         assert_eq!(arenas, STAGES.into_iter().collect());
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn a_dummy_does_what_its_name_says() -> Result<()> {
+        use super::super::menu::DUMMIES;
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("Tobal 2")?);
+        let mut m = Menu::new(false);
+        (m.mode, m.screen) = (Mode::Training, Screen::Battle);
+        let mut seen = std::collections::BTreeMap::new();
+        for name in ["STAND", "CROUCH", "JUMP", "HIGH", "MIDDLE", "LOW", "1 HIT"] {
+            m.dummy = DUMMIES.iter().position(|n| *n == name).context(name)?;
+            let mut f = Fight::matchup(&root, m.picks)?;
+            let mut r = Round::default();
+            r.start(&mut f, &m);
+            f.players[0].pos = glam::Vec2::new(-700., 0.);
+            f.players[1].pos = glam::Vec2::new(700., 0.);
+            let (mut low, mut top, mut ids) = (f32::MAX, 0f32, std::collections::BTreeSet::new());
+            for tick in 0..150 {
+                let strikes = name == "1 HIT" && tick % 40 == 5;
+                r.step(&mut f, &mut m, [Pad { buttons: u8::from(strikes), ..Pad::default() }, Pad::default()]);
+                let p = &f.players[1];
+                (low, top) = (low.min(p.pose.points[3].y), top.max(p.pose.points[0].y));
+                ids.insert(p.id);
+            }
+            seen.insert(name, (low, top, ids));
+        }
+        let stands = seen["STAND"].clone();
+        assert!(seen["CROUCH"].0 < stands.0 - 300. && seen["JUMP"].1 > stands.1 + 300.);
+        let strikes: std::collections::BTreeSet<_> = ["HIGH", "MIDDLE", "LOW"].map(|n| seen[n].2.clone()).into_iter().collect();
+        assert!(strikes.len() == 3 && !strikes.contains(&stands.2));
+        assert!(seen["1 HIT"].2.contains(&58), "{:?}", seen["1 HIT"].2);
         Ok(())
     }
     #[test]

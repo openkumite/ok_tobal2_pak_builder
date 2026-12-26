@@ -86,8 +86,9 @@ Use Up or Down on the title screen, then press Start or an attack button.
   or select Continue to resume. Back while walking saves and returns to the Quest menu.
 - **Training** lets player one choose both fighters. Health refills and
   the clock stays off. Watch the motion number, frame, damage and combo
-  count. Pause with Start. Use Left or Right to choose Stand, Guard, CPU
-  or Player 2. Press the first attack button while paused to reset.
+  count. Pause with Start. Use Left or Right to choose what the opponent does: Stand, Guard, CPU,
+  Player 2, Crouch, 1 Hit (guards after a hit), Jump, High, Middle or Low. The names are those of the original. How
+  often it jumps and strikes is ours. Press the first attack button while paused to reset.
 - **Options** includes game setup, the last saved VS round, the monster
   list and Training opponent. Left or Right changes a setting. Defaults
   are Normal, two winning rounds, 60 seconds, recovery off and stereo.
@@ -95,6 +96,9 @@ Use Up or Down on the title screen, then press Start or an attack button.
   With recovery both go on with what they have left plus 10–50 percent, from set to set, and
   the winner into the next match too. With recovery off both sides start each set at full health.
 
+- **Controller** in Options says what the four buttons and R1 of each player do in fights, on the walk of a Quest and in
+  multiplayer. In menus they stay as they are. **Screen Adjust** moves the picture as far as the original does.
+  **Memory Card** keeps a copy of the whole progress and gives it back. The game still saves by itself.
 - **Multiplayer** opens local and online party setup. See [Multiplayer](#multiplayer).
 
 The starting roster in selection order is **Chuji, Epon, Oliems, Hom, Fei,
@@ -567,7 +571,6 @@ What is our own and may differ from the PS1 game:
 - The camera of a party in Quest, and its map at the top.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.
-Options still lacks the original memory card, screen and control menus.
 The reference comparisons below only cover the specified routines.
 
 ## Motion playback

@@ -5,6 +5,7 @@ use crate::rules::{
     fight::{Character, Pick, HEALTH, PLAYABLE, QUEST_START, STARTERS},
     quest::{Progress, Quest, CLOCK, STAGES},
 };
+use crate::setup::{self, Card, BUTTONS};
 use kumite_sdk::Key;
 use std::cmp::Ordering;
 
@@ -21,6 +22,10 @@ pub enum Screen {
     Explore,
     Collection,
     Movies,
+    /// The buttons of a player, where the picture is, and the memory card.
+    Controls,
+    Adjust,
+    Card,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -39,7 +44,9 @@ pub enum Mode {
     Demo,
 }
 pub const TITLES: [&str; 6] = ["TOURNAMENT", "VS", "QUEST", "TRAINING", "OPTIONS", "MULTIPLAYER"];
-pub const DUMMIES: [&str; 4] = ["STAND", "GUARD", "CPU", "PLAYER 2"];
+pub const DUMMIES: [&str; 10] = ["STAND", "GUARD", "CPU", "PLAYER 2", "CROUCH", "1 HIT", "JUMP", "HIGH", "MIDDLE", "LOW"];
+/// Entries of Options.
+pub const OPTIONS: usize = 9;
 // The SLPM-86033 tournament table uses disc IDs. HOM and OLIEMS
 // trade places in selection order, and NORK precedes UDAN.
 const LADDER: [usize; 13] = [1, 0, 2, 3, 4, 5, 6, 8, 9, 7, 10, 12, 11];
@@ -78,6 +85,9 @@ pub struct Menu {
     pub seed: u32,
     pub dirty: bool,
     pub idle: u32,
+    /// Whose buttons are on the page, and what the memory card says.
+    pub side: usize,
+    pub card: Card,
     /// The movie the list is at, and one that is wanted.
     pub film: usize,
     pub movie: Option<usize>,
@@ -130,6 +140,8 @@ impl Menu {
             seed: 1,
             dirty: false,
             idle: 0,
+            side: 0,
+            card: Card::Quiet,
             film: 0,
             movie: None,
             movies: false,
@@ -494,10 +506,16 @@ impl Menu {
                 if back {
                     self.home();
                 } else if vertical {
-                    self.cursor = shift(self.cursor, prev, 6);
+                    self.cursor = shift(self.cursor, prev, OPTIONS);
                 } else if confirm {
                     match self.cursor {
                         0 => self.page(Screen::Setup, 0),
+                        5 => self.page(Screen::Controls, 0),
+                        6 => self.page(Screen::Adjust, 0),
+                        7 => {
+                            self.card = Card::Quiet;
+                            self.page(Screen::Card, 0);
+                        }
                         1 => {
                             if let Some(r) = &self.progress.replay
                                 && r.slots.iter().all(|&id| id < self.roster.len())
@@ -526,6 +544,43 @@ impl Menu {
                     let count = PLAYABLE - QUEST_START;
                     let offset = if horizontal { 10 } else { 1 };
                     self.cursor = (self.cursor + if prev { count - offset } else { offset }) % count;
+                }
+            }
+            Screen::Controls => {
+                let last = BUTTONS.len() + 2;
+                if back || (confirm && self.cursor == last) {
+                    self.page(Screen::Options, 5);
+                } else if vertical {
+                    self.cursor = shift(self.cursor, prev, last + 1);
+                } else {
+                    let buttons = &mut self.progress.buttons[self.side];
+                    match self.cursor {
+                        0 => self.side ^= 1,
+                        i if i <= BUTTONS.len() => setup::change(buttons, i - 1, prev),
+                        _ if confirm => *buttons = setup::PLAIN,
+                        _ => {}
+                    }
+                    self.dirty = true;
+                }
+            }
+            // (0x80015d50)
+            Screen::Adjust => {
+                if back || confirm {
+                    self.page(Screen::Options, 6);
+                } else {
+                    self.progress.shift = setup::shifted(self.progress.shift, key);
+                    self.dirty = true;
+                }
+            }
+            Screen::Card => {
+                if back || (confirm && self.cursor == 2) {
+                    self.page(Screen::Options, 7);
+                } else if vertical {
+                    self.card = Card::Quiet;
+                    self.cursor = shift(self.cursor, prev, 3);
+                } else if confirm {
+                    self.card = if self.cursor == 0 { self.card.save(&self.progress) } else { self.card.load(&mut self.progress) };
+                    self.dirty = true;
                 }
             }
             // (0x80015eac)
