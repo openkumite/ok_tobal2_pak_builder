@@ -717,7 +717,8 @@ impl MatchScene {
         let half = (hi - lo) * 0.5;
         let height = g.players.iter().map(|p| p.target(3).y.max(p.target(0).y)).fold(1750., f32::max);
         let span = ((half.x + 620.) * 2.35 + half.y).max(4100. + half.y).max(height * 2.85);
-        let cam = Camera { at: Vec3::new(center.x, HEIGHT, center.y + span), right: Vec2::X, pitch: 0. };
+        let [down, aside] = g.jolt.turn();
+        let cam = Camera { at: Vec3::new(center.x, HEIGHT, center.y + span), right: Vec2::from_angle(aside), pitch: -down };
         let offset = heroes.first().filter(|_| !walking).map_or(Vec2::ZERO, |m| coords(m.adventure.anchor));
         // (all in one room, and nearly on one level)
         let ground = heroes.first().map_or(0, |m| match &m.adventure.field {
@@ -725,10 +726,10 @@ impl MatchScene {
             _ => m.progress.quest.as_ref().map_or(0, |q| q.height),
         }) as f32;
         let distance = if walking { span.max(7600.).max(half.y * 4.55 + 4700.) } else { span * 1.18 };
-        let view = View { center: center + offset, right: Vec2::X, distance, pitch: if walking { 0.87 } else { 0.51 }, lift: ground + 800., reach: distance * 1.6 + 4000. };
+        let view = View { center: center + offset, right: Vec2::X, distance, pitch: if walking { 0.87 } else { 0.51 }, lift: ground + 800., reach: distance * 1.6 + 4000. }.jolted(g.jolt.turn());
         let project = |p| if heroes.is_empty() { cam.project(p) } else { view.over(p + world(offset) + Vec3::Y * ground) };
         if heroes.is_empty() {
-            self.stage.sky.draw(out, cam.right.to_angle(), 0.);
+            self.stage.sky.draw(out, cam.right.to_angle(), cam.pitch);
         } else if let (Some(room), Some(field)) = (&mut self.room, heroes.first().and_then(|m| m.adventure.field.as_ref())) {
             room.draw(out, &view, field);
             hud::lights(out, &self.hud, &field.lights, tick, |at, v| view.project(raised(at, 0.) + v));
@@ -747,7 +748,7 @@ impl MatchScene {
             }
         }
         for (i, ((_, body), a)) in self.party.iter_mut().zip(&g.players).enumerate() {
-            if a.hp == 0 && g.ended == 0 {
+            if !g.seen(i) {
                 continue;
             }
             let quest = heroes.get(i).and_then(|m| m.progress.quest.as_ref());

@@ -6,6 +6,9 @@ use super::{
 };
 use crate::rules::quest::Quest;
 
+/// For how many ticks one who is beaten stays in the picture. (The original has no more than two.)
+const LIES: u16 = 120;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Rule {
     Free,
@@ -30,6 +33,9 @@ pub struct Group {
     pub winning_team: Option<usize>,
     pub bursts: Vec<Burst>,
     pub capture: Option<(usize, i32)>,
+    pub jolt: camera::Jolt,
+    /// For how many ticks each of them has been beaten.
+    beaten: [u16; 5],
     pub hits: [u16; 5],
     /// Who hold each other.
     pairs: Vec<([usize; 2], pair::Grip)>,
@@ -86,7 +92,22 @@ impl Group {
             a.pos = Vec2::new(-a.side * offset, z);
             a.indoors = rule == Rule::Quest;
         }
-        Self { rule, players, missiles: Missiles::new(n), ticks: 0, ended: 0, winning_team: None, bursts: vec![], capture: None, hits: [0; 5], pairs: vec![], reactions: None, rival: None }
+        Self {
+            rule,
+            players,
+            missiles: Missiles::new(n),
+            ticks: 0,
+            ended: 0,
+            winning_team: None,
+            bursts: vec![],
+            capture: None,
+            jolt: Default::default(),
+            beaten: [0; 5],
+            hits: [0; 5],
+            pairs: vec![],
+            reactions: None,
+            rival: None,
+        }
     }
     fn team(&self, i: usize) -> usize {
         self.rule.team(i, self.players.len())
@@ -106,15 +127,24 @@ impl Group {
         self.players[i].decide(&other, foe)
     }
     pub fn step(&mut self, input: [Pad; 4], heroes: &mut [&mut Quest]) {
-        // (one who is out does not move any more)
+        self.jolt.go_on(self.players.iter().any(|p| p.hp <= 0 && p.heard.iter().any(|h| h.noise == Noise::Jolt)));
         self.players.iter_mut().for_each(|p| p.heard.clear());
         Burst::go_on(&mut self.bursts);
         self.bursts.extend(self.players.iter_mut().flat_map(|p| p.dust(self.ticks)));
         if self.ended > 0 {
             self.ended = self.ended.saturating_add(1);
+            self.missiles.settle();
+            for i in 0..self.players.len() {
+                self.idle(i);
+            }
+            self.players.iter_mut().for_each(Fighter::measure);
+            self.apart();
             return;
         }
         let n = self.players.len();
+        for (ticks, p) in self.beaten.iter_mut().zip(&self.players) {
+            *ticks = if p.hp == 0 { ticks.saturating_add(1) } else { 0 };
+        }
         let mut pos = [Vec2::ZERO; 5];
         let mut startup = [false; 5];
         let mut targets = [None; 5];
@@ -130,7 +160,10 @@ impl Group {
         }
         let mut pads = [Pad::default(); 5];
         for (i, j) in targets.iter().copied().enumerate().take(n) {
-            let Some(j) = j else { continue };
+            let Some(j) = j else {
+                self.idle(i);
+                continue;
+            };
             let mut pad = if self.rule == Rule::Quest && i + 1 == n { self.cpu(i, Foe { level: 2, bout: Bout::Quest }) } else { input[i] };
             let a = &mut self.players[i];
             if let Some(foe) = self.rival.as_mut().filter(|_| i + 1 == n) {
@@ -155,9 +188,18 @@ impl Group {
                 }
                 a.handle(&q.pack, &mut pad, self.missiles.free(i));
             }
-            self.players[i].grabs = self.players[i].wrestles(&self.players[j]);
-            self.players[i].advance(pad, pos[j]);
+            if let Ok([a, b]) = self.players.get_disjoint_mut([i, j]) {
+                a.grabs = a.wrestles(b);
+                a.eyes(b);
+                a.advance(pad, pos[j]);
+            }
             pads[i] = pad;
+        }
+        for (i, target) in targets.iter().enumerate().take(n) {
+            let a = &mut self.players[i];
+            if let (true, Some(id), Some(j)) = (std::mem::take(&mut a.pounces), a.prey, *target) {
+                self.meet([i, j], |c| c.seize(0, id));
+            }
         }
         self.wrestle(&pads, heroes);
         for (i, target) in targets.iter().enumerate().take(n) {
@@ -167,14 +209,27 @@ impl Group {
             a.watch(b);
         }
         self.players.iter_mut().for_each(Fighter::measure);
+        self.apart();
+        let mut contacts: [Option<Touch>; 5] = std::array::from_fn(|i| self.players.get(i)?.hit(&self.players[targets[i]?]));
         for i in 0..n {
-            for j in i + 1..n {
-                let (left, right) = self.players.split_at_mut(j);
-                let (a, b) = (&mut left[i], &mut right[0]);
-                if a.hp == 0 || b.hp == 0 || self.pairs.iter().any(|(p, _)| *p == [i, j] || *p == [j, i]) {
-                    continue;
+            let Some(j) = targets[i].filter(|&j| j > i && targets[j] == Some(i)) else { continue };
+            if contacts[i].is_some()
+                && contacts[j].is_some()
+                && let Some(first) = first([&self.players[i], &self.players[j]])
+            {
+                contacts[[j, i][first]] = None;
+            }
+        }
+        for i in 0..n {
+            let Some(j) = targets[i].filter(|_| contacts[i].is_some()) else { continue };
+            if self.meet([i, j], |c| c.parry(0)) {
+                (contacts[i], contacts[j]) = (None, None);
+                for k in 0..n {
+                    // (nobody else reaches the two of a hold)
+                    if targets[k].is_some_and(|t| self.holds(t)) {
+                        contacts[k] = None;
+                    }
                 }
-                Fighter::part(a, b);
             }
         }
         let mut hits = Vec::with_capacity(n);
@@ -193,8 +248,8 @@ impl Group {
             }
             let a = &self.players[i];
             let b = &self.players[j];
-            let mut contact = a.hit(b);
-            let (mut melee, mut thrown) = (true, false);
+            let mut contact = contacts[i].take();
+            let (mut melee, mut thrown, mut blast) = (true, false, false);
             if let Some(strike) = self.missiles.fly(i, b, self.rival.as_ref()) {
                 if let Some(id) = strike.potion() {
                     self.bursts.push(Burst::new(burst::Kind::Guard, strike.touch.point, self.ticks));
@@ -217,6 +272,7 @@ impl Group {
                 }
                 if strike.thing.is_some_and(|t| t.blast) {
                     self.bursts.push(Burst::new(burst::Kind::Blast, strike.touch.point, self.ticks));
+                    blast = true;
                 }
                 thrown = strike.thing.is_some();
                 contact = Some(strike.touch);
@@ -242,6 +298,9 @@ impl Group {
                 }
                 hits.push((i, j, point, melee, blow));
             }
+            if blast {
+                self.players[i].say(Noise::Effect(BLAST));
+            }
         }
         for (i, _, _, melee, blow) in &hits {
             if *melee {
@@ -249,10 +308,23 @@ impl Group {
             }
         }
         let mut quiet = [true; 5];
-        for (i, j, point, _, blow) in hits {
+        let mut seized = [false; 5];
+        for (i, j, point, melee, blow) in hits {
             (quiet[i], quiet[j]) = (false, false);
+            if seized[i] || seized[j] {
+                continue;
+            }
+            let harm = self.players[j].harm(&blow).1;
+            if melee && !blow.guarded && self.meet([i, j], |c| c.turn(0, harm)) {
+                self.players[j].say(Noise::Contact { kind: blow.kind, damage: harm, guarded: false });
+                (seized[i], seized[j]) = (true, true);
+                continue;
+            }
             self.bursts.push(blow.burst(point, self.ticks));
             self.players[j].take(&blow);
+            if blow.chained && self.players[j].dazed() {
+                (self.players[i].chain, self.players[i].queued) = (false, None);
+            }
             if self.capture.is_some_and(|(by, _)| by == i) {
                 self.players[j].hp = 0;
             }
@@ -262,16 +334,8 @@ impl Group {
             // (the first one changes by turns)
             let i = (k + self.ticks as usize) % n;
             let Some(j) = targets[i] else { continue };
-            let free = |i: usize| quiet[i] && !self.pairs.iter().any(|(p, _)| p.contains(&i));
-            if !free(i) || !free(j) {
-                continue;
-            }
-            let Ok(players) = self.players.get_disjoint_mut([i, j]) else { continue };
-            let mut couple = pair::Couple { players, grip: None, done: None };
-            couple.catch(0);
-            if let Some(grip) = couple.grip {
-                self.pairs.push(([i, j], grip));
-                (self.missiles.flying[i], self.missiles.flying[j]) = (None, None);
+            if quiet[i] && quiet[j] {
+                self.meet([i, j], |c| c.catch(0));
             }
         }
         self.ticks += 1;
@@ -308,6 +372,51 @@ impl Group {
     }
 }
 impl Group {
+    /// This one holds another one, or is held.
+    fn holds(&self, i: usize) -> bool {
+        self.pairs.iter().any(|(p, _)| p.contains(&i))
+    }
+    /// What two who are free do that can end in a hold.
+    fn meet(&mut self, ids: [usize; 2], act: impl FnOnce(&mut pair::Couple) -> bool) -> bool {
+        if ids.iter().any(|&i| self.holds(i)) {
+            return false;
+        }
+        let Ok(players) = self.players.get_disjoint_mut(ids) else { return false };
+        let mut couple = pair::Couple { players, grip: None, done: None };
+        let done = act(&mut couple);
+        if let Some(grip) = couple.grip {
+            self.pairs.push((ids, grip));
+            ids.iter().for_each(|&i| self.missiles.flying[i] = None);
+        }
+        done
+    }
+    /// One who has nothing to do goes on, and ends a fall.
+    fn idle(&mut self, i: usize) {
+        let at = self.players[i].pos;
+        let near = |p: &&Fighter| p.pos != at;
+        let other = self.players.iter().filter(near).min_by(|a, b| a.pos.distance_squared(at).total_cmp(&b.pos.distance_squared(at))).map(|p| p.pos);
+        let a = &mut self.players[i];
+        a.advance(Pad::default(), other.unwrap_or(at + a.face));
+    }
+    /// Those who stand do not stand in each other.
+    fn apart(&mut self) {
+        for i in 0..self.players.len() {
+            for j in i + 1..self.players.len() {
+                let held = self.pairs.iter().any(|(p, _)| *p == [i, j] || *p == [j, i]);
+                if let Ok([a, b]) = self.players.get_disjoint_mut([i, j])
+                    && a.hp > 0
+                    && b.hp > 0
+                    && !held
+                {
+                    Fighter::part(a, b);
+                }
+            }
+        }
+    }
+    /// It is still to be seen: one who is beaten is not in the way of the others for long.
+    pub fn seen(&self, i: usize) -> bool {
+        self.players[i].hp > 0 || self.ended > 0 || self.beaten[i] < LIES
+    }
     /// One tick of all holds and throws.
     fn wrestle(&mut self, pads: &[Pad; 5], heroes: &mut [&mut Quest]) {
         for (ids, grip) in std::mem::take(&mut self.pairs) {
@@ -377,6 +486,67 @@ mod tests {
         assert!(thrown && g.pairs.is_empty(), "{thrown} {}", g.pairs.len());
         assert!(g.players[1].hp < HEALTH && g.players[0].hp == HEALTH, "{}", g.players[1].hp);
         assert!(g.players[2].pos.distance(Vec2::new(-5000., 4000.)) > 500.);
+        Ok(())
+    }
+    fn four(slots: [usize; 4], at: [(f32, f32); 4]) -> Result<Group> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("set OK_TOBAL2_EXPORT")?);
+        let mut g = Group::load(&root, &slots.map(Pick::first), Rule::Free)?;
+        for (p, (x, z)) in g.players.iter_mut().zip(at) {
+            p.pos = Vec2::new(x, z);
+        }
+        g.step(Default::default(), &mut []);
+        Ok(g)
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn moves_catch_a_strike_among_four_too() -> Result<()> {
+        // A high strike of Chuji's at Fei, who throws or pushes it aside, and at Mary, who takes it first.
+        for (slot, id, ids, held) in [(4, 3685, [3682, 3681], true), (4, 3687, [3692, 3687], false), (5, 4235, [4257, 4256], true)] {
+            let mut g = four([0, slot, 1, 2], [(-450., 0.), (450., 0.), (-5000., 4000.), (5000., 4000.)])?;
+            g.players[0].begin(1027, State::Strike);
+            for _ in 0..60 {
+                let at = g.players[1].library.clips[&id].startup + 2;
+                g.players[1].begin(id, State::Strike);
+                g.players[1].frame = at;
+                g.step(Default::default(), &mut []);
+                if g.players[0].id != 1027 || g.players[1].id != id {
+                    break;
+                }
+            }
+            assert_eq!(([g.players[0].id, g.players[1].id], g.holds(0)), (ids, held));
+            assert_eq!(g.players[1].hp < HEALTH, slot == 5);
+            for _ in 0..400 {
+                g.step(Default::default(), &mut []);
+            }
+            assert!(g.pairs.is_empty() && g.players[2..].iter().all(|p| p.hp == HEALTH));
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn one_of_four_who_is_beaten_falls_and_is_gone() -> Result<()> {
+        let mut g = four([0, 1, 2, 3], [(-450., 0.), (450., 0.), (-5000., 4000.), (5000., 4000.)])?;
+        g.players[1].hp = 1;
+        g.players[0].begin(1112, State::Strike);
+        let mut frames = 0;
+        for _ in 0..60 {
+            let was = g.players[1].frame;
+            g.step(Default::default(), &mut []);
+            frames += usize::from(g.players[1].hp == 0 && g.players[1].frame != was);
+        }
+        assert!(frames > 20 && g.players[1].hp == 0 && g.seen(1), "{frames}");
+        for _ in 0..120 {
+            g.step(Default::default(), &mut []);
+        }
+        assert!(!g.seen(1) && g.seen(0) && g.ended == 0 && g.target(0) == Some(2));
+        // The last one does not freeze when all others are out.
+        g.players[2].hp = 0;
+        g.players[3].hp = 0;
+        g.step(Default::default(), &mut []);
+        let was = g.players[0].frame;
+        g.step(Default::default(), &mut []);
+        assert!(g.ended == 2 && g.winning_team == Some(0) && g.players[0].frame != was);
         Ok(())
     }
     #[test]

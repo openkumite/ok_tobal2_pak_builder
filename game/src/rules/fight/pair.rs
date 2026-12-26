@@ -416,27 +416,26 @@ impl Fight {
             hits[by] = hits[by].saturating_add(1);
         }
     }
-    /// This one takes the other with a hold or throw at once.
-    pub(super) fn seize(&mut self, by: usize, id: u16) -> bool {
+    /// What the two do that can end in a hold.
+    pub(super) fn meet(&mut self, act: impl FnOnce(&mut Couple) -> bool) -> bool {
         let [a, b] = &mut self.players;
         let mut couple = Couple { players: [a, b], grip: None, done: None };
-        let done = couple.seize(by, id);
-        if done {
+        let done = act(&mut couple);
+        if couple.grip.is_some() {
             self.pair = couple.grip;
             self.missiles.flying = vec![None; 2];
         }
         done
     }
+    /// This one takes the other with a hold or throw at once.
+    pub(super) fn seize(&mut self, by: usize, id: u16) -> bool {
+        self.meet(|c| c.seize(by, id))
+    }
     /// Does one of them catch the other in this tick?
     pub(super) fn catch(&mut self) {
-        let [a, b] = &mut self.players;
         // (of two at once, one is first by turns, as 0x8004c8cc has it)
         let first = (self.ticks & 1) as usize;
-        let mut couple = Couple { players: [a, b], grip: None, done: None };
-        if couple.catch(first) || couple.catch(1 - first) {
-            self.missiles.flying = vec![None; 2];
-        }
-        self.pair = couple.grip;
+        self.meet(|c| c.catch(first) || c.catch(1 - first));
     }
 }
 impl Couple<'_> {
@@ -478,7 +477,7 @@ impl Couple<'_> {
         self.seize(by, self.players[by].library.holds[side])
     }
     /// This one holds or throws the other one from now on.
-    fn seize(&mut self, by: usize, id: u16) -> bool {
+    pub fn seize(&mut self, by: usize, id: u16) -> bool {
         let was = self.players.each_ref().map(|p| p.pos);
         if !self.play(by, id) {
             return false;

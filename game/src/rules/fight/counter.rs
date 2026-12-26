@@ -1,6 +1,6 @@
 //! Moves that catch the strike of the opponent, and strikes that seize whom they hit (0x8004d460 to 0x8004dae0 of
 //! SLPM-86033).
-use super::{Fight, Fighter, Library, Phase, State};
+use super::{pair::Couple, Fighter, Library, Phase, State};
 use std::ops::RangeInclusive;
 
 /// Flags of a clip: it catches a strike before that does anything, or takes a blow and then the one who struck. With the
@@ -71,10 +71,10 @@ impl Fighter {
         self.sector((other.pos - self.pos).normalize_or(self.face)) == 0
     }
 }
-impl Fight {
+impl Couple<'_> {
     /// The strike of this one is caught before it does anything.
-    pub(super) fn parry(&mut self, by: usize) -> bool {
-        let [a, b] = [by, 1 - by].map(|i| &self.players[i]);
+    pub fn parry(&mut self, by: usize) -> bool {
+        let [a, b] = [by, 1 - by].map(|i| &*self.players[i]);
         let (strike, clip) = (&a.library.clips[&a.id], &b.library.clips[&b.id]);
         if strike.force.sure || !b.alert(a) {
             return false;
@@ -94,14 +94,14 @@ impl Fight {
         if let Some(own) = own.filter(|id| b.library.clips.contains_key(id)) {
             self.players[1 - by].queued = Some((own, FOLLOWS));
         }
-        let a = &mut self.players[by];
+        let a = &mut *self.players[by];
         a.begin(id, State::Hit);
         a.stun = ticks;
         true
     }
     /// A blow that takes this much goes on into a throw, of either of the two.
-    pub(super) fn turn(&mut self, by: usize, damage: i32) -> bool {
-        let [a, b] = [by, 1 - by].map(|i| &self.players[i]);
+    pub fn turn(&mut self, by: usize, damage: i32) -> bool {
+        let [a, b] = [by, 1 - by].map(|i| &*self.players[i]);
         let strike = &a.library.clips[&a.id];
         if !a.holdable() || b.hp <= damage || !b.sees(a) || b.air.is_some() {
             return false;
@@ -127,7 +127,7 @@ impl Fight {
         }
         // (that one is a strike, and the low one it answers leads to nothing more)
         self.players[from].begin(id, State::Strike);
-        let a = &mut self.players[by];
+        let a = &mut *self.players[by];
         (a.connected, a.queued, a.plain, a.barred) = (true, None, None, true);
         true
     }
