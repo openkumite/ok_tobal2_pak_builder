@@ -486,8 +486,10 @@ What comes from the disc:
 - Attacks and grabs at an opponent beside or behind the fighter, and how a clip turns the body.
 - [Music, voices and effects](../game/src/sound.rs), with the frames they are played on. Each song of the
   disc is as loud as the original plays it, those of the arenas the least and those of the dances the most. The title, character
-  selection, the winner, the loser, CONTINUE and GAME OVER have the short pieces that the console plays from notes, without
-  its echo.
+  selection, the winner, the loser, CONTINUE and GAME OVER have the short pieces that the console plays from notes.
+- The echo of the sound chip, with the strength that each map has. It is on effects, voices and those pieces, not on
+  songs and movies. The pieces of the title and of character selection keep the echo that they were first played with. An effect
+  that is heard for the first time in a place has none yet: it is worked out from then on, a little in each tick.
 - [Sparks](../game/src/rules/burst.rs) of a hit, the glow of a guard and the dust of a fall. Only the directions they
   fly in are drawn by lot here as there, and so differ.
 - The three lights of each arena, and shadows: a coarse mesh of the fighter, black and flattened straight down.

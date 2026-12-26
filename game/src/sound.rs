@@ -3,12 +3,13 @@
 use crate::rules::noise::{Heard, Noise};
 use ok_tobal2_converter::{
     movie,
+    replay::ARENAS,
     score::{self, Player},
-    sound::{self, Bank, Source, Tables},
+    sound::{self, Bank, Echoing, Effect, Source, Tables},
     xa,
 };
 use std::{
-    collections::{btree_map::Entry, BTreeMap},
+    collections::{btree_map::Entry, BTreeMap, VecDeque},
     path::Path,
 };
 
@@ -56,6 +57,8 @@ const SECTORS: usize = 80;
 /// Ticks the song before takes to fade.
 const FADE: u8 = 30;
 
+/// Of the echo of an effect, worked out in one tick.
+const ECHOED: usize = 8_000;
 /// Of music that is notes, played into memory in one tick, in samples: when it is awaited, and before that.
 const PLAYED: [usize; 2] = [score::RATE as usize / 2, score::RATE as usize / 30];
 
@@ -95,14 +98,14 @@ struct Scores {
 }
 impl Scores {
     /// Go on with a piece. True: all of it is there.
-    fn play(&mut self, root: &Path, piece: usize, samples: usize) -> bool {
+    fn play(&mut self, root: &Path, piece: usize, samples: usize, echo: f32) -> bool {
         let (player, whole) = match self.pieces.entry(piece) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => {
                 let raw = |id: usize| kumite_fs::read(&root.join(format!("raw/{id:04}.bin")));
                 let load = || {
                     let [header, body] = Source::Common.records();
-                    Player::new(&raw(score::RECORD)?, piece, &Bank::read(&raw(header)?, &raw(body)?)?)
+                    Player::new(&raw(score::RECORD)?, piece, &Bank::read(&raw(header)?, &raw(body)?)?, echo)
                 };
                 // (without its notes it is silent)
                 let Ok(player) = load() else { return true };
@@ -117,7 +120,12 @@ impl Scores {
 pub struct Sound {
     tables: Vec<u8>,
     banks: BTreeMap<Source, Option<[Vec<u8>; 2]>>,
+    /// At first without their echo, which takes too long to work out at once.
     effects: BTreeMap<u16, Vec<f32>>,
+    echo: f32,
+    /// Those that wait for it, and the one it is worked out for.
+    dry: VecDeque<u16>,
+    echoing: Option<(u16, Echoing)>,
     song: Option<Song>,
     scores: Scores,
     loading: Option<Loading>,
@@ -129,7 +137,52 @@ impl Sound {
     pub fn load(root: &Path) -> anyhow::Result<Self> {
         let tables = kumite_fs::read(&root.join(sound::FILE))?;
         Tables::read(&tables)?;
-        Ok(Self { tables, banks: BTreeMap::new(), effects: BTreeMap::new(), song: None, scores: Scores::default(), loading: None, fade: 0, levels: None, left_foot: false })
+        Ok(Self {
+            tables,
+            banks: BTreeMap::new(),
+            effects: BTreeMap::new(),
+            echo: 0.,
+            dry: VecDeque::new(),
+            echoing: None,
+            song: None,
+            scores: Scores::default(),
+            loading: None,
+            fade: 0,
+            levels: None,
+            left_foot: false,
+        })
+    }
+    /// Where one is: an arena, or a map of the Quest. Each has its echo.
+    pub fn enter(&mut self, arena: usize, room: Option<usize>) {
+        let place = room.map(|r| sound::ROOMS + r).or_else(|| ARENAS.iter().position(|&a| a == arena));
+        let echo = place.and_then(|p| Some(Tables::read(&self.tables).ok()?.echo(p))).unwrap_or(0.);
+        if self.echo != echo {
+            self.echo = echo;
+            self.effects.clear();
+            self.echoing = None;
+            // (what is heard soon and whoever hears it listens to)
+            self.dry = [TITLE, CURSOR, CONFIRM, SELECT, READY, FIGHT, KNOCK_OUT, RING_OUT, PERFECT].into();
+        }
+    }
+    /// Once a tick: go on with the echoes.
+    pub fn work(&mut self, root: &Path) {
+        if self.echo == 0. {
+            return;
+        }
+        if let Some((id, echoing)) = &mut self.echoing {
+            if echoing.go_on(ECHOED) {
+                if let Some(samples) = self.effects.get_mut(id) {
+                    echoing.add(samples, RATE, self.echo);
+                }
+                self.echoing = None;
+            }
+        } else if let Some(id) = self.dry.pop_front() {
+            if !self.effects.contains_key(&id) {
+                let samples = self.render(root, id).unwrap_or_default();
+                self.effects.insert(id, samples);
+            }
+            self.echoing = self.bank(root, id, |bank, effect| bank.echo(effect.program, effect.note)).map(|e| (id, e));
+        }
     }
     pub fn arena_song(&self, arena: usize, slots: impl IntoIterator<Item = usize>) -> Song {
         if slots.into_iter().any(|s| s == CHOCOBO) {
@@ -157,7 +210,7 @@ impl Sound {
                 Song::Notes(piece) => {
                     if self.song.is_none() {
                         // (the first one is played while the game still starts)
-                        self.scores.play(root, piece, 600 * score::RATE as usize);
+                        self.scores.play(root, piece, 600 * score::RATE as usize, self.echo);
                     }
                     Loading::Notes(piece)
                 }
@@ -169,12 +222,12 @@ impl Sound {
         let done = match &mut self.loading {
             None => {
                 if matches!(self.song, Some(Song::Notes(score::TITLE))) {
-                    self.scores.play(root, score::SELECT, PLAYED[1]);
+                    self.scores.play(root, score::SELECT, PLAYED[1], self.echo);
                 }
                 false
             }
             Some(Loading::Notes(piece)) => {
-                let done = self.scores.play(root, *piece, PLAYED[0]) && quiet;
+                let done = self.scores.play(root, *piece, PLAYED[0], self.echo) && quiet;
                 if done && let Some((player, _)) = self.scores.pieces.get(piece) {
                     kumite_sdk::music(score::RATE, player.again().map(|at| at as u32), 1., &player.pcm);
                     if !matches!(*piece, score::TITLE | score::SELECT) {
@@ -237,6 +290,9 @@ impl Sound {
         if !self.effects.contains_key(&id) {
             let samples = self.render(root, id).unwrap_or_default();
             self.effects.insert(id, samples);
+            if !self.dry.contains(&id) {
+                self.dry.push_back(id);
+            }
         }
         if let Some(samples) = self.effects.get(&id).filter(|s| !s.is_empty()) {
             kumite_sdk::sound(samples);
@@ -250,19 +306,46 @@ impl Sound {
         }
     }
     fn render(&mut self, root: &Path, id: u16) -> Option<Vec<f32>> {
+        self.bank(root, id, |bank, effect| bank.play(effect.program, effect.note, RATE))
+    }
+    /// Something of an effect and the bank it is in.
+    fn bank<T>(&mut self, root: &Path, id: u16, of: impl FnOnce(&Bank, Effect) -> T) -> Option<T> {
         let effect = Tables::read(&self.tables).ok()?.effect(id)?;
         let files = self.banks.entry(effect.source).or_insert_with(|| {
             let [header, body] = effect.source.records().map(|id| kumite_fs::read(&root.join(format!("raw/{id:04}.bin"))).ok());
             Some([header?, body?])
         });
         let [header, body] = files.as_ref()?;
-        Some(Bank::read(header, body).ok()?.play(effect.program, effect.note, RATE))
+        Some(of(&Bank::read(header, body).ok()?, effect))
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn an_effect_sounds_on_in_a_hall() {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").unwrap());
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let mut sound = Sound::load(&root).unwrap();
+        // (the first arena, the one with the most echo, and the hall of the king)
+        let echoes = [(ARENAS[0], None), (ARENAS[7], None), (ARENAS[0], Some(36))].map(|(arena, room)| {
+            sound.enter(arena, room);
+            (sound.echo * 127.).round()
+        });
+        assert_eq!(echoes, [20., 100., 100.]);
+        let dry = sound.render(&root, KNOCK_OUT).unwrap();
+        sound.play(&root, KNOCK_OUT);
+        assert_eq!(sound.dry.iter().filter(|&&id| id == KNOCK_OUT).count(), 1);
+        // (one tick to begin with each, and the rest for what they are)
+        for _ in 0..200 {
+            sound.work(&root);
+        }
+        let hall = &sound.effects[&KNOCK_OUT];
+        assert!(sound.dry.is_empty() && sound.echoing.is_none());
+        assert!(hall.len() > dry.len() + 9_600 && dry.iter().zip(hall).any(|(a, b)| (a - b).abs() > 0.02), "{} {}", dry.len(), hall.len());
+    }
     #[test]
     fn songs_are_as_loud_as_the_game_has_them() {
         let at = |song| (loudness(song) * 128.).round();
