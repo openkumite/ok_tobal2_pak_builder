@@ -20,11 +20,13 @@ pub struct Links {
     /// (0x0a and 0x03, added up as 0x80032fb0 does). 4096 is a full turn.
     pub spin: u16,
     pub front: u16,
+    /// The opponent is this near for slot 59.
+    pub near: i32,
 }
 
 /// Result after the caller has matched a command to a slot. The decision
 /// uses the current action frame, before the next simulation tick.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FollowUp {
     Start(u16),
     Buffer { action: u16, delay: i16 },
@@ -39,9 +41,9 @@ impl Playback<'_> {
 }
 
 impl Links {
-    pub(super) fn read(mut script: &[u8], frames: u8) -> Result<Self> {
+    pub fn read(mut script: &[u8], frames: u8) -> Result<Self> {
         let mut slots = [Link::default(); SLOTS];
-        let (mut spin, mut front) = (0, 0);
+        let (mut spin, mut front, mut near) = (0, 0, 0);
         while let Some(&op) = script.first() {
             // Initializers end at a terminator or the first timed event.
             let size = match op {
@@ -69,12 +71,39 @@ impl Links {
                 } else if op == 0x22 {
                     slot.start = cmd[4];
                     slot.end = cmd[6];
+                    near = i32::from_le_bytes([cmd[8], cmd[9], cmd[10], cmd[11]]);
                 }
             }
         }
-        Ok(Self { slots, frames, spin, front: front.wrapping_add(spin) & 4095 })
+        Ok(Self { slots, frames, spin, front: front.wrapping_add(spin) & 4095, near })
     }
 
+    /// All it leads to by an input or a condition.
+    pub fn targets(&self) -> impl Iterator<Item = (u8, u16)> + '_ {
+        (0..).zip(&self.slots).filter(|(_, link)| link.target != 0).map(|(i, link)| (i, link.target))
+    }
+    fn at(&self, slot: u8, frame: u8) -> Option<&Link> {
+        self.slots.get(usize::from(slot)).filter(|link| link.target != 0 && frame != 0 && frame < link.end)
+    }
+    /// One that nothing but the time leads to (0x8003b7d4).
+    pub fn after(&self, slot: u8, frame: u8) -> Option<u16> {
+        self.slots.get(usize::from(slot)).filter(|link| link.target != 0 && frame >= link.start).map(|link| link.target)
+    }
+    /// One that a condition leads to, for as long as its time lasts (0x8003c6ec).
+    pub fn open(&self, slot: u8, frame: u8) -> Option<u16> {
+        self.at(slot, frame).filter(|link| frame + 1 >= link.start).map(|link| link.target)
+    }
+    /// One that a press leads to in its time only (0x8003c4e4).
+    pub fn timed(&self, slot: u8, frame: u8) -> Option<FollowUp> {
+        self.at(slot, frame).filter(|link| frame + 1 >= link.start)?;
+        self.follow_up(slot, frame)
+    }
+    /// One that takes the place of a move that waits, at the end of its time (0x8003c790).
+    pub fn late(&self, slot: u8, frame: u8) -> Option<FollowUp> {
+        let link = self.at(slot, frame)?;
+        let delay = i16::from(link.end) - i16::from(frame) - 1;
+        Some(if frame + 1 >= link.start { FollowUp::Start(link.target) } else { FollowUp::Buffer { action: link.target, delay } })
+    }
     pub fn target(&self, slot: u8) -> Option<u16> {
         let id = self.slots.get(usize::from(slot))?.target;
         (id != 0).then_some(id)
