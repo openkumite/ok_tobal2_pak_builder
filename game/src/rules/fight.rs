@@ -1843,6 +1843,13 @@ impl Fighter {
         }
         self.drains = !self.drains;
     }
+    /// What it knows of its opponent before a tick.
+    fn eyes(&mut self, foe: &Self) {
+        let away = (self.pos - foe.pos).normalize_or(foe.chest()).dot(foe.chest()) < std::f32::consts::FRAC_1_SQRT_2;
+        self.foe = (foe.hp > 0 && !foe.dazed(), away);
+        self.prey = self.prey(foe);
+        self.swept = foe.sweeps(self);
+    }
     /// What it strikes with now: where from, where to and how thick.
     fn strikes(&self) -> Vec<(Vec3, Vec3, f32)> {
         let mask = self.library.clips[&self.id].strikes;
@@ -1869,6 +1876,18 @@ impl Fighter {
     }
 }
 
+/// Which of two strikes that meet in one tick counts: the stronger one, then the one that began to hit earlier.
+fn first(players: [&Fighter; 2]) -> Option<usize> {
+    let clips = players.map(|p| &p.library.clips[&p.id]);
+    let [a, b] = clips.map(|c| c.damage);
+    let [x, y] = clips.map(|c| c.frames.iter().position(|p| p.phase == Phase::Active));
+    match () {
+        _ if a > b + STRONGER => Some(0),
+        _ if b > a + STRONGER => Some(1),
+        _ if x == y => None,
+        _ => Some(usize::from(y < x)),
+    }
+}
 /// The part of the body a strike is made with, as the levels of Quest count them.
 fn limb(actor: &Fighter, point: Vec3) -> usize {
     [(4, 2), (5, 3), (1, 4), (2, 5)].into_iter().min_by(|a, b| actor.target(a.0).distance_squared(point).total_cmp(&actor.target(b.0).distance_squared(point))).map_or(2, |a| a.1)
@@ -2087,18 +2106,6 @@ impl Fight {
         let below = depth.map_or(BELOW, |d| (d as f32 * STAGE).min(BELOW));
         self.players.iter_mut().for_each(|p| p.below = below);
     }
-    /// Which of two strikes that meet in one tick counts: the stronger one, then the one that began to hit earlier.
-    fn first(&self) -> Option<usize> {
-        let clips = self.players.each_ref().map(|p| &p.library.clips[&p.id]);
-        let [a, b] = clips.map(|c| c.damage);
-        let [x, y] = clips.map(|c| c.frames.iter().position(|p| p.phase == Phase::Active));
-        match () {
-            _ if a > b + STRONGER => Some(0),
-            _ if b > a + STRONGER => Some(1),
-            _ if x == y => None,
-            _ => Some(usize::from(y < x)),
-        }
-    }
     pub fn timed_out(&self) -> bool {
         self.limit != 0 && self.ticks >= self.limit
     }
@@ -2188,11 +2195,12 @@ impl Fight {
         let grabs = [0, 1].map(|i| self.players[i].wrestles(&self.players[1 - i]));
         for i in 0..2 {
             self.players[i].grabs = grabs[i];
-            let foe = &self.players[1 - i];
-            let away = (self.players[i].pos - foe.pos).normalize_or(foe.chest()).dot(foe.chest()) < std::f32::consts::FRAC_1_SQRT_2;
-            self.players[i].foe = (foe.hp > 0 && !foe.dazed(), away);
-            self.players[i].prey = self.players[i].prey(&self.players[1 - i]);
-            self.players[i].swept = self.players[1 - i].sweeps(&self.players[i]);
+            let [a, b] = &mut self.players;
+            if i == 0 {
+                a.eyes(b)
+            } else {
+                b.eyes(a)
+            }
             self.players[i].advance(pads[i], pos[1 - i]);
         }
         for i in 0..2 {
@@ -2211,12 +2219,12 @@ impl Fight {
         }
         let mut contacts = [self.players[0].hit(&self.players[1]), self.players[1].hit(&self.players[0])];
         if contacts.iter().all(Option::is_some)
-            && let Some(i) = self.first()
+            && let Some(i) = first(self.players.each_ref())
         {
             contacts[1 - i] = None;
         }
         for i in 0..2 {
-            if contacts[i].is_some() && self.parry(i) {
+            if contacts[i].is_some() && self.meet(|c| c.parry(i)) {
                 contacts = [None; 2];
             }
         }
@@ -2286,7 +2294,7 @@ impl Fight {
                 }
             }
             let harm = self.players[1 - i].harm(&b).1;
-            if melee[i] && !b.guarded && self.turn(i, harm) {
+            if melee[i] && !b.guarded && self.meet(|c| c.turn(i, harm)) {
                 self.damage[i] = harm;
                 self.players[1 - i].say(Noise::Contact { kind: b.kind, damage: harm, guarded: false });
                 break;
