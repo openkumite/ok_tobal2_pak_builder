@@ -71,7 +71,36 @@ const NAMES: [&str; 8] = ["Practice Dungeon", "Ruins Dungeon", "Shrine Dungeon",
 const ENTRANCES: [u8; 8] = [33, 30, 38, 23, 35, 19, 28, 10];
 const SMALL_MINE: u8 = 15;
 /// The room behind the king of the castle, and the barrier in it that leads to Tagaro (0x8009fa7c, 0x8009ddf8).
-const BARRIER: u8 = 37;
+pub const BARRIER: u8 = 37;
+/// The relic that opens it (0x800d0668): ticks, and how high and how far before the middle it is behind them. Where that
+/// is the same it turns around twice.
+const FLIGHT: [(u16, [i32; 2]); 10] = [
+    (0, [2048, 0]),
+    (64, [4096, 1024]),
+    (64, [4096, 1024]),
+    (10, [3993, 1740]),
+    (10, [3788, 2457]),
+    (10, [3379, 2969]),
+    (10, [2867, 3584]),
+    (10, [2150, 4096]),
+    (64, [2150, 4096]),
+    (32, [1536, 4096]),
+];
+/// Its model.
+pub const RELIC: usize = 45;
+/// Where the relic is after so many ticks, how high, and how far it has turned, in 4096ths. None: it is done.
+pub fn relic(tick: u16) -> Option<(Point, i32, i32)> {
+    let mut left = tick;
+    let i = FLIGHT.windows(2).position(|w| {
+        let here = left < w[1].0;
+        left -= if here { 0 } else { w[1].0 };
+        here
+    })?;
+    let ([from, to], ticks, left) = ([FLIGHT[i].1, FLIGHT[i + 1].1], i32::from(FLIGHT[i + 1].0), i32::from(left));
+    let [high, before] = [0, 1].map(|k| from[k] + (to[k] - from[k]) * left / ticks);
+    let turn = if from == to { 2 * 4096 * left / ticks } else { 0 };
+    Some(([HOME.0[0], HOME.0[1] - before], high, turn))
+}
 const HOME: (Point, Way) = ([2 * TILE, 3 * TILE], Way { place: Place::Town, dungeon: 0, floor: 0, at: [14 * TILE, 11 * TILE], height: 0 });
 
 /// What a door says to who walks into it.
@@ -340,6 +369,10 @@ impl Quest {
         self.litter.push((item, self.pos));
         self.pack.said.hear(board::HAND);
         true
+    }
+    /// The hero is drawn to the middle of the barrier.
+    pub fn sink_in(&mut self) {
+        (0..2).for_each(|i| self.pos[i] -= (self.pos[i] - HOME.0[i]) / 4);
     }
     /// Whether the hero is so near the middle of the barrier.
     pub(super) fn on_barrier(&self, near: i32) -> bool {

@@ -557,6 +557,17 @@ mod tests {
     };
     use anyhow::{Context, Result};
     #[test]
+    fn the_relic_rises_turns_and_flies_on() {
+        let [x, z] = [2, 3].map(|n| n * 4096);
+        let relic = |tick| world::relic(tick);
+        assert_eq!([0, 32, 64].map(relic), [([x, z], 2048, 0), ([x, z - 512], 3072, 0), ([x, z - 1024], 4096, 0)].map(Some));
+        assert_eq!([80, 183].map(relic), [([x, z - 1024], 4096, 2048), ([x, z - 4096], 2150, 640)].map(Some));
+        assert_eq!((relic(273).map(|r| r.0), relic(274)), (Some([x, z - 4096]), None));
+        let mut q = Quest { pos: [x + 700, z - 300], ..Quest::new(0, 1) };
+        (0..40).for_each(|_| q.sink_in());
+        assert!((0..2).all(|i| (q.pos[i] - [x, z][i]).abs() < 4));
+    }
+    #[test]
     fn tournament_does_not_unlock_quest_bosses() {
         let mut p = Progress::default();
         for rank in 0..3 {

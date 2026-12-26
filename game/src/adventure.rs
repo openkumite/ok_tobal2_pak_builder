@@ -73,10 +73,16 @@ pub struct Adventure {
     pub air: Vec<Projectile>,
     /// The door that swings open, where it leads to, and what to say then.
     opening: Option<(usize, Way, &'static str)>,
+    /// How long the relic has flown at the barrier, and where that leads to.
+    sealing: Option<(u16, Way)>,
     /// Where the hero looked who opens it with his own hand.
     hand: Option<[f32; 2]>,
 }
 impl Adventure {
+    /// The relic that flies to the barrier: where, how high, and how far it has turned.
+    pub fn relic(&self) -> Option<([i32; 2], i32, i32)> {
+        world::relic(self.sealing?.0)
+    }
     /// What is still in the air stays where the hero leaves.
     fn gather(&mut self, q: &mut Quest) {
         q.litter.extend(self.air.drain(..).filter_map(|p| p.lies()));
@@ -172,7 +178,7 @@ impl Menu {
             a.field = None;
             return Action::None;
         }
-        (a.opening, a.hand) = (None, None);
+        (a.opening, a.hand, a.sealing) = (None, None, None);
         // (saves from when the shop had a list)
         q.lay_out();
         let old = a.field.take();
@@ -253,7 +259,7 @@ impl Menu {
     }
     /// Whether the hero can go where the pad says now.
     pub fn strolls(&self) -> bool {
-        self.walking() && self.adventure.opening.is_none() && self.progress.quest.as_ref().is_some_and(|q| q.pack.status.out == 0 && q.drop == 0 && !q.finished())
+        self.walking() && self.adventure.opening.is_none() && self.adventure.sealing.is_none() && self.progress.quest.as_ref().is_some_and(|q| q.pack.status.out == 0 && q.drop == 0 && !q.finished())
     }
     /// The hero takes a door in the hand that opens, if he has a clip for it.
     pub fn open_door(&mut self, hero: &mut Fighter) {
@@ -334,6 +340,12 @@ impl Menu {
             self.dirty = true;
             self.home();
             return Action::None;
+        }
+        if let Some((tick, way)) = a.sealing {
+            q.moving = false;
+            q.sink_in();
+            a.sealing = Some((tick + 1, way));
+            return if a.relic().is_none() { self.arrive(way, "") } else { Action::None };
         }
         // (the hero waits for the door)
         if let Some((door, way, said)) = a.opening {
@@ -436,7 +448,7 @@ impl Menu {
             }
             return Action::None;
         }
-        if a.opening.is_some() {
+        if a.opening.is_some() || a.sealing.is_some() {
             return Action::None;
         }
         let back = matches!(key, Key::Back | Key::Button(3));
@@ -573,6 +585,10 @@ impl Menu {
             Ask(way) => {
                 a.panel(Walk);
                 if row == 0 {
+                    if q.place == Place::Land(world::BARRIER) {
+                        a.sealing = Some((0, way));
+                        return Action::None;
+                    }
                     a.gather(q);
                     q.travel(way);
                     return self.explore();
