@@ -616,6 +616,7 @@ impl Couple<'_> {
         let damage = scale(&self.players, a, damage);
         let p = &mut self.players[b];
         p.hp = (p.hp - damage).max(0);
+        p.stun = p.library.clips[&p.id].rest.thrown(damage);
         p.say(Noise::Contact { kind: 1, damage, guarded: false });
         self.done = Some((a, damage));
     }
@@ -624,13 +625,15 @@ impl Couple<'_> {
         self.grip = None;
         for p in &mut self.players {
             let lies = p.pose.points[0].y < 500.;
-            let id = p.library.rises[usize::from(p.pose.lean.sin() < 0.)];
+            let face = p.pose.lean.sin() < 0.;
+            let id = p.library.rises[usize::from(face)];
+            let rest = std::mem::take(&mut p.stun);
             if p.hp == 0 && !lies {
                 p.drop();
             } else if p.hp == 0 {
                 // (it stays in the last pose of its clip)
                 p.state = State::Down;
-            } else if p.reel(lies) {
+            } else if p.reel(lies) || lies && p.lie(face, rest) {
             } else if lies && p.library.clips.contains_key(&id) {
                 p.begin(id, State::Rise);
             } else {

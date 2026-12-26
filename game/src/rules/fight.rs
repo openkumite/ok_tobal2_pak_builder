@@ -57,6 +57,7 @@ pub mod hands;
 mod heed;
 pub mod hop;
 mod light;
+mod lying;
 pub mod mind;
 pub mod missile;
 mod pair;
@@ -389,6 +390,8 @@ struct Motion {
     /// What only it does to one it hits.
     force: force::Force,
     tumbles: tumble::Tumbles,
+    /// When its fighter lies down, and how long one lies who is thrown.
+    rest: lying::Rest,
     cast: Option<Cast>,
     frames: Vec<Pose>,
     links: Links,
@@ -500,6 +503,7 @@ impl Motion {
         Ok(Self {
             impact: Impact::read(play.action().script),
             tumbles,
+            rest: disc.sounds.map(|t| lying::Rest::read(t.lines(script))).unwrap_or_default(),
             force: disc.sounds.map(|t| force::Force::read(t.lines(script))).unwrap_or_default(),
             arc,
             leap,
@@ -553,6 +557,7 @@ struct Library {
     idle: u16,
     falls: [[u16; 3]; 3],
     rises: [u16; 2],
+    lying: lying::Lying,
     grabs: [[u16; 5]; 3],
     holds: [u16; 5],
     /// The clips of [`pair::entries`].
@@ -646,6 +651,8 @@ impl Library {
         let holds = pair::HOLDS.map(entry);
         let wrestling: BTreeMap<_, _> = pair::entries().map(|i| (i, entry(i))).filter(|(_, id)| known(id)).collect();
         pending.extend(grabs.iter().flatten().chain(&holds).chain(wrestling.values()).filter(|id| known(id)));
+        let lying = lying::Lying::read(entry, known);
+        pending.extend(lying.ids().filter(known));
         let steps = Steps::read(entry, |id| bank.ids().contains(&id) || shared.ids().contains(&id) || monsters.as_ref().is_some_and(|m| m.ids().contains(&id)));
         pending.extend(steps.ids());
         let jumps = hop::Jumps::read(entry, known);
@@ -697,6 +704,7 @@ impl Library {
             guests: Vec::new(),
             falls,
             rises,
+            lying,
             grabs,
             holds,
             wrestling,
@@ -766,6 +774,8 @@ pub struct Fighter {
     shield: Option<bool>,
     /// It pressed in time to break its fall, and it springs up: the ticks it waits after that.
     tuck: Option<tumble::Tuck>,
+    /// How it lies on the ground.
+    down: Option<lying::Down>,
     springs: Option<usize>,
     /// Hits it took in a row.
     pub taken: u8,
@@ -929,6 +939,7 @@ impl Fighter {
             opened: false,
             shield: None,
             tuck: None,
+            down: None,
             springs: None,
             taken: 0,
             air: None,
@@ -1126,7 +1137,7 @@ impl Fighter {
             self.source.swing(turn);
         }
         (self.offset, self.wheel) = (front, 0.);
-        (self.tuck, self.springs) = (None, None);
+        (self.tuck, self.springs, self.down) = (None, None, None);
         self.blend = if state == State::Hit { 2 } else { 4 };
         self.state = state;
         self.id = id;
@@ -1218,6 +1229,9 @@ impl Fighter {
     }
     /// Thrown off its feet: not on the ground yet, or lying there.
     fn fallen(&self) -> Option<bool> {
+        if self.down.is_some() {
+            return Some(true);
+        }
         let (at, _) = self.library.clips[&self.id].lands.filter(|_| matches!(self.state, State::Hit | State::Down))?;
         Some(self.frame >= at)
     }
@@ -1463,6 +1477,10 @@ impl Fighter {
             }
         }
         self.tumbles();
+        let clip = &self.library.clips[&self.id];
+        if let Some((_, ticks)) = clip.rest.drops.filter(|&(at, _)| self.state == State::Strike && self.frame >= at) {
+            self.lie(clip.flags >> 31 != 0, ticks);
+        }
         let motion = &self.library.clips[&self.id];
         let last = self.frame >= motion.frames.len();
         if self.state == State::Strike {
@@ -1501,18 +1519,24 @@ impl Fighter {
                 self.state = State::Idle
             }
         }
-        if self.stun > 0 {
+        let lands = self.library.clips[&self.id].lands;
+        // (what is left of a fall's stun begins on the ground)
+        let falls = self.state == State::Hit && lands.is_some() && self.library.lying.falls();
+        if self.stun > 0 && !falls && self.down.is_none() {
             self.stun -= 1;
         }
-        let lands = self.library.clips[&self.id].lands;
         let sways = self.state == State::Hit && self.dazed() && self.sway(last || self.pose.phase == Phase::Complete);
-        if self.state == State::Hit && !sways && self.stun == 0 && (last || lands.is_none()) {
+        if self.down.is_some() {
+            self.lies(p, self.sector((other - self.pos).normalize_or(self.face)));
+        } else if falls && !sways && last {
+            self.lie(lands.is_some_and(|l| l.1), self.stun);
+        } else if self.state == State::Hit && !sways && self.stun == 0 && (last || lands.is_none()) {
             self.taken = 0;
             match lands.map(|(_, face)| self.library.rises[usize::from(face)]).filter(|id| self.library.clips.contains_key(id)) {
                 Some(id) => self.begin(id, State::Rise),
                 None => self.state = State::Idle,
             }
-        } else if self.state == State::Rise && if self.springs.is_some() { self.sprung() } else { last } {
+        } else if self.state == State::Rise && if self.springs.is_some() { self.sprung() } else { last || self.pose.phase == Phase::Complete } {
             self.state = State::Idle;
         }
         self.glide();
@@ -2695,6 +2719,7 @@ mod tests {
                         impact: Impact { push: [30; 2], last: 30, ..Impact::default() },
                         force: Default::default(),
                         tumbles: Default::default(),
+                        rest: Default::default(),
                         cast: None,
                         frames: vec![pose; 4],
                         links: Links::read(&[], 4)?,
@@ -2732,6 +2757,7 @@ mod tests {
                     attacks: [[[100; 5]; 5]; 2],
                     falls: [[4; 3]; 3],
                     rises: [0; 2],
+                    lying: Default::default(),
                     grabs: [[0; 5]; 3],
                     holds: [0; 5],
                     wrestling: BTreeMap::new(),
@@ -3184,7 +3210,8 @@ mod roster_tests {
                     // (a long strike at the edge can carry it out itself)
                     assert!(f.winner == Some(side) || f.ring_out, "{} side {side}", entry.name);
                 }
-                assert!(level > 1 || f.ended != 0, "{} side {side}", entry.name);
+                // (one that lies on the ground when the time is up may get up first)
+                assert!(level > 1 || f.ended != 0 || f.ticks >= 60 * SECOND, "{} side {side}", entry.name);
                 hits[side] = f.hits[side] > 0;
             }
             if hits != [true; 2] {
