@@ -95,6 +95,7 @@ impl Posture {
             let Some(pair) = clip.pair else { return };
             self.id = pair.next.filter(|id| self.clips.contains_key(id)).unwrap_or(self.id);
             self.frame = 0;
+            p.hands.begin();
             clip = &self.clips[&self.id];
         }
         let mut pose = clip.frames[self.frame];
@@ -103,6 +104,7 @@ impl Posture {
         pose.center();
         p.pose = pose;
         self.frame += 1;
+        p.hands.step(clip, self.frame);
         for &(at, noise) in &clip.noises {
             if usize::from(at) == self.frame {
                 p.say(noise);

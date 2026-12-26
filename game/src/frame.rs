@@ -184,6 +184,8 @@ impl Model {
 }
 pub struct Body {
     pub model: Model,
+    /// The hands, and the paws of some monsters.
+    shapes: Vec<geometry::Shape>,
     /// A coarser body, only to cast the shadow.
     shadow: Model,
     pub dimensions: Dimensions,
@@ -195,6 +197,8 @@ impl Body {
         let read = |j| kumite_fs::read(&root.join(format!("parts/{id:04}_{j:03}.bin")));
         let bytes = read(0)?;
         let (dimensions, g) = Geometry::fighter(&bytes).context("Invalid Tobal 2 fighter mesh")?;
+        let shapes = geometry::shapes(&bytes);
+        ensure!(shapes.iter().all(|s| s.first + s.keys[0].len() <= g.vertices.len()), "Invalid Tobal 2 hands");
         let coarse = read(1)?;
         let (_, shadow) = Geometry::fighter(&coarse).context("Invalid Tobal 2 shadow mesh")?;
         ensure!(g.vertices.iter().chain(&shadow.vertices).all(|v| v.bone < 65), "Invalid fighter joint");
@@ -203,7 +207,7 @@ impl Body {
         if pixels != [0; 4] {
             mem.upload(&pixels)?;
         }
-        Ok(Self { model: Model::new(g, mem), shadow: Model::new(shadow, Vram::default()), dimensions, hidden: false })
+        Ok(Self { model: Model::new(g, mem), shapes, shadow: Model::new(shadow, Vram::default()), dimensions, hidden: false })
     }
     fn draw(&mut self, out: &mut Frame, camera: &Camera, p: &Fighter, stage: &Lights) {
         self.draw_pose(out, p, stage, |point| camera.project(point));
@@ -218,6 +222,12 @@ impl Body {
         }
         if self.hidden {
             return;
+        }
+        let open = p.hands.open();
+        for s in &self.shapes {
+            for ((_, at), to) in self.model.vertices[s.first..].iter_mut().zip(s.blend(open[s.part])) {
+                *at = to.into();
+            }
         }
         self.model.place(&joints, project);
         self.model.draw(out, Some(&light), false);
