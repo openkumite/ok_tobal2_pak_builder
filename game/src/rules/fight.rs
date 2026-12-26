@@ -1208,6 +1208,10 @@ impl Fighter {
     pub fn ducks(&self) -> bool {
         self.library.clips.get(&self.id).is_some_and(|c| c.low())
     }
+    /// It is low in this moment, whatever it did when its move began (0x80036890).
+    fn stoops(&self) -> bool {
+        self.ducks() || self.library.clips.get(&self.id).is_some_and(|c| c.heeds.stoops(self.frame))
+    }
     pub fn scale(&self) -> f32 {
         self.stats.scale
     }
@@ -1509,7 +1513,7 @@ impl Fighter {
             false => SPELL,
         };
         let juggled = enemy.air.is_some();
-        let (row, back) = if juggled { (impact.juggle.row, enemy.falls_forward()) } else { (impact.rows[usize::from(counter)], enemy.low) };
+        let (row, back) = if juggled { (impact.juggle.row, enemy.falls_forward()) } else { (impact.rows[usize::from(counter)], enemy.stoops()) };
         let reaction = reactions.and_then(|t| t.action(row, back, impact.quadrant(self.face, enemy.front())));
         let push = if juggled { [impact.juggle.push; 2] } else { [impact.push[usize::from(counter)], impact.last] };
         let left = motion.frames.len().saturating_sub(self.frame).min(24) as i32;
@@ -2168,6 +2172,34 @@ mod tests {
         assert!((60..=72).contains(&trails), "{trails}");
         // Too early a press leads to the plain move, and nothing shows.
         assert_eq!(play(20), (1160, 0));
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn a_move_says_whether_its_fighter_is_low() -> Result<()> {
+        kumite_sdk::set_handler(|_| Some(vec![]));
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        // Chuji's moves from a crouch, and Fei's (slot 4) that ducks on its first frames only.
+        let fight = Fight::matchup(&root, [Pick::first(0), Pick::first(4)])?;
+        let table = fight.reactions.as_ref().context("no reactions")?;
+        let [chuji, fei] = &fight.players;
+        let struck = |who: &Fighter, id: u16, frame: usize, crouched: bool| {
+            let [mut a, mut b] = [who.clone(), chuji.clone()];
+            (a.pos, a.face, b.pos, b.face) = (Vec2::ZERO, Vec2::X, Vec2::new(500., 0.), Vec2::NEG_X);
+            a.begin(id, State::Strike);
+            (a.frame, a.low) = (frame, crouched);
+            b.begin(1027, State::Strike);
+            let touch = Touch { damage: 10, point: Vec3::ZERO, guarded: false, part: 0, thrown: false, spheres: 1 };
+            (a.stoops(), b.blow(&a, touch, true, false, Some(table)).reaction)
+        };
+        let [stands, stoops] = [struck(chuji, 58, 1, false), struck(chuji, 61, 1, false)];
+        assert!(!stands.0 && stoops.0 && stands.1 != stoops.1, "{stands:?} {stoops:?}");
+        // How the move began does not matter.
+        for crouched in [false, true] {
+            assert_eq!(struck(chuji, 1027, 5, crouched), stands);
+            assert_eq!(struck(chuji, 1037, 5, crouched), stoops);
+            assert_eq!([1, 17, 18].map(|frame| struck(fei, 3654, frame, crouched).0), [true, true, false]);
+        }
         Ok(())
     }
     #[test]
