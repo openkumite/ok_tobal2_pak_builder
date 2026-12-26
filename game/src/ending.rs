@@ -131,6 +131,13 @@ impl Ending {
         *left = left.checked_sub(1)?;
         self.asks
     }
+    /// For how long one has been alone.
+    pub fn tick(&self) -> usize {
+        match self.scene {
+            Some(Scene::Alone { tick, .. }) => tick,
+            _ => 0,
+        }
+    }
     pub fn stand(&self) -> Option<Stand> {
         self.stand
     }

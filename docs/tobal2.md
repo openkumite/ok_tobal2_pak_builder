@@ -410,7 +410,9 @@ from another side, on one of seven paths of record 922. After the last set the w
 ring in one of four poses, with a finer mesh and a voice where there are any, and the camera comes near on one of nine
 paths. Up, right, down or left, held as this begins, chooses the pose. In a tournament the player who has lost is seen
 instead, and has 15 seconds to go on: Start with the same fighter, Select with another one, against the same opponent. The
-other buttons make the time run faster. After it the game is over.
+other buttons make the time run faster. After it the game is over. The
+ten fighters move their faces to what they say, 30 times a second (records 512 to 599). A pak from before has no faces:
+build it again from the disc.
 
 The [panorama reader](../game/src/backdrop.rs) places the sky
 tiles separately from the arena mesh. They turn with the camera by the disc's
@@ -479,7 +481,7 @@ What is our own and may differ from the PS1 game:
 - Polygon order (a depth buffer is used).
 - The effects of single moves (four clips have one), and where the sparks of a spell go by chance.
 - The place of the camera behind the character selection.
-- The winner's lips do not move, and the longer dance some fighters have is left out.
+- The longer dance some fighters have after a match is left out.
 - The camera and the walk of a party in Quest.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.

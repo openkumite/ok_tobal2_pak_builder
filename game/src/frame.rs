@@ -12,6 +12,7 @@ use anyhow::{ensure, Context, Result};
 use glam::{Affine3A, Mat3, Vec2, Vec3};
 use ok_tobal2_converter::{
     blocks::parts,
+    face::{self, Film},
     font::{self, Fonts},
     geometry::{self, Dimensions, Geometry},
     items,
@@ -65,6 +66,8 @@ pub struct Corner {
     pub index: usize,
     pub uv: Vec2,
     pub normal: Option<Vec3>,
+    /// Which normal of a fighter model that is.
+    pub lit: Option<usize>,
     pub color: Vec3,
 }
 pub struct Polygon {
@@ -100,7 +103,7 @@ impl Model {
                         let p = [0, 4, 8, 10][j];
                         let uv = if page.is_some() { Vec2::new(data[p] as f32, data[p + 1] as f32) } else { Vec2::ZERO };
                         let color = f.shades[j].or(f.color).or(v.color).unwrap_or([128; 3]);
-                        Corner { index, uv, color: Vec3::from_array(color.map(f32::from)), normal: f.normal.or(v.normal).map(vector) }
+                        Corner { index, uv, color: Vec3::from_array(color.map(f32::from)), normal: f.normal.or(v.normal).map(vector), lit: f.lit.or(v.lit) }
                     })
                     .collect();
                 Polygon { corners, page }
@@ -139,7 +142,7 @@ impl Model {
         let point = |p: [i16; 3]| Vec3::from_array(p.map(f32::from));
         let vertices: Vec<_> = m.vertices.iter().map(|&p| (0, point(p))).collect();
         let side = |s: &items::Side| Polygon {
-            corners: s.corners.iter().map(|&(i, c)| Corner { index: i.into(), uv: Vec2::ZERO, color: Vec3::from_array(c.map(f32::from)), normal: s.normal.map(point) }).collect(),
+            corners: s.corners.iter().map(|&(i, c)| Corner { index: i.into(), uv: Vec2::ZERO, color: Vec3::from_array(c.map(f32::from)), normal: s.normal.map(point), lit: None }).collect(),
             page: None,
         };
         Self { projected: vec![Vec3::ZERO; vertices.len()], faces: m.sides.iter().map(side).collect(), vertices, mem }
@@ -182,10 +185,46 @@ impl Model {
         }
     }
 }
+/// The head of one who says something.
+struct Head {
+    part: geometry::Talk,
+    film: Film,
+    /// Where its vertices are in the mesh.
+    mesh: Vec<Vec3>,
+    /// The corners of the model that have one of its normals, and which.
+    lit: Vec<([usize; 2], usize)>,
+}
+impl Head {
+    /// None if the pak has none for this one.
+    fn load(root: &Path, record: usize, bytes: &[u8], model: &Model) -> Option<Self> {
+        let part = geometry::talk(bytes)?;
+        let data = face::files(record).map(|f| root.join(f)).find(|f| kumite_fs::exists(f)).and_then(|f| kumite_fs::read(&f).ok())?;
+        let film = Film::read(&data).ok().filter(|f| f.fits(&part))?;
+        let mesh = model.vertices.get(part.points.clone())?.iter().map(|v| v.1).collect();
+        let corners = model.faces.iter().enumerate().flat_map(|(i, f)| f.corners.iter().enumerate().map(move |(j, c)| ([i, j], c.lit)));
+        let lit = corners.filter_map(|(at, n)| Some((at, n.filter(|n| part.normals.contains(n))? - part.normals.start))).collect();
+        Some(Self { part, film, mesh, lit })
+    }
+    /// How it looks so many ticks after it began to talk.
+    fn go(&self, model: &mut Model, tick: usize) {
+        let (points, normals) = self.film.frame(tick / face::TICKS, &self.part);
+        for ((v, mesh), p) in model.vertices[self.part.points.clone()].iter_mut().zip(&self.mesh).zip(points) {
+            v.1 = vector(face::whole(p, mesh.to_array().map(|c| c as i32)));
+        }
+        let normals: Vec<_> = normals.map(vector).collect();
+        for &([i, j], n) in &self.lit {
+            // (the last ones of one head are missing)
+            if let Some(&n) = normals.get(n).filter(|n| **n != Vec3::ZERO) {
+                model.faces[i].corners[j].normal = Some(n);
+            }
+        }
+    }
+}
 pub struct Body {
     pub model: Model,
     /// The hands, and the paws of some monsters.
     shapes: Vec<geometry::Shape>,
+    talk: Option<Head>,
     /// A coarser body, only to cast the shadow.
     shadow: Model,
     pub dimensions: Dimensions,
@@ -207,10 +246,16 @@ impl Body {
         if pixels != [0; 4] {
             mem.upload(&pixels)?;
         }
-        Ok(Self { model: Model::new(g, mem), shapes, shadow: Model::new(shadow, Vram::default()), dimensions, hidden: false })
+        Ok(Self { model: Model::new(g, mem), shapes, talk: None, shadow: Model::new(shadow, Vram::default()), dimensions, hidden: false })
     }
     fn draw(&mut self, out: &mut Frame, camera: &Camera, p: &Fighter, stage: &Lights) {
         self.draw_pose(out, p, stage, |point| camera.project(point));
+    }
+    /// It will say what a winner says, if there is a face for that.
+    fn talks(&mut self, root: &Path, id: usize, record: usize) -> Result<()> {
+        let bytes = kumite_fs::read(&root.join(format!("parts/{id:04}_000.bin")))?;
+        self.talk = Head::load(root, record, &bytes, &self.model);
+        Ok(())
     }
     pub fn draw_pose(&mut self, out: &mut Frame, p: &Fighter, stage: &Lights, project: impl Fn(Vec3) -> Vec3) {
         let joints = rig::solve(p, &self.dimensions);
@@ -410,8 +455,16 @@ impl MatchScene {
         Ok(())
     }
     /// A finer mesh for the one who will be alone.
-    pub fn star(&mut self, root: &Path, model: usize) -> Result<()> {
-        self.star = crate::ending::finer(root, model).map(|id| Body::load(root, id)).transpose()?;
+    /// If it has won, `pose` is how it stands there.
+    pub fn star(&mut self, root: &Path, p: &Fighter, pose: Option<usize>) -> Result<()> {
+        self.star = None;
+        if let Some(id) = crate::ending::finer(root, p.model) {
+            let mut body = Body::load(root, id)?;
+            if let Some(record) = pose.and_then(|pose| face::record(p.pick.slot, p.pick.alternate.into(), pose)) {
+                body.talks(root, id, record)?;
+            }
+            self.star = Some(body);
+        }
         Ok(())
     }
     pub fn select(&mut self, root: &Path, fight: &Fight) -> Result<()> {
@@ -436,6 +489,9 @@ impl MatchScene {
         out.clear_depth();
         if let View::Alone(who) = cue.view {
             let body = self.star.as_mut().unwrap_or(&mut self.bodies[who]);
+            if let Some(head) = &body.talk {
+                head.go(&mut body.model, cue.tick);
+            }
             body.draw(out, &cam, &f.players[who], &self.stage.lights);
         } else {
             for (body, p) in self.bodies.iter_mut().zip(&f.players) {
@@ -642,6 +698,34 @@ mod depth_tests {
         for (id, depth) in [(632, 10240), (634, 2355), (643, 1024)] {
             assert_eq!(Stage::load(&root, id)?.depth, Some(depth), "{id}");
         }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT with the faces of a pak"]
+    fn winners_move_their_faces() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        for (slot, pose) in (0..10).flat_map(|slot| (0..4).map(move |pose| (slot, pose))) {
+            for alternate in [false, true] {
+                let model = crate::rules::fight::STARTERS[slot].models[usize::from(alternate)];
+                let id = crate::ending::finer(&root, model).context("no finer mesh")?;
+                let mut body = Body::load(&root, id)?;
+                let still: Vec<_> = body.model.vertices.iter().map(|v| v.1).collect();
+                body.talks(&root, id, face::record(slot, alternate.into(), pose).context("no face")?)?;
+                let head = body.talk.as_ref().with_context(|| format!("{slot} {pose} has no face"))?;
+                assert!(head.lit.len() > 90);
+                let mut moved = 0;
+                for tick in (0..face::TICKS * head.film.len() + 100).step_by(face::TICKS) {
+                    head.go(&mut body.model, tick);
+                    let far = |(i, v): (usize, &(usize, Vec3))| (i, v.1.distance(still[i]));
+                    let far: Vec<_> = body.model.vertices.iter().enumerate().map(far).filter(|(_, d)| *d > 2.).collect();
+                    assert!(far.iter().all(|(i, d)| head.part.points.contains(i) && *d < 150.), "{slot} {pose} {tick}");
+                    moved = moved.max(far.len());
+                }
+                assert!(moved > 20, "{slot} {pose}: {moved}");
+            }
+        }
+        // Creatures say nothing.
+        assert_eq!(face::record(20, 0, 0), None);
         Ok(())
     }
 }

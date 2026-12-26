@@ -48,8 +48,8 @@ impl Scene {
     pub fn depth(&self) -> Option<i32> {
         self.game.stage.depth
     }
-    pub fn star(&mut self, root: &Path, model: usize) -> Result<()> {
-        self.game.star(root, model)
+    pub fn star(&mut self, root: &Path, p: &crate::rules::fight::Fighter, pose: Option<usize>) -> Result<()> {
+        self.game.star(root, p, pose)
     }
     pub fn field(&mut self, root: &Path, menu: &Menu) -> Result<()> {
         self.game.field(root, menu)
