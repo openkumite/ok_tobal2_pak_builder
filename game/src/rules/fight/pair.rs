@@ -1,5 +1,6 @@
 //! Holds and throws. Two clips play at once, both from one common place: the one who is held looks back along the
 //! pair's front (a root turned by half a circle in every one of its clips), and the other stands where its own says.
+use super::timing::THROWS as THROWS_ONE;
 use super::{items, Duel, Fight, Fighter, Noise, Phase, Pose, State};
 use crate::rules::body;
 use glam::{EulerRot, Mat3, Vec2, Vec3};
@@ -19,6 +20,8 @@ const THROWS: [[usize; 3]; 5] = [[393, 394, 395], [382, 422, 423], [383, 424, 42
 /// Out of a hold from the front, with the pad forward and back.
 const FORWARD: usize = 391;
 const BACK: usize = 392;
+/// Those from the front.
+pub(super) const FRONT: [usize; 3] = [FORWARD, BACK, THROWS[0][0]];
 /// Out of a pull forward, back, up and down that went on for two steps. The first has another one with the pad back.
 const PULLED: [usize; 4] = [388, 386, 390, 389];
 const PULLED_BACK: usize = 387;
@@ -166,6 +169,18 @@ pub(super) struct Grip {
     pulls: u16,
     way: usize,
     hurt: bool,
+    /// The hold before a throw, what becomes of the throw, and that both can be done only once.
+    pub(super) rest: Option<u16>,
+    fake: Fake,
+    once: [bool; 2],
+}
+/// A throw that is taken back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fake {
+    No,
+    /// From this frame on.
+    Soon(usize),
+    Now,
 }
 
 #[cfg(test)]
@@ -181,7 +196,7 @@ fn across(front: Vec2, p: Vec3) -> Vec2 {
 }
 
 impl Fighter {
-    fn paired(&self) -> Pair {
+    pub(super) fn paired(&self) -> Pair {
         self.library.clips[&self.id].pair.unwrap_or_default()
     }
     /// Where its clip starts, from the common place.
@@ -427,7 +442,7 @@ impl Couple<'_> {
     }
     /// [`Self::play`] in the middle of a hold. The one who begins stays where it is, as clips may count from another
     /// place; if it was held and holds now, the front turns with it.
-    fn go_on(&mut self, g: &mut Grip, by: usize, id: u16) -> bool {
+    pub(super) fn go_on(&mut self, g: &mut Grip, by: usize, id: u16) -> bool {
         let was = self.players.each_ref().map(|p| p.pos);
         if !self.play(by, id) {
             return false;
@@ -442,7 +457,7 @@ impl Couple<'_> {
         }
         g.origin = was[by] - across(g.front, p.root());
         g.slip = std::array::from_fn(|i| was[i] - g.origin - across(g.front, self.players[i].root()));
-        (g.from, g.hurt, g.free) = (by, false, [0; 2]);
+        (g.from, g.hurt, g.free, g.fake) = (by, false, [0; 2], Fake::No);
         true
     }
     /// Does this one catch the other in this tick?
@@ -459,7 +474,7 @@ impl Couple<'_> {
         let front = -self.players[1 - by].face;
         let origin = was[1 - by] - across(front, self.players[1 - by].root());
         let slip = std::array::from_fn(|i| was[i] - origin - across(front, self.players[i].root()));
-        self.grip = Some(Grip { by, from: by, origin, front, slip, free: [0; 2], pulls: 0, way: 0, hurt: false });
+        self.grip = Some(Grip { by, from: by, origin, front, slip, free: [0; 2], pulls: 0, way: 0, hurt: false, rest: None, fake: Fake::No, once: [false; 2] });
         true
     }
     /// One tick of a hold or a throw.
@@ -478,6 +493,24 @@ impl Couple<'_> {
         } else {
             self.players[a].regains().map(|id| (a, id))
         };
+        if flags & HOLDER != 0 {
+            g.rest = self.players[a].paired().next.or(Some(self.players[a].id));
+        }
+        let lead = (0..2).find_map(|i| {
+            let [p, other] = [i, 1 - i].map(|i| &*self.players[i]);
+            p.slips(other).or_else(|| p.throws_on(other).filter(|_| !g.once[0])).map(|id| (i, id))
+        });
+        if let Some((by, _)) = lead {
+            g.once[0] |= self.players[by].library.clips[&self.players[by].id].flags & THROWS_ONE != 0;
+        }
+        let wish = lead.or(wish);
+        let thrower = &*self.players[a];
+        if flags & THROWS_ONE != 0 && thrower.tap & 8 != 0 && g.fake == Fake::No && !g.once[1] && g.rest.is_some() {
+            g.fake = thrower.library.clips[&thrower.id].moments.back(thrower.frame).map_or(Fake::No, Fake::Soon);
+        }
+        if matches!(g.fake, Fake::Soon(at) if thrower.frame >= at) {
+            (g.fake, g.once[1]) = (Fake::Now, true);
+        }
         let struck = 1 - g.from;
         if let Some(id) = self.players[struck].resists(self.players[g.from], pads[struck]) {
             if !self.go_on(&mut g, struck, id) {
@@ -496,6 +529,14 @@ impl Couple<'_> {
             }
             if pulls {
                 (g.pulls, g.way) = (count + 1, way);
+            }
+        } else if let (Fake::Now, Some(rest)) = (g.fake, g.rest) {
+            // (twice as fast as it went)
+            for p in &mut self.players {
+                p.frame = p.frame.saturating_sub(3);
+            }
+            if self.players[a].frame < 2 && !self.go_on(&mut g, a, rest) {
+                return self.part();
             }
         } else {
             let p = &*self.players[g.from];
@@ -540,6 +581,7 @@ impl Couple<'_> {
         for (p, slip) in self.players.iter_mut().zip(&mut g.slip) {
             *slip *= 0.75;
             p.follow(g.origin + *slip, g.front);
+            p.shout();
         }
         let hit = &self.players[1 - g.from];
         if hit.frame >= hit.paired().lands.max(1) && !g.hurt {
