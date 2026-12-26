@@ -26,6 +26,8 @@ const PULLED_BACK: usize = 387;
 const PULLS: [usize; 4] = [437, 438, 439, 440];
 /// Away with two taps back.
 const PUSH: usize = 429;
+/// Two taps forward while the other one gets away: it is held again (0x8003d180).
+const AGAIN: usize = 428;
 /// What one who is held can do: turn the throw around, a high and a low strike, and get away (0x800c5af8).
 const ESCAPES: [[usize; 4]; 5] = [[451, 453, 454, 452], [445, 455, 456, 446], [447, 457, 458, 448], [449, 459, 460, 450], [499, 500, 501, 498]];
 /// After so many ticks in which it is not moved (0x80037cf4).
@@ -46,7 +48,7 @@ const STAYS: [u32; 2] = [0x1000_00f0, 0x440];
 
 /// All entries a clip of a hold may begin with.
 pub(super) fn entries() -> impl Iterator<Item = usize> {
-    let singles = [FORWARD, BACK, PULLED_BACK, PUSH];
+    let singles = [FORWARD, BACK, PULLED_BACK, PUSH, AGAIN];
     HOLDS.into_iter().chain(singles).chain(PULLED).chain(PULLS).chain(THROWS.into_iter().flatten()).chain(ESCAPES.into_iter().flatten())
 }
 
@@ -106,6 +108,10 @@ impl Pair {
             () if second & 0x400 != 0 => 4,
             () => 0,
         }
+    }
+    /// The other one gets away from it (0x80037c1c).
+    fn loses(&self) -> bool {
+        self.marks[0] & 0x20 != 0
     }
     fn pulls(&self) -> bool {
         self.marks[0] & 4 != 0
@@ -241,6 +247,11 @@ impl Fighter {
             return self.can(PUSH);
         }
         self.can(PULLS[way.trailing_zeros() as usize])
+    }
+    /// It catches the other one again, who has just begun to get away.
+    fn regains(&self) -> Option<u16> {
+        let quick = self.paired().loses() && self.frame < 9 && self.history.held() == 1 && self.history.twice();
+        quick.then(|| self.can(AGAIN))?
     }
     /// What one who is held does (0x8003d4b0), as the clip of the other one allows.
     fn escapes(&self, g: &Grip, pad: Pad, holder: &Self) -> Option<u16> {
@@ -436,7 +447,7 @@ impl Couple<'_> {
             let held = self.players[b].escapes(&g, pads[b], self.players[a]).map(|id| (b, id));
             self.players[a].throws(&g, pads[a]).map(|id| (a, id)).or(held)
         } else {
-            None
+            self.players[a].regains().map(|id| (a, id))
         };
         let struck = 1 - g.from;
         if let Some(id) = self.players[struck].resists(self.players[g.from], pads[struck]) {
@@ -801,6 +812,26 @@ mod tests {
         on(&mut f, NONE);
         assert_eq!(f.players.each_ref().map(|p| p.hp), [super::super::HEALTH; 2]);
         assert!(f.players[0].pos.distance(f.players[1].pos) > 600.);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "needs OK_TOBAL2_EXPORT"]
+    fn two_taps_forward_catch_one_who_gets_away() -> Result<()> {
+        let toward = Pad { right: true, ..NONE };
+        for (wait, again) in [(0, true), (6, false)] {
+            let mut f = held()?;
+            // (the other one stands on the right, and goes that way too)
+            for (pad, ticks) in [(toward, 4), (NONE, 4), (toward, 1)] {
+                (0..ticks).for_each(|_| f.step([hold(8), pad]));
+            }
+            assert_eq!(f.players.each_ref().map(|p| p.id), [93, 94]);
+            for (pad, ticks) in [(NONE, wait), (toward, 3), (NONE, 2), (toward, 1)] {
+                (0..ticks).for_each(|_| f.step([pad, NONE]));
+            }
+            assert_eq!(f.players.each_ref().map(|p| p.id), if again { [117, 116] } else { [93, 94] });
+            (0..60).for_each(|_| f.step([hold(8), NONE]));
+            assert_eq!(f.pair.map(|g| g.by), again.then_some(0));
+        }
         Ok(())
     }
     #[test]
