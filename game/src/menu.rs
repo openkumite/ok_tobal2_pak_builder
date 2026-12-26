@@ -1,5 +1,6 @@
 //! Menus, round transitions and native progress. The catalog describes
 //! installed data. Only the save determines which entries players can pick.
+use crate::movie;
 use crate::rules::{
     fight::{Character, Pick, HEALTH, PLAYABLE, QUEST_START, STARTERS},
     quest::{Progress, Quest, CLOCK, STAGES},
@@ -19,6 +20,7 @@ pub enum Screen {
     Replace,
     Explore,
     Collection,
+    Movies,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -76,6 +78,11 @@ pub struct Menu {
     pub seed: u32,
     pub dirty: bool,
     pub idle: u32,
+    /// The movie the list is at, and one that is wanted.
+    pub film: usize,
+    pub movie: Option<usize>,
+    /// The pak has movies.
+    pub movies: bool,
 }
 fn shift(index: usize, back: bool, len: usize) -> usize {
     (index + if back { len - 1 } else { 1 }) % len
@@ -123,6 +130,9 @@ impl Menu {
             seed: 1,
             dirty: false,
             idle: 0,
+            film: 0,
+            movie: None,
+            movies: false,
         }
     }
     pub fn versus(&self) -> bool {
@@ -484,7 +494,7 @@ impl Menu {
                 if back {
                     self.home();
                 } else if vertical {
-                    self.cursor = shift(self.cursor, prev, 5);
+                    self.cursor = shift(self.cursor, prev, 6);
                 } else if confirm {
                     match self.cursor {
                         0 => self.page(Screen::Setup, 0),
@@ -501,6 +511,8 @@ impl Menu {
                         }
                         2 => self.page(Screen::Collection, 0),
                         3 => self.dummy = shift(self.dummy, false, DUMMIES.len()),
+                        4 if self.movies => self.page(Screen::Movies, 0),
+                        4 => {}
                         _ => self.home(),
                     }
                 } else if horizontal && self.cursor == 3 {
@@ -514,6 +526,21 @@ impl Menu {
                     let count = PLAYABLE - QUEST_START;
                     let offset = if horizontal { 10 } else { 1 };
                     self.cursor = (self.cursor + if prev { count - offset } else { offset }) % count;
+                }
+            }
+            // (0x80015eac)
+            Screen::Movies => {
+                if back || (confirm && self.cursor == 1) {
+                    self.page(Screen::Options, 4);
+                } else if vertical {
+                    self.cursor ^= 1;
+                } else if confirm {
+                    self.movie = Some(self.film);
+                } else if horizontal && self.cursor == 0 {
+                    // (over those not seen yet)
+                    let open = |n: &usize| self.unlock_all || *n < movie::ROCK || self.progress.movies >> n & 1 == 1;
+                    let ways = (1..=movie::COUNT).map(|by| (self.film + if prev { movie::COUNT - by } else { by }) % movie::COUNT);
+                    self.film = { ways }.find(open).unwrap_or(0);
                 }
             }
             Screen::Setup => {

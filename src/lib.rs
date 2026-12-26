@@ -8,13 +8,14 @@ use ok_tobal2_converter::play;
 const LOGIC: &[u8] = include_bytes!("../logic/tobal2.wasm");
 
 const MUSIC: &str = "music";
+const MOVIES: &str = "movies";
 
 pub const GAME: Game = Game {
     id: "tobal2",
     name: "Tobal 2",
     // (the builder's: OpenKumite offers a pak its new logic only when they differ)
     version: env!("CARGO_PKG_VERSION"),
-    data: 2,
+    data: 3,
     stage: Some("ALPHA"),
     inputs: &[Input {
         id: "tobal2",
@@ -24,8 +25,8 @@ pub const GAME: Game = Game {
         required: true,
         kind: InputKind::Image,
         types: &[],
-        bytes: 176_000_000,
-        optional: &[Part { id: MUSIC, name: "Music", bytes: 146_000_000 }],
+        bytes: 432_000_000,
+        optional: &[Part { id: MUSIC, name: "Music", bytes: 146_000_000 }, Part { id: MOVIES, name: "Movies", bytes: 256_000_000 }],
     }],
 };
 
@@ -42,14 +43,18 @@ impl PakBuilder for Tobal2 {
         ensure!(game == GAME.id, "no game {game}");
         let disc = job.disc(from, "tobal2")?;
         let pak = Pak::new(&GAME, LOGIC, job, out)?;
-        (job.log)("[1/2] Reading Tobal 2 fighters, arenas and sounds");
+        (job.log)("[1/3] Reading Tobal 2 fighters, arenas and sounds");
         play::from_disc(&disc, |name, data| pak.write(name, data))?;
-        let wanted = !from.get("tobal2").is_some_and(|s| s.skip.iter().any(|p| p == MUSIC));
-        if wanted {
-            (job.log)("[2/2] Reading the music");
+        let wanted = |part: &str| !from.get("tobal2").is_some_and(|s| s.skip.iter().any(|p| p == part));
+        if wanted(MUSIC) {
+            (job.log)("[2/3] Reading the music");
             if !play::songs_from_disc(&disc, |name, data| pak.write(name, data))? {
                 (job.log)("This disc image has no music");
             }
+        }
+        if wanted(MOVIES) {
+            (job.log)("[3/3] Reading the movies");
+            play::movies_from_disc(&disc, |name, data| pak.write(name, data))?;
         }
         pak.finish()
     }

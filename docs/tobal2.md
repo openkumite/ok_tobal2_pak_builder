@@ -353,8 +353,18 @@ the help in the bag. The bag shows its things in two rows of four, turning
 Easy, Normal and Hard Tournament clears award Mufu, Nork and Udan
 respectively. Separate rewards track no-continue clears, monster clears
 and all ten starter endings at each difficulty. The native build records
-clears and has no ending movies yet. The barrier shows neither its effect nor its movie, and asks again after a no
+clears. The barrier lacks its effect, and asks again after a no
 where the original waits until the hero has stepped away.
+
+### Movies
+
+The pak has the 18 movies as they are on the disc, pictures and sound, and the game decodes them itself. They come where
+the original has them (0x8007bcd4): the logo and the opening when the game starts, the flight to Tagaro after the
+picture of a new Quest, one when an opponent leaves a rock, one at the barrier, one when the king and the last opponent
+turn into something else, one after the last of them, and the ending of a fighter who won the tournament, before the
+staff. START or SELECT ends a movie, and at the logo the opening too. MOVIE in Options shows them again: four from the
+start, the others once they were seen. Movies are 4:3, so a wider screen has bars beside them. A pak made without them
+goes on without them. Parties see none.
 
 New fights use 256 HP per fighter, matching the starting fields of all
 106 recordings. Older Quest saves scale once from 100 to 256. VS replays
@@ -499,7 +509,7 @@ What is our own and may differ from the PS1 game:
 - The camera and the walk of a party in Quest.
 
 Packs made with version 0.2.0 or earlier lack the computer's tables. Convert the disc again.
-Options still lacks the original memory card, movie, screen and control menus.
+Options still lacks the original memory card, screen and control menus.
 The reference comparisons below only cover the specified routines.
 
 ## Motion playback

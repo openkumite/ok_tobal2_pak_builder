@@ -2,6 +2,7 @@
 //! has as notes. The fight says what happens ([`Noise`]); here it becomes an effect of the bank it is in.
 use crate::rules::noise::{Heard, Noise};
 use ok_tobal2_converter::{
+    movie,
     score::{self, Player},
     sound::{self, Bank, Source, Tables},
     xa,
@@ -38,6 +39,8 @@ pub enum Song {
     Disc(usize),
     /// One of them that does not begin anew.
     Once(usize),
+    /// The sound of a movie.
+    Movie(usize),
     /// A piece of `ok_tobal2_converter::score`.
     Notes(usize),
 }
@@ -78,11 +81,11 @@ enum Loading {
     Notes(usize),
 }
 impl Loading {
-    fn disc(root: &Path, song: usize) -> Self {
-        let path = root.join(sound::song_file(song)).to_string_lossy().into_owned();
+    fn disc(root: &Path, file: String, loudness: f32) -> Self {
+        let path = root.join(file).to_string_lossy().into_owned();
         // (a pak made without the music has none)
         let size = kumite_sdk::file_size(&path).unwrap_or(0) / xa::SECTOR as u64;
-        Self::Disc { loudness: loudness(song), path, left: 0..size, decoder: xa::Decoder::default(), pcm: Vec::with_capacity(size as usize * xa::FRAMES * 2) }
+        Self::Disc { loudness, path, left: 0..size, decoder: xa::Decoder::default(), pcm: Vec::with_capacity(size as usize * xa::FRAMES * 2) }
     }
 }
 /// The pieces that are notes. The two of the menus are kept once they are played.
@@ -134,6 +137,10 @@ impl Sound {
         }
         Song::Disc(Tables::read(&self.tables).ok().and_then(|t| t.arena_song(arena)).unwrap_or(0))
     }
+    /// Whether this song began.
+    pub fn plays(&self, song: Song) -> bool {
+        self.song == Some(song) && self.loading.is_none()
+    }
     /// Once a tick: go on with `song`, or fade what plays and begin it.
     pub fn music(&mut self, root: &Path, song: Song, mono: bool) {
         if self.song != Some(song) {
@@ -144,7 +151,9 @@ impl Sound {
                 Some(_) => FADE,
             };
             self.loading = Some(match song {
-                Song::Disc(song) | Song::Once(song) => Loading::disc(root, song),
+                Song::Disc(song) | Song::Once(song) => Loading::disc(root, sound::song_file(song), loudness(song)),
+                // (0x8007c060 sets what the drive starts with)
+                Song::Movie(number) => Loading::disc(root, movie::sound_file(number), loudness(0)),
                 Song::Notes(piece) => {
                     if self.song.is_none() {
                         // (the first one is played while the game still starts)
@@ -186,7 +195,7 @@ impl Sound {
                 left.start += n;
                 let done = left.is_empty() && quiet;
                 if done {
-                    let again = (!matches!(self.song, Some(Song::Once(_)))).then_some(0);
+                    let again = (!matches!(self.song, Some(Song::Once(_) | Song::Movie(_)))).then_some(0);
                     kumite_sdk::music(xa::RATE, again, 1., pcm);
                 }
                 done
