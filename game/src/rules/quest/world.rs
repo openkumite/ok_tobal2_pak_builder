@@ -69,6 +69,9 @@ const NAMES: [&str; 8] = ["Practice Dungeon", "Ruins Dungeon", "Shrine Dungeon",
 /// The map of the first floor of each dungeon. The small mine has another for its second.
 const ENTRANCES: [u8; 8] = [33, 30, 38, 23, 35, 19, 28, 10];
 const SMALL_MINE: u8 = 15;
+/// The room behind the king of the castle, and the barrier in it that leads to Tagaro (0x8009fa7c, 0x8009ddf8).
+const BARRIER: u8 = 37;
+const HOME: (Point, Way) = ([2 * TILE, 3 * TILE], Way { place: Place::Town, dungeon: 0, floor: 0, at: [14 * TILE, 11 * TILE], height: 0 });
 
 /// What a door says to who walks into it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +117,8 @@ pub fn doors(room: usize, floor: usize, events: &[quest::Event]) -> Vec<(Point, 
         quest::Event::Door { at, height, to, out, rise, .. } => Some((at, height, false, way(if to == 0 { room as u8 } else { to }, 0, out, rise)?)),
         _ => None,
     });
-    table.chain(passages).collect()
+    let barrier = (room == usize::from(BARRIER)).then_some((HOME.0, 0, false, HOME.1));
+    table.chain(passages).chain(barrier).collect()
 }
 /// Where one comes to a map first.
 pub fn arrival(room: usize) -> Option<Way> {
@@ -165,7 +169,7 @@ const LANDS: [Land; 21] = [
     (34, "SHRINE ROAD", None),
 ];
 /// Those that only lead on.
-const MORE: [Land; 2] = [(39, "RUINED SHIP", None), (20, "OLD MINE", None)];
+const MORE: [Land; 3] = [(BARRIER, "BARRIER", None), (39, "RUINED SHIP", None), (20, "OLD MINE", None)];
 pub fn land(room: u8) -> Option<&'static Land> {
     LANDS.iter().chain(&MORE).find(|l| l.0 == room)
 }
@@ -372,6 +376,9 @@ impl Quest {
             return Gate::Shut(Words::None);
         }
         match (self.place, to) {
+            // (the king does not ask, 0x80096fb8)
+            (Place::Dungeon, _) if self.boss() && self.dungeon == 6 => Gate::Open(""),
+            (Place::Land(BARRIER), _) => Gate::Ask("Use\nBarrier?".into()),
             (Place::Dungeon, _) if self.boss() => match rock(self.dungeon) {
                 Some((relic, _)) if !self.holds(relic) => Gate::Shut(Words::None),
                 _ => Gate::Ask(format!("Leave the\n{}?", NAMES[self.dungeon])),

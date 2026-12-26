@@ -20,6 +20,7 @@ struct Piece {
     meshes: [usize; 3],
     turn: u8,
     base: Vec2,
+    rise: f32,
     /// Walls show only from the inside of their tile, which is on this side of them.
     inside: Option<Vec2>,
 }
@@ -68,10 +69,11 @@ impl Room {
         let mut pieces = Vec::new();
         for tile in layout.tiles() {
             let base = Vec2::new(tile.x as f32, tile.y as f32) * TILE as f32;
-            pieces.push(Piece { meshes: find(0, tile.floor)?, turn: tile.turn, base, inside: None });
+            let rise = tile.rise as f32;
+            pieces.push(Piece { meshes: find(0, tile.floor)?, turn: tile.turn, base, rise, inside: None });
             for (turn, (id, side)) in tile.walls.into_iter().zip(INSIDE).enumerate() {
                 if id != 0 {
-                    pieces.push(Piece { meshes: find(1, id)?, turn: turn as u8, base, inside: Some(side) });
+                    pieces.push(Piece { meshes: find(1, id)?, turn: turn as u8, base, rise, inside: Some(side) });
                 }
             }
         }
@@ -131,7 +133,7 @@ impl Room {
             // (the levels of detail are by the depth in tiles, 0x800d4940)
             let depth = cam.project(world(base)).z / TILE as f32;
             let detail = if depth < 2. { 2 } else { usize::from(depth < 4.) };
-            place(&mut self.meshes[piece.meshes[detail]], out, cam, base, piece.turn, Vec3::ZERO);
+            place(&mut self.meshes[piece.meshes[detail]], out, cam, base, piece.turn, Vec3::Y * piece.rise);
         }
         if let Some(door) = self.door {
             for swing in &field.swings {
