@@ -12,6 +12,7 @@ mod party;
 pub mod raster;
 pub mod rules;
 mod session;
+mod show;
 mod sound;
 mod view;
 use crate::rules::fight::missile::Deed;
@@ -52,6 +53,8 @@ struct Play {
     paused: bool,
     opening: opening::Opening,
     ending: ending::Ending,
+    /// What is seen before anything else goes on.
+    show: Option<show::Show>,
     sound: sound::Sound,
     /// A match was loaded in this tick.
     loaded: bool,
@@ -91,6 +94,7 @@ impl Play {
             paused: false,
             opening: opening::Opening::load(root)?,
             ending: ending::Ending::load(root)?,
+            show: None,
             sound: Sound::load(root)?,
             loaded: false,
             fade: None,
@@ -133,16 +137,19 @@ impl Play {
         Ok(())
     }
     /// What is loaded for a screen. The pages of the menu are one.
-    fn place(&self) -> (bool, Screen) {
+    fn place(&self) -> (bool, bool, Screen) {
         let screen = match self.menu.screen {
             Screen::Battle if self.menu.mode == Mode::Quest => Screen::Explore,
             s @ (Screen::Select | Screen::Battle | Screen::Explore | Screen::Champion) => s,
             _ => Screen::Title,
         };
-        (self.party.is_some(), screen)
+        (self.show.is_some(), self.party.is_some(), screen)
     }
     /// The song of what is on the screen.
     fn song(&self) -> Song {
+        if let Some(show) = &self.show {
+            return show.song();
+        }
         if let Some(party) = &self.party {
             return match party.drawing() {
                 (Some(group), _, arena, false, _) => self.sound.arena_song(arena, group.players.iter().map(|p| p.pick.slot)),
@@ -155,7 +162,7 @@ impl Play {
                 Some(Asks::Over(_)) => Song::Notes(score::GAME_OVER),
                 _ => Song::Notes(score::CONTINUE),
             },
-            Screen::Battle if self.ending.dance().is_some() => Song::Disc(self.ending.dance().unwrap_or(0)),
+            Screen::Battle if self.ending.dance().is_some() => Song::Once(self.ending.dance().unwrap_or(0)),
             Screen::Battle if matches!(self.ending.view(), View::Alone(_)) => Song::Notes(if self.ending.won() { score::WIN } else { score::LOSE }),
             Screen::Battle if self.menu.mode != Mode::Quest => self.sound.arena_song(self.menu.arena, self.menu.picks.map(|p| p.slot)),
             Screen::Battle | Screen::Explore => sound::QUEST_SONG,
@@ -342,15 +349,29 @@ impl Play {
         }
         let place = self.place();
         self.play(input)?;
+        if self.menu.screen == Screen::Champion && place.2 != Screen::Champion {
+            self.show = show::Show::staff(Path::new(ROOT))?;
+        } else if std::mem::take(&mut self.menu.adventure.begun) {
+            self.show = show::Show::prologue(Path::new(ROOT))?;
+        }
         let next = self.place();
         // (who practises again does not wait for it)
-        let again = std::mem::take(&mut self.loaded) && next.1 == Screen::Battle && !self.menu.training();
+        let again = std::mem::take(&mut self.loaded) && next.2 == Screen::Battle && !self.menu.training();
         if next != place || again {
             self.fade = Some(0);
         }
         Ok(())
     }
     fn play(&mut self, input: &Input) -> Result<()> {
+        if let Some(show) = &mut self.show {
+            let left = show.ends() && input.keys.iter().any(|(_, key)| *key == Key::Start);
+            if left || !show.step() {
+                self.show = None;
+                kumite_sdk::release_keys();
+            }
+            self.sound.music(Path::new(ROOT), self.song(), self.menu.progress.mono);
+            return Ok(());
+        }
         if input.blurred {
             self.paused = self.menu.walking() || (self.menu.screen == Screen::Battle && !self.opening.on() && self.fight.ended == 0);
         }
@@ -636,6 +657,8 @@ impl Play {
         let mut p = paint::Painter::default();
         if let Some(ticks) = self.fade {
             self.scene.fade(&mut p, ticks);
+        } else if let Some(show) = &self.show {
+            self.scene.show(&mut p, view, show);
         } else if let Some(party) = &self.party {
             self.scene.party(&mut p, view, Path::new(ROOT), party, &self.menu)?;
         } else {

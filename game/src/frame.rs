@@ -429,6 +429,10 @@ impl MatchScene {
     pub fn resize(&mut self, width: usize) {
         self.frame.resize(width);
     }
+    pub fn show(&mut self, show: &crate::show::Show) -> &[Pixel] {
+        show.draw(&mut self.frame);
+        &self.frame.pixels
+    }
     pub fn menu(&mut self, art: &mut super::art::Art, menu: &super::menu::Menu, fight: &Fight, tick: u32) -> &[Pixel] {
         if menu.screen == super::menu::Screen::Explore {
             self.exploration(menu, fight, tick);

@@ -367,6 +367,7 @@ impl Menu {
                             let mut quest = Quest::new(self.picks[0].slot, self.seed);
                             quest.alternate = self.picks[0].alternate;
                             self.progress.quest = Some(quest);
+                            self.adventure.begun = true;
                             return self.explore();
                         }
                         _ if self.locked.iter().all(|v| *v) => {

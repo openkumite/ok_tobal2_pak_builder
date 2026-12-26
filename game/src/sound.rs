@@ -34,6 +34,8 @@ pub const DOUBLE: u16 = 161;
 pub enum Song {
     /// One of the long ones, from the disc.
     Disc(usize),
+    /// One of them that does not begin anew.
+    Once(usize),
     /// A piece of `ok_tobal2_converter::score`.
     Notes(usize),
 }
@@ -123,7 +125,7 @@ impl Sound {
                 Some(_) => FADE,
             };
             self.loading = Some(match song {
-                Song::Disc(song) => Loading::disc(root, song),
+                Song::Disc(song) | Song::Once(song) => Loading::disc(root, song),
                 Song::Notes(piece) => {
                     if self.song.is_none() {
                         // (the first one is played while the game still starts)
@@ -163,7 +165,8 @@ impl Sound {
                 left.start += n;
                 let done = left.is_empty() && quiet;
                 if done {
-                    kumite_sdk::music(xa::RATE, Some(0), 1., pcm);
+                    let again = (!matches!(self.song, Some(Song::Once(_)))).then_some(0);
+                    kumite_sdk::music(xa::RATE, again, 1., pcm);
                 }
                 done
             }
