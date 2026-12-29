@@ -89,6 +89,8 @@ impl Guest {
         a.advance(pad, flat(other.position) / UNIT);
         // (a spell costs health)
         self.health -= (life - a.hp).max(0) * 10000 / HEALTH;
+        let head = other.head.unwrap_or(other.position + Vec3::Y * 1.6);
+        a.look_at((head - Vec3::Y * self.y) / UNIT);
         a.measure();
         if let Some(p) = &mut self.shot {
             p.pos += p.velocity;
