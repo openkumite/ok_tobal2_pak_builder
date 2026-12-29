@@ -1265,12 +1265,15 @@ impl Fighter {
     }
     /// Look at the opponent, while on its feet and free.
     fn watch(&mut self, other: &Self) {
-        let free = matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike | State::Jump) && !self.frame().stares;
-        let seen = free.then(|| rig::gaze(self, &self.shape.dimensions, other, &other.shape.dimensions));
-        self.bearing.watch(seen);
+        self.look_at(rig::skeleton(other, &other.shape.dimensions)[11].translation.into());
         if self.library.clips[&self.id].cast.is_some() {
             self.middle = rig::skeleton(other, &other.shape.dimensions)[1].translation.into();
         }
+    }
+    fn look_at(&mut self, point: Vec3) {
+        let free = matches!(self.state, State::Idle | State::Walk | State::Guard | State::Strike | State::Jump) && !self.frame().stares;
+        let seen = free.then(|| rig::gaze(self, &self.shape.dimensions, point));
+        self.bearing.watch(seen);
     }
     /// The spheres that push another body.
     fn solid(&self) -> u32 {

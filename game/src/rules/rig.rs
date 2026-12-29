@@ -3,7 +3,7 @@
 //! then the fighter's own bones are laid along them. Beasts have clips of angles only. A mesh is drawn with joints
 //! of its own, many of them halfway between two others (0x80071854).
 use super::fight::{Fighter, State};
-use glam::{Affine3A, Mat3, Mat3A, Vec3};
+use glam::{Affine3A, Mat3, Mat3A, Vec3, Vec3A};
 use ok_tobal2_converter::{
     bodies::{Frame, Neck},
     geometry::Dimensions,
@@ -389,13 +389,12 @@ pub fn solve(p: &Fighter, d: &Dimensions) -> Matrices {
     let all = joints(p, d);
     DRAWN.map(|i| all[usize::from(i)])
 }
-/// At which angles the head of a fighter would look straight at the neck of the other one.
-pub fn gaze(p: &Fighter, d: &Dimensions, other: &Fighter, e: &Dimensions) -> [f32; 2] {
+/// At which angles the head of a fighter would look straight at a point: the neck of the other one.
+pub fn gaze(p: &Fighter, d: &Dimensions, point: Vec3) -> [f32; 2] {
     let head = skeleton(p, d)[if p.frame().neck == Neck::Short { 11 } else { 28 }];
-    let point = skeleton(other, e)[11].translation;
     // (without what it looks aside already)
     let base = head.matrix3 * Mat3A::from(p.bearing.gaze().transpose());
-    let v = Vec3::from(base.transpose() * (point - head.translation));
+    let v = Vec3::from(base.transpose() * (Vec3A::from(point) - head.translation));
     [v.y.atan2(v.x) / PART, (-v.z).atan2(v.x.hypot(v.y)) / PART]
 }
 
