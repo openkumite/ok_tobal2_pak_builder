@@ -1,7 +1,7 @@
 //! Tobal's packets address individual texels and CLUTs. Interpolate UV and
 //! color in screen space at the original resolution before host scaling.
 use glam::{Vec2, Vec3};
-use ok_tobal2_converter::vram::Vram;
+pub use ok_tobal2_converter::vram::Vram;
 
 /// The game's own screen. A wider picture has as much on the left of it as on the right.
 pub const W: usize = 512;

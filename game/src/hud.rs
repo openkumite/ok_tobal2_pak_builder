@@ -262,17 +262,21 @@ fn clock(left: u32) -> [[u8; 3]; 2] {
     }
 }
 
+/// What the sparks of a burst look like.
+pub fn picture(kind: Kind) -> [usize; 3] {
+    match kind {
+        Kind::Hit => raster::SPARK,
+        Kind::Clean => look(65),
+        Kind::Blast => raster::EMBER,
+        Kind::Trail => look(68),
+        Kind::Flame(sprite) | Kind::Gathers(sprite) => look(sprite.into()),
+        Kind::Guard | Kind::Dust => raster::GLOW,
+    }
+}
 /// Sparks and dust, added to the picture. `unit` is how many units before the camera one of the world is.
 pub fn bursts(out: &mut Frame, mem: &Vram, bursts: &[Burst], unit: f32, project: impl Fn(Vec3) -> Vec3) {
     for burst in bursts {
-        let look = match burst.kind {
-            Kind::Hit => raster::SPARK,
-            Kind::Clean => self::look(65),
-            Kind::Blast => raster::EMBER,
-            Kind::Trail => self::look(68),
-            Kind::Flame(sprite) | Kind::Gathers(sprite) => self::look(sprite.into()),
-            Kind::Guard | Kind::Dust => raster::GLOW,
-        };
+        let look = picture(burst.kind);
         for spark in burst.sparks() {
             flash(out, mem, look, &spark, unit, project(spark.at));
         }
@@ -289,7 +293,7 @@ fn flash(out: &mut Frame, mem: &Vram, look: [usize; 3], spark: &Spark, unit: f32
     out.spark(mem, look, [at.x as i32 - size / 2, at.y as i32 - size / 2], size, [spark.light; 3], at.z);
 }
 /// A sprite of the effects in file 1089: its colours and where it is.
-fn look(sprite: usize) -> [usize; 3] {
+pub fn look(sprite: usize) -> [usize; 3] {
     match sprite {
         54 => raster::EMBER,
         55 => [297, 48, 0],

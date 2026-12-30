@@ -16,16 +16,20 @@ fn world(p: Vec2) -> Vec3 {
 pub struct Guest {
     pub actor: Fighter,
     start: Arc<Fighter>,
+    reactions: Arc<Option<Reactions>>,
     pub dimensions: Arc<Dimensions>,
     pub y: f32,
     health: i32,
-    shot: Option<Projectile>,
+    pub shot: Option<Projectile>,
+    /// The sparks and dust in the air, in the game's units over its floor.
+    pub bursts: Vec<Burst>,
     pub tick: u32,
 }
 impl Guest {
     pub fn load(root: &Path, pick: Pick) -> Result<Self> {
-        let [actor, _] = Fight::matchup(root, [pick, Pick::first(0)])?.players;
-        let mut g = Self { start: Arc::new(actor.clone()), dimensions: Arc::new(actor.shape.dimensions), actor, y: 0., health: 10000, shot: None, tick: 0 };
+        let Fight { players: [actor, _], reactions, .. } = Fight::matchup(root, [pick, Pick::first(0)])?;
+        let mut g =
+            Self { reactions: Arc::new(reactions), start: Arc::new(actor.clone()), dimensions: Arc::new(actor.shape.dimensions), actor, y: 0., health: 10000, shot: None, bursts: vec![], tick: 0 };
         g.actor.measure();
         Ok(g)
     }
@@ -49,6 +53,7 @@ impl Guest {
         self.health = 10000;
         self.tick = 0;
         self.shot = None;
+        self.bursts.clear();
         self.pose(at, other - at, false);
     }
     fn point(&self, v: Vec3) -> Vec3 {
@@ -76,6 +81,7 @@ impl Guest {
     }
     pub fn step(&mut self, mut pad: Pad, other: &View, axis: Vec3, phase: Round) {
         self.tick = self.tick.wrapping_add(1);
+        Burst::go_on(&mut self.bursts);
         if matches!(phase, Round::Intro | Round::Ready | Round::Result) {
             self.actor.preview(self.tick);
             return;
@@ -100,6 +106,7 @@ impl Guest {
             }
         }
         a.hold(&mut self.shot);
+        self.bursts.extend(a.dust(self.tick));
     }
     pub fn body(&self) -> Vec<Sweep> {
         let p = self.position() + Vec3::Y * 0.78;
@@ -136,7 +143,8 @@ impl Guest {
             health: self.health,
             guard: a.state == State::Guard,
             crouch: a.low,
-            down: self.health == 0,
+            down: a.fallen() == Some(true) || self.health == 0 && a.fallen().is_none(),
+            air: a.fallen() == Some(false),
             attacking: a.state == State::Strike,
             hurt,
             attack,
@@ -146,6 +154,7 @@ impl Guest {
     }
     fn attack(&self, n: i32, level: Level, volumes: Vec<Sweep>) -> Attack {
         let damage = (n * 10000 / HEALTH).max(1);
+        let [falls, falls_countered] = if self.shot.is_some() { [false; 2] } else { self.actor.library.clips[&self.actor.id].impact.drops };
         Attack {
             name: self.motion(),
             level,
@@ -156,8 +165,8 @@ impl Guest {
             limb: 0,
             kick: None,
             stun: 14,
-            knockdown: false,
-            counter_knockdown: false,
+            knockdown: falls,
+            counter_knockdown: falls_countered,
             rise: None,
             counter_stun: 18,
             guard_stun: 5,
@@ -170,23 +179,55 @@ impl Guest {
         format!("tobal2_{}_{}", self.actor.pick.slot, self.actor.id)
     }
     pub fn connected(&mut self, h: &Contact) {
+        let kind = if h.blocked { burst::Kind::Guard } else { burst::Kind::Hit };
+        self.bursts.push(Burst::new(kind, (h.point - Vec3::Y * self.y) / UNIT, self.tick));
         if self.shot.take().is_none() {
             self.actor.connect(h.blocked);
         }
     }
+    /// The strike of its own that `h` is like: the very one, if another of this fighter gave it, else one of that height
+    /// that throws or leaves one standing as it does, the nearest in damage.
+    fn kin(&self, h: &Contact) -> Option<u16> {
+        let clips = &self.actor.library.clips;
+        let strikes = |m: &Motion| m.damage > 0 && !m.grab;
+        let own = format!("tobal2_{}_", self.actor.pick.slot);
+        let same = h.attack.name.strip_prefix(&own).and_then(|id| id.parse().ok()).filter(|id| clips.get(id).is_some_and(|m| strikes(m)));
+        let height = match h.attack.level {
+            Level::High => 0,
+            Level::Mid => 1,
+            _ => 2,
+        };
+        let damage = h.attack.damage * HEALTH / 10000;
+        same.or_else(|| {
+            clips.iter().filter(|(_, m)| strikes(m)).min_by_key(|(id, m)| (m.height != height, m.impact.drops[0] != h.attack.knockdown, (m.damage - damage).abs(), **id)).map(|(id, _)| *id)
+        })
+    }
     pub fn hit(&mut self, h: &Contact, source: &View) {
-        let d = (self.position() - source.position).with_y(0.).normalize_or_zero();
-        self.shift(d * if h.blocked { 0.11 } else { 0.27 });
-        if !h.blocked {
-            self.health = (self.health - h.attack.damage).max(0);
-            self.actor.begin(58, State::Hit);
-            self.actor.stun = h.attack.stun.clamp(6, 75) as u8;
-        }
+        let Some(id) = self.kin(h) else { return };
+        let mut other = self.start.as_ref().clone();
+        (other.pos, other.face) = (flat(source.position) / UNIT, flat(source.forward).try_normalize().unwrap_or(-self.actor.face));
+        other.begin(id, State::Strike);
+        other.frame = other.library.clips[&id].startup;
+        let point = (h.point - Vec3::Y * self.y) / UNIT;
+        let near = |v: &Option<(Vec3, f32)>| v.map_or(f32::MAX, |(p, _)| p.distance_squared(point));
+        let sphere = (0..self.actor.volumes.len()).min_by(|&i, &j| near(&self.actor.volumes[i]).total_cmp(&near(&self.actor.volumes[j]))).unwrap_or(0);
+        let spheres = 1 << sphere;
+        let health = if h.blocked { self.health } else { (self.health - h.attack.damage).max(0) };
+        let damage = other.library.clips[&id].damage;
+        // (the last blow has a fall of its own; the match says which one that is)
+        self.actor.hp = if health == 0 { 1 } else { 2 * damage.max(HEALTH) };
+        let touch = Touch { damage, point, guarded: h.blocked, part: part(joint(spheres)), thrown: false, spheres };
+        let blow = other.blow(&self.actor, touch, true, h.counter, self.reactions.as_ref().as_ref());
+        self.actor.take(&blow);
+        self.health = health;
+        self.actor.hp = health * HEALTH / 10000;
     }
     pub fn release(&mut self, v: &View) {
         self.pose(v.position, v.forward, false);
         self.health = v.health;
-        self.actor.begin(58, State::Hit);
-        self.actor.stun = 12;
+        if !v.down || !self.actor.lie(false, 30) {
+            self.actor.begin(58, State::Hit);
+            self.actor.stun = 12;
+        }
     }
 }
