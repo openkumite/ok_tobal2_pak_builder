@@ -4,7 +4,7 @@ mod art;
 pub mod backdrop;
 mod ending;
 pub mod frame;
-mod hud;
+pub mod hud;
 mod menu;
 mod movie;
 mod opening;
