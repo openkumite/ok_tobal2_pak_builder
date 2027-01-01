@@ -81,6 +81,10 @@ pub struct Model {
     pub projected: Vec<Vec3>,
 }
 impl Model {
+    /// The one that Oliems throws.
+    pub fn blade(root: &Path) -> Result<Self> {
+        Ok(Self::new(Geometry::tool(&kumite_fs::read(&root.join("parts/1087_000.bin"))?).context("Invalid Tobal 2 blade")?, Vram::default()))
+    }
     fn new(g: Geometry<'_>, mem: impl Into<std::sync::Arc<Vram>>) -> Self {
         let projected = vec![Vec3::ZERO; g.vertices.len()];
         let vertices = g.vertices.iter().map(|v| (v.bone, vector(v.position))).collect();
@@ -410,7 +414,7 @@ impl MatchScene {
             hud,
             fonts: Fonts::read(&kumite_fs::read(&root.join(font::FILE))?, &kumite_fs::read(&root.join(format!("raw/{}.bin", font::RECORD)))?)?,
             said: Default::default(),
-            blade: Model::new(Geometry::tool(&kumite_fs::read(&root.join("parts/1087_000.bin"))?).context("Invalid Tobal 2 blade")?, Vram::default()),
+            blade: Model::blade(root)?,
             picks: DEFAULT_MATCH,
             party: Vec::new(),
             star: None,

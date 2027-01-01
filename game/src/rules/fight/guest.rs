@@ -20,7 +20,10 @@ pub struct Guest {
     pub dimensions: Arc<Dimensions>,
     pub y: f32,
     health: i32,
-    pub shot: Option<Projectile>,
+    shot: Option<Projectile>,
+    /// What is left of its spells that are over, and where this one can hit in this tick.
+    fading: Vec<Projectile>,
+    reach: Option<(Vec3, Vec3)>,
     /// The sparks and dust in the air, in the game's units over its floor.
     pub bursts: Vec<Burst>,
     pub tick: u32,
@@ -28,8 +31,19 @@ pub struct Guest {
 impl Guest {
     pub fn load(root: &Path, pick: Pick) -> Result<Self> {
         let Fight { players: [actor, _], reactions, .. } = Fight::matchup(root, [pick, Pick::first(0)])?;
-        let mut g =
-            Self { reactions: Arc::new(reactions), start: Arc::new(actor.clone()), dimensions: Arc::new(actor.shape.dimensions), actor, y: 0., health: 10000, shot: None, bursts: vec![], tick: 0 };
+        let mut g = Self {
+            reactions: Arc::new(reactions),
+            start: Arc::new(actor.clone()),
+            dimensions: Arc::new(actor.shape.dimensions),
+            actor,
+            y: 0.,
+            health: 10000,
+            shot: None,
+            fading: vec![],
+            reach: None,
+            bursts: vec![],
+            tick: 0,
+        };
         g.actor.measure();
         Ok(g)
     }
@@ -52,7 +66,8 @@ impl Guest {
         self.actor = self.start.as_ref().clone();
         self.health = 10000;
         self.tick = 0;
-        self.shot = None;
+        (self.shot, self.reach) = (None, None);
+        self.fading.clear();
         self.bursts.clear();
         self.pose(at, other - at, false);
     }
@@ -82,6 +97,8 @@ impl Guest {
     pub fn step(&mut self, mut pad: Pad, other: &View, axis: Vec3, phase: Round) {
         self.tick = self.tick.wrapping_add(1);
         Burst::go_on(&mut self.bursts);
+        self.fading.retain_mut(Projectile::fade);
+        self.reach = None;
         if matches!(phase, Round::Intro | Round::Ready | Round::Result) {
             self.actor.preview(self.tick);
             return;
@@ -98,15 +115,24 @@ impl Guest {
         let head = other.head.unwrap_or(other.position + Vec3::Y * 1.6);
         a.look_at((head - Vec3::Y * self.y) / UNIT);
         a.measure();
-        if let Some(p) = &mut self.shot {
-            p.pos += p.velocity;
-            p.life = p.life.saturating_sub(1);
-            if p.life == 0 {
-                self.shot = None;
-            }
-        }
+        a.middle = (other.position - Vec3::Y * self.y) / UNIT + Vec3::Y * 900.;
+        let before = self.shot;
         a.hold(&mut self.shot);
+        match &mut self.shot {
+            Some(p) => {
+                self.reach = p.goes();
+                if p.life == 0 {
+                    self.fading.extend(p.fades());
+                    self.shot = None;
+                }
+            }
+            None => self.fading.extend(before.and_then(|p| p.fades())),
+        }
         self.bursts.extend(a.dust(self.tick));
+    }
+    /// Its spells that one sees.
+    pub fn spells(&self) -> impl Iterator<Item = &Projectile> {
+        self.shot.iter().chain(&self.fading)
     }
     pub fn body(&self) -> Vec<Sweep> {
         let p = self.position() + Vec3::Y * 0.78;
@@ -121,7 +147,7 @@ impl Guest {
         let hurt = a.volumes.iter().zip(&a.before).filter_map(|(now, before)| now.map(|(p, r)| sweep(before.map_or(p, |b| b.0), p, r))).collect();
         let head = self.point(a.target(3)) + Vec3::Y * 0.17;
         let attack = if let Some(s) = &self.shot {
-            Some(self.attack(s.damage, Level::Mid, vec![Sweep { from: self.point(s.pos - s.velocity), to: self.point(s.pos), radius: 0.18 }]))
+            self.reach.map(|(from, to)| self.attack(s.damage, Level::Mid, vec![sweep(from, to, s.thick())]))
         } else if a.state == State::Strike && !a.connected && a.pose.phase == Phase::Active && a.library.clips[&a.id].damage > 0 {
             let m = &a.library.clips[&a.id];
             let volumes = a.strikes().into_iter().map(|(from, to, r)| sweep(from, to, r)).collect();
@@ -181,9 +207,15 @@ impl Guest {
     pub fn connected(&mut self, h: &Contact) {
         let kind = if h.blocked { burst::Kind::Guard } else { burst::Kind::Hit };
         self.bursts.push(Burst::new(kind, (h.point - Vec3::Y * self.y) / UNIT, self.tick));
-        if self.shot.take().is_none() {
-            self.actor.connect(h.blocked);
+        match &mut self.shot {
+            Some(p) if p.stays() => p.spend(),
+            Some(p) => {
+                self.fading.extend(p.fades());
+                self.shot = None;
+            }
+            None => self.actor.connect(h.blocked),
         }
+        self.reach = None;
     }
     /// The strike of its own that `h` is like: the very one, if another of this fighter gave it, else one of that height
     /// that throws or leaves one standing as it does, the nearest in damage.
@@ -229,5 +261,32 @@ impl Guest {
             self.actor.begin(58, State::Hit);
             self.actor.stun = 12;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires OK_TOBAL2_EXPORT"]
+    fn the_spell_of_everybody_is_seen_and_reaches() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_TOBAL2_EXPORT").context("disc")?);
+        for slot in 0..10 {
+            let mut g = Guest::load(&root, Pick::first(slot))?;
+            g.reset(Vec3::ZERO, Vec3::X * 3.);
+            let other = View { position: Vec3::X * 3., ..Default::default() };
+            g.step(Pad::default(), &other, Vec3::X, Round::Fight);
+            g.actor.begin(g.actor.library.special.context("no spell")?, State::Strike);
+            let (mut seen, mut reaches) = (0, false);
+            for _ in 0..400 {
+                g.step(Pad::default(), &other, Vec3::X, Round::Fight);
+                let there = |p: &Projectile| p.puffs().next().is_some() || p.spikes().next().is_some() || p.blades().next().is_some() || p.ball().is_some() || p.beam().is_some();
+                seen += usize::from(g.spells().any(there));
+                let meets = |v: &Sweep| (v.from.x.min(v.to.x) - v.radius..v.from.x.max(v.to.x) + v.radius).contains(&2.9) && v.from.y.min(v.to.y) < 1.9;
+                reaches |= g.shot.is_some() && g.view().attack.is_some_and(|a| a.volumes.iter().any(meets));
+            }
+            ensure!(seen > 10 && reaches && g.spells().next().is_none(), "{slot}: seen {seen} ticks, reaches: {reaches}");
+        }
+        Ok(())
     }
 }

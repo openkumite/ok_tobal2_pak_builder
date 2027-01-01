@@ -334,7 +334,7 @@ impl Projectile {
         }
     }
     /// How thick a spell is now.
-    fn thick(&self) -> f32 {
+    pub(super) fn thick(&self) -> f32 {
         match self.magic {
             Some((Spell::Ball | Spell::Bolt, ..)) => 204.,
             Some((Spell::Breath, ..)) => 614.,
@@ -365,7 +365,7 @@ impl Projectile {
         tail.chain(ring).chain(dust)
     }
     /// What is left of it to see when it is over.
-    fn fades(&self) -> Option<Self> {
+    pub(super) fn fades(&self) -> Option<Self> {
         if matches!(self.magic, Some((Spell::Ball, ..))) {
             return Some(Self { life: 0, damage: 0, ..*self });
         }
@@ -376,7 +376,7 @@ impl Projectile {
         (self.cloud.is_some() || self.shines()).then_some(Self { life: 0, damage: 0, ..*self })
     }
     /// One tick of that. False when nothing is left.
-    fn fade(&mut self) -> bool {
+    pub(super) fn fade(&mut self) -> bool {
         if matches!(self.magic, Some((Spell::Ball, ..))) {
             // (it goes on as it was)
             self.pos += self.velocity;
@@ -483,8 +483,18 @@ impl Projectile {
         branches
     }
     /// It stays where it hit something.
-    fn stays(&self) -> bool {
+    pub(super) fn stays(&self) -> bool {
         self.shines() || matches!(self.magic, Some((Spell::Bolt, ..)))
+    }
+    /// It has hit: the light stays as long as its caster, or 32 ticks.
+    pub(super) fn spend(&mut self) {
+        self.spent = true;
+        self.life = if self.shines() { self.life } else { self.life.min(LINGERS) };
+    }
+    /// One tick of a spell, and where it can hit in that.
+    pub(super) fn goes(&mut self) -> Option<(Vec3, Vec3)> {
+        let (spell, ..) = self.magic?;
+        self.glide(spell).filter(|_| !self.spent)
     }
     /// A beam that has left the hand.
     fn shines(&self) -> bool {
@@ -755,9 +765,7 @@ impl Missiles {
             _ => !stone || foe.hp <= Progress::weak(rival.map(|r| &r.enemy)),
         });
         if hit.is_some() && p.stays() {
-            // (the light stays as long as its caster, or 32 ticks)
-            p.spent = true;
-            p.life = if p.shines() { p.life } else { p.life.min(LINGERS) };
+            p.spend();
             return hit.map(|touch| Strike { touch, thing });
         }
         if hit.is_some() {
